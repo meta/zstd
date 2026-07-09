@@ -96,7 +96,7 @@ else
     CFLAGS += -Os
 endif
   CFLAGS += -fno-stack-protector -fomit-frame-pointer -fno-ident \
-            -DDYNAMIC_BMI2=0 -DNDEBUG
+            -DDYNAMIC_BMI2=0 -DDYNAMIC_APXF=0 -DNDEBUG
 else
   CFLAGS ?= -O3
 endif

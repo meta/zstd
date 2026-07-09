@@ -133,6 +133,17 @@
  */
 #define BMI2_TARGET_ATTRIBUTE TARGET_ATTRIBUTE("lzcnt,bmi,bmi2")
 
+/* Target attribute for APXF dynamic dispatch.
+ * Includes BMI2 features as well.
+ */
+#if defined(__clang__) && (__clang_major__ >= 20)
+#  define APXF_TARGET_ATTRIBUTE TARGET_ATTRIBUTE("egpr,push2pop2,ppx,ndd,ccmp,nf,cf,zu,lzcnt,bmi,bmi2")
+#elif !defined(__clang__) && defined(__GNUC__) && (__GNUC__ >= 15)
+#  define APXF_TARGET_ATTRIBUTE TARGET_ATTRIBUTE("apxf,lzcnt,bmi,bmi2")
+#else
+#  define APXF_TARGET_ATTRIBUTE TARGET_ATTRIBUTE("lzcnt,bmi,bmi2")
+#endif
+
 /* prefetch
  * PREFETCH_L1(ptr) / PREFETCH_L2(ptr) take a `const void*`.
  * `ptr` is only used as an address hint: it may point anywhere,
