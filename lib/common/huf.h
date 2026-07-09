@@ -113,7 +113,11 @@ typedef enum {
      * If unset: Limit codes to HUF_TABLELOG_MAX bits, as the format requires.
      * Used to read dictionaries, since the zstd v0.7 dictionary trainer made some with 12 bit codes.
      */
-    HUF_flags_allowLongCodes = (1 << 6)
+    HUF_flags_allowLongCodes = (1 << 6),
+    /**
+     * If set: Use APX optimized loops if applicable
+     */
+    HUF_flags_apxf = (1 << 7)
 } HUF_flags_e;
 
 
