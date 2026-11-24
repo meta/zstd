@@ -1322,8 +1322,15 @@ static int UTIL_prepareFileList(const char *dirName, UTIL_fileList_t* list,
                 continue;
             }
             result = UTIL_prepareFileList(path, list, followLinks, visited);
-        } else {
+        } else if (UTIL_isRegularFile(path)) {
             result = UTIL_fileListAdd(list, path, pathLength);
+        } else {
+            /* A non-regular file (fifo, socket, device, ...) discovered during
+             * recursion is ignored : it holds no stored content to compress,
+             * and opening it for reading could block forever (e.g. a fifo with
+             * no writer). Only files explicitly named on the command line may
+             * be non-regular (e.g. process substitution). */
+            UTIL_DISPLAYLEVEL(2, "Warning : %s is not a regular file, ignoring\n", path);
         }
         free(path);
         if (result != 0) break;
