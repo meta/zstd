@@ -5376,6 +5376,48 @@ static int basicUnitTests(U32 const seed, double compressibility)
             }
             DISPLAYLEVEL(3, "OK \n");
 
+            DISPLAYLEVEL(3, "test%3i : estimation functions with LDM enabled by default : ", testNb++);
+            {   /* ZSTD_c_enableLongDistanceMatching defaults to ZSTD_ps_auto, which
+                 * enables LDM when strategy >= ZSTD_btopt and windowLog >= 27.
+                 * Minimal tables and stable buffers keep the budget small. */
+                ZSTD_CCtx_params* const params = ZSTD_createCCtxParams();
+                size_t const srcSize = 128 KB;
+                size_t cstreamSize;
+                void* cstreamBuffer;
+                ZSTD_CCtx* cstream;
+                CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_strategy, ZSTD_btopt));
+                CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_windowLog, 27));
+                CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_hashLog, ZSTD_HASHLOG_MIN));
+                CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_chainLog, ZSTD_CHAINLOG_MIN));
+                CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_stableInBuffer, 1));
+                CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_stableOutBuffer, 1));
+                CHECK_VAR(cstreamSize, ZSTD_estimateCStreamSize_usingCCtxParams(params));
+                cstreamBuffer = malloc(cstreamSize);
+                if (cstreamBuffer == NULL) goto _output_error;
+                cstream = ZSTD_initStaticCStream(cstreamBuffer, cstreamSize);
+                if (cstream == NULL) goto _output_error;
+                CHECK_Z(ZSTD_CCtx_setParametersUsingCCtxParams(cstream, params));
+                {   ZSTD_outBuffer out = { compressedBuffer, compressedBufferSize, 0 };
+                    ZSTD_inBuffer in = { CNBuffer, srcSize, 0 };
+                    CHECK_Z(ZSTD_compressStream2(cstream, &out, &in, ZSTD_e_flush));
+                    CHECK_EQ(ZSTD_compressStream2(cstream, &out, &in, ZSTD_e_end), 0);
+                    cSize = out.pos;
+                }
+                CHECK_EQ(ZSTD_decompressDCtx(staticDCtx, decodedBuffer, CNBuffSize, compressedBuffer, cSize), srcSize);
+                CHECK_EQ(memcmp(decodedBuffer, CNBuffer, srcSize), 0);
+                free(cstreamBuffer);
+
+                /* One-shot compression keeps windowLog 27 only for inputs larger
+                 * than 64 MB: compare with the estimate for LDM enabled explicitly. */
+                {   size_t cctxSize;
+                    CHECK_VAR(cctxSize, ZSTD_estimateCCtxSize_usingCCtxParams(params));
+                    CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_enableLongDistanceMatching, ZSTD_ps_enable));
+                    CHECK_EQ(cctxSize, ZSTD_estimateCCtxSize_usingCCtxParams(params));
+                }
+                ZSTD_freeCCtxParams(params);
+            }
+            DISPLAYLEVEL(3, "OK \n");
+
             DISPLAYLEVEL(3, "test%3i : estimation functions with LDM enabled (issue #4590) : ", testNb++);
             {
                 /* ZSTD_estimateCCtxSize_usingCCtxParams must adjust zeroed-out
