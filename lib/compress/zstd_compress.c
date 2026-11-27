@@ -3502,6 +3502,7 @@ size_t ZSTD_generateSequences(ZSTD_CCtx* zc, ZSTD_Sequence* outSeqs,
     const size_t dstCapacity = ZSTD_compressBound(srcSize);
     void* dst; /* Make C90 happy. */
     SeqCollector seqCollector;
+    size_t nbSeqs;
     {
         int targetCBlockSize;
         FORWARD_IF_ERROR(ZSTD_CCtx_getParameter(zc, ZSTD_c_targetCBlockSize, &targetCBlockSize), "");
@@ -3524,11 +3525,15 @@ size_t ZSTD_generateSequences(ZSTD_CCtx* zc, ZSTD_Sequence* outSeqs,
 
     {
         const size_t ret = ZSTD_compress2(zc, dst, dstCapacity, src, srcSize);
+        nbSeqs = zc->seqCollector.seqIndex;
         ZSTD_customFree(dst, ZSTD_defaultCMem);
+        /* Stop collecting: later compressions with @zc must neither skip
+         * entropy coding nor write into @outSeqs. */
+        ZSTD_memset(&zc->seqCollector, 0, sizeof(zc->seqCollector));
         FORWARD_IF_ERROR(ret, "ZSTD_compress2 failed");
     }
-    assert(zc->seqCollector.seqIndex <= ZSTD_sequenceBound(srcSize));
-    return zc->seqCollector.seqIndex;
+    assert(nbSeqs <= ZSTD_sequenceBound(srcSize));
+    return nbSeqs;
 }
 
 size_t ZSTD_mergeBlockDelimiters(ZSTD_Sequence* sequences, size_t seqsSize) {
