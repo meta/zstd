@@ -2079,6 +2079,91 @@ static void test_optimalParserDictEntropy(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+/* A dictionary's Huffman table is valid for every literal, so the compressor
+ * may reuse it for small blocks. Before building a new table, the literals
+ * compressor gives up on a flat histogram ("probably not compressible") and
+ * used to do so before considering the dictionary's table, so with
+ * strategies at or above lazy (which do not prefer the previous table) the
+ * literals of short inputs were stored raw although the dictionary's table
+ * compresses them. The superblock compressor (ZSTD_c_targetCBlockSize) makes
+ * the same choice in ZSTD_buildBlockEntropyStats_literals(). The input is 64
+ * literals, each of 16 symbols 4 times, with no repeated 3-byte sequence, so
+ * no match is found and the histogram is flat; the dictionary's table codes
+ * these 16 symbols in about 4 bits each. */
+static void test_dictHuffmanFlatLiterals(unsigned tnb)
+{
+    BYTE dict[1024];
+    BYTE src[64];
+    BYTE compressed[ZSTD_COMPRESSBOUND(sizeof(src))];
+    BYTE decoded[sizeof(src)];
+    size_t pos = 8;
+    unsigned i;
+    ZSTD_strategy strategy;
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+
+    DISPLAYLEVEL(3, "test%3u : dictionary Huffman table for flat literals : ", tnb);
+    CHECK(cctx != NULL && dctx != NULL);
+
+    /* Dictionary: magic, ID, a Huffman table with every literal present and
+     * 'a'..'p' frequent, FSE tables, repcodes, and content that the input
+     * cannot match. */
+    MEM_writeLE32(dict, ZSTD_MAGIC_DICTIONARY);
+    MEM_writeLE32(dict + 4, 1);
+    {   unsigned counts[MaxLit + 1];
+        HUF_CREATE_STATIC_CTABLE(hufTable, MaxLit);
+        U64 workspace[HUF_WORKSPACE_SIZE_U64];
+        size_t maxBits, n;
+        for (i = 0; i <= MaxLit; ++i)
+            counts[i] = (i >= 'a' && i < 'a' + 16) ? 1000 : 1;
+        CHECK_VAR(maxBits, HUF_buildCTable_wksp(hufTable, counts, MaxLit, 11, workspace, sizeof(workspace)));
+        CHECK_VAR(n, HUF_writeCTable_wksp(dict + pos, sizeof(dict) - pos,
+                    hufTable, MaxLit, (unsigned)maxBits, workspace, sizeof(workspace)));
+        pos += n;
+    }
+    pos += FUZ_writeNCount(dict + pos, sizeof(dict) - pos, MaxOff, OffFSELog);
+    pos += FUZ_writeNCount(dict + pos, sizeof(dict) - pos, MaxML, MLFSELog);
+    pos += FUZ_writeNCount(dict + pos, sizeof(dict) - pos, MaxLL, LLFSELog);
+    for (i = 0; i < ZSTD_REP_NUM; ++i, pos += 4)
+        MEM_writeLE32(dict + pos, 1 + i);
+    memset(dict + pos, 0xEE, 128);
+    pos += 128;
+    CHECK(pos <= sizeof(dict));
+
+    /* Row r is j * (2r + 1) mod 16: four permutations of the 16 symbols, each
+     * an arithmetic progression with its own difference. */
+    for (i = 0; i < sizeof(src); ++i)
+        src[i] = (BYTE)('a' + ((i % 16) * (2 * (i / 16) + 1)) % 16);
+
+    for (strategy = ZSTD_fast; strategy <= ZSTD_btultra2; ++strategy) {
+        int superBlock;
+        for (superBlock = 0; superBlock <= 1; ++superBlock) {
+            size_t cSize, dSize, fhSize;
+            CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_strategy, (int)strategy));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_targetCBlockSize,
+                        superBlock ? ZSTD_TARGETCBLOCKSIZE_MIN : 0));
+            CHECK_Z(ZSTD_CCtx_loadDictionary(cctx, dict, pos));
+            CHECK_VAR(cSize, ZSTD_compress2(cctx, compressed, sizeof(compressed), src, sizeof(src)));
+            CHECK_VAR(fhSize, ZSTD_frameHeaderSize(compressed, cSize));
+            CHECK(cSize > fhSize + 3);
+            if (((compressed[fhSize] >> 1) & 3) != 2 /* compressed block */
+              || (compressed[fhSize + 3] & 3) != 3 /* treeless literals: the dictionary's table */) {
+                DISPLAYLEVEL(1, "strategy %d, superblock %d: block type %u, literals type %u, %u bytes\n",
+                             (int)strategy, superBlock, (unsigned)((compressed[fhSize] >> 1) & 3),
+                             (unsigned)(compressed[fhSize + 3] & 3), (unsigned)cSize);
+                CHECK(0);
+            }
+            CHECK_VAR(dSize, ZSTD_decompress_usingDict(dctx, decoded, sizeof(decoded),
+                        compressed, cSize, dict, pos));
+            CHECK(dSize == sizeof(src) && !memcmp(decoded, src, sizeof(src)));
+        }
+    }
+    ZSTD_freeCCtx(cctx);
+    ZSTD_freeDCtx(dctx);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_dictionaryLoadErrors(const void* dict, size_t dictSize)
 {
     FUZ_dictAllocState state = { 0, 0 };
@@ -3754,6 +3839,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_setCParams(testNb++);
 
     test_optimalParserDictEntropy(testNb++);
+    test_dictHuffmanFlatLiterals(testNb++);
 
     DISPLAYLEVEL(3, "test%3u : ZSTD_adjustCParams : ", testNb++);
     {
