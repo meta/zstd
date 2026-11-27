@@ -4196,6 +4196,35 @@ static int basicUnitTests(U32 const seed, double compressibility)
     }
     DISPLAYLEVEL(3, "OK \n");
 
+    DISPLAYLEVEL(3, "test%3i : forceMaxWindow with a prefix and 2 workers : ", testNb++);
+    {   /* The source repeats the start of a 64 KB prefix. With a 1 KB window and
+         * forceMaxWindow, the frame must decode with only the last 1 KB of the prefix. */
+        unsigned const windowLog = 10;
+        size_t const prefixSize = 64 KB;
+        size_t const srcSize = 2 MB;   /* large enough for multi-threaded compression */
+        void* const prefix = malloc(prefixSize);
+        ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+
+        if (prefix == NULL || cctx == NULL || dctx == NULL) goto _output_error;
+        RDG_genBuffer(prefix, prefixSize, 0., 0., seed);
+        RDG_genBuffer(CNBuffer, srcSize, 0., 0., seed + 1);
+        memcpy(CNBuffer, prefix, 8 KB);
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 2));
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_windowLog, (int)windowLog));
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_forceMaxWindow, 1));
+        CHECK_Z(ZSTD_CCtx_refPrefix(cctx, prefix, prefixSize));
+        CHECK_VAR(cSize, ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize));
+        CHECK_Z(ZSTD_DCtx_refPrefix(dctx, (const char*)prefix + prefixSize - ((size_t)1 << windowLog), (size_t)1 << windowLog));
+        CHECK_EQ(ZSTD_decompressDCtx(dctx, decodedBuffer, CNBuffSize, compressedBuffer, cSize), srcSize);
+        CHECK_EQ(memcmp(decodedBuffer, CNBuffer, srcSize), 0);
+
+        ZSTD_freeCCtx(cctx);
+        ZSTD_freeDCtx(dctx);
+        free(prefix);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     DISPLAYLEVEL(3, "test%3i : testing dict compression with enableLdm and forceMaxWindow : ", testNb++);
     {
         ZSTD_CCtx* const cctx = ZSTD_createCCtx();
