@@ -4920,6 +4920,37 @@ static int basicUnitTests(U32 const seed, double compressibility)
         ZSTD_freeCCtx(cctx);
     }
 
+    DISPLAYLEVEL(3, "test%3d : ZSTD_CCtx_setCParams() during compression : ", testNb++);
+    {   /* Updates are picked up by the next job in MT mode, except windowLog,
+         * which can't change within a frame and is ignored. */
+        ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        ZSTD_compressionParameters const cparams = ZSTD_getCParams(5, 0, 0);
+        ZSTD_inBuffer in = { CNBuffer, CNBuffSize / 2, 0 };
+        ZSTD_outBuffer out = { compressedBuffer, compressedBufferSize, 0 };
+        ZSTD_FrameHeader zfh;
+        int value;
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 2));
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_windowLog, 20));
+        CHECK_Z(ZSTD_compressStream2(cctx, &out, &in, ZSTD_e_flush));
+        CHECK_Z(ZSTD_CCtx_setCParams(cctx, cparams));
+        CHECK_Z(ZSTD_CCtx_getParameter(cctx, ZSTD_c_hashLog, &value));
+        CHECK_EQ(value, (int)cparams.hashLog);
+        CHECK_Z(ZSTD_CCtx_getParameter(cctx, ZSTD_c_windowLog, &value));
+        CHECK_EQ(value, 20);
+        in.size = CNBuffSize;
+        {   size_t remaining;
+            do {
+                CHECK_VAR(remaining, ZSTD_compressStream2(cctx, &out, &in, ZSTD_e_end));
+            } while (remaining != 0);
+        }
+        CHECK_EQ(ZSTD_getFrameHeader(&zfh, compressedBuffer, out.pos), 0);
+        CHECK_EQ(zfh.windowSize, 1ULL << 20);
+        CHECK_EQ(ZSTD_decompress(decodedBuffer, CNBuffSize, compressedBuffer, out.pos), CNBuffSize);
+        CHECK_EQ(memcmp(decodedBuffer, CNBuffer, CNBuffSize), 0);
+        ZSTD_freeCCtx(cctx);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     DISPLAYLEVEL(3, "test%3d : ZSTD_CCtx_setFParams() : ", testNb++);
     {   ZSTD_CCtx* const cctx = ZSTD_createCCtx();
         int value;
