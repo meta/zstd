@@ -2079,6 +2079,62 @@ static void test_optimalParserDictEntropy(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+/* ZSTD_c_minMatch accepts 7, but the match finders of greedy and stronger
+ * strategies search with at most 6. Loading a dictionary for the hash chain,
+ * the dedicated dictionary search and the binary trees used to hash with 7, so
+ * their searches never found a dictionary match. The input is a copy of
+ * dictionary content: with the dictionary found, the frame is a few bytes. */
+static void test_dictMinMatch7(unsigned tnb)
+{
+    BYTE dict[4096];
+    BYTE src[256];
+    BYTE compressed[ZSTD_COMPRESSBOUND(sizeof(src))];
+    BYTE decoded[sizeof(src)];
+    U32 seed = 7;
+    unsigned i;
+    ZSTD_strategy strategy;
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+
+    DISPLAYLEVEL(3, "test%3u : dictionary matches with minMatch 7 : ", tnb);
+    CHECK(cctx != NULL && dctx != NULL);
+    for (i = 0; i < sizeof(dict); ++i)
+        dict[i] = (BYTE)(FUZ_rand(&seed) >> 7);
+    memcpy(src, dict + 1024, sizeof(src));
+
+    for (strategy = ZSTD_greedy; strategy <= ZSTD_btultra2; ++strategy) {
+        /* greedy, lazy, lazy2: hash chain, dedicated dictionary search, rows */
+        int const nbModes = strategy <= ZSTD_lazy2 ? 3 : 1;
+        int mode, minMatch;
+        for (mode = 0; mode < nbModes; ++mode) {
+            for (minMatch = 6; minMatch <= 7; ++minMatch) {
+                size_t cSize, dSize;
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_strategy, (int)strategy));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, minMatch));
+                if (strategy <= ZSTD_lazy2) {
+                    CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_useRowMatchFinder,
+                                mode == 2 ? (int)ZSTD_ps_enable : (int)ZSTD_ps_disable));
+                    CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_enableDedicatedDictSearch, mode == 1));
+                }
+                CHECK_Z(ZSTD_CCtx_loadDictionary(cctx, dict, sizeof(dict)));
+                CHECK_VAR(cSize, ZSTD_compress2(cctx, compressed, sizeof(compressed), src, sizeof(src)));
+                if (cSize > 32) {
+                    DISPLAYLEVEL(1, "strategy %d, mode %d, minMatch %d: %u bytes\n",
+                                 (int)strategy, mode, minMatch, (unsigned)cSize);
+                    CHECK(0);
+                }
+                CHECK_VAR(dSize, ZSTD_decompress_usingDict(dctx, decoded, sizeof(decoded),
+                            compressed, cSize, dict, sizeof(dict)));
+                CHECK(dSize == sizeof(src) && !memcmp(decoded, src, sizeof(src)));
+            }
+        }
+    }
+    ZSTD_freeCCtx(cctx);
+    ZSTD_freeDCtx(dctx);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_dictionaryLoadErrors(const void* dict, size_t dictSize)
 {
     FUZ_dictAllocState state = { 0, 0 };
@@ -3754,6 +3810,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_setCParams(testNb++);
 
     test_optimalParserDictEntropy(testNb++);
+    test_dictMinMatch7(testNb++);
 
     DISPLAYLEVEL(3, "test%3u : ZSTD_adjustCParams : ", testNb++);
     {
