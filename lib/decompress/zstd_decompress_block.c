@@ -1051,8 +1051,9 @@ size_t ZSTD_execSequence(BYTE* op,
     assert(op != NULL /* Precondition */);
     assert(oend_w < oend /* No underflow */);
 
-#if defined(__aarch64__)
-    /* prefetch sequence starting from match that will be used for copy later */
+#if defined(__aarch64__) && !defined(__APPLE__)
+    /* prefetch sequence starting from match that will be used for copy later.
+     * Skipped on Apple targets, where it measured slower. */
     PREFETCH_L1(match);
 #endif
     /* Handle edge cases in a slow path:
@@ -1116,8 +1117,15 @@ size_t ZSTD_execSequence(BYTE* op,
         /* We bet on a full wildcopy for matches, since we expect matches to be
          * longer than literals (in general). In silesia, ~10% of matches are longer
          * than 16 bytes.
+         * Copy the first 32 bytes up front: oMatchEnd <= oend_w leaves room
+         * for them, and offset >= 16 makes two sequential 16-byte copies correct.
          */
-        ZSTD_wildcopy(op, match, sequence.matchLength, ZSTD_no_overlap);
+        assert(WILDCOPY_OVERLENGTH >= 32);
+        ZSTD_copy16(op, match);
+        ZSTD_copy16(op + 16, match + 16);
+        if (UNLIKELY(sequence.matchLength > 32)) {
+            ZSTD_wildcopy(op + 32, match + 32, sequence.matchLength - 32, ZSTD_no_overlap);
+        }
         return sequenceLength;
     }
     assert(sequence.offset < WILDCOPY_VECLEN);
