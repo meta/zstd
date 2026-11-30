@@ -22,7 +22,7 @@ set(LIBRARY_DIR ${ZSTD_SOURCE_DIR}/lib)
 #-----------------------------------------------------------------------------
 # Configure CMake policies and version
 #-----------------------------------------------------------------------------
-include(ZstdVersion)
+include(ZstdVersion NO_POLICY_SCOPE)
 
 #-----------------------------------------------------------------------------
 # Project declaration
