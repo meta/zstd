@@ -59,10 +59,10 @@ It is possible to concatenate multiple `.zst` files. `zstd` will decompress
 such agglomerated file as if it was a single `.zst` file.
 
 ### Symbolic Links
-A symbolic link named on the command line is followed when no output file is
-written. When an output file would be written, or when `-r` is used, symbolic
-links are skipped with a warning. `-f` overrides this and follows all symbolic
-links.
+A symbolic link named on the command line is followed when the output is
+standard output (`-c`, `--stdout`), and with `-t` and `-l`. Otherwise, or when
+`-r` is used, symbolic links are skipped with a warning. `-f` overrides this
+and follows all symbolic links.
 
 OPTIONS
 -------
