@@ -108,6 +108,119 @@ extern "C" {
   the future. Only static linking is allowed.
 *******************************************************************************/
 
+/*******************************************************************************
+  Compatibility
+
+  Cross-version compatibility:
+    Zstd guarantees cross-version compatibility, in both directions:
+      - Backward compatibility. Every zstd decompressor can decode frames
+        produced by any earlier zstd compressor, back to v1.0. This holds
+        indefinitely: all future versions will keep decoding data written by
+        old compressors.
+      - Forward compatibility. Every zstd v1.x decompressor can decode any frame
+        produced by any zstd v1.x compressor, including compressor versions
+        released after that decompressor. This holds for the entire v1.x line.
+        As of November 2026, there are no plans for a v2.0.
+    Upgrading or downgrading within v1.x never requires re-compressing
+    existing data.
+
+    The guarantee has these conditions:
+      - Resources. A frame can require more memory than a decompressor is
+        configured to accept. By default the streaming decompressor rejects
+        windows larger than (1 << ZSTD_WINDOWLOG_LIMIT_DEFAULT) bytes. Use
+        ZSTD_d_windowLogMax to raise the limit when decoding frames compressed
+        with a larger window (e.g. `--long=31` in the CLI).
+      - Dictionaries. Frames compressed with a dictionary can only be decoded
+        with that same dictionary.
+      - Non-default formats. Variants that are not the standard frame format,
+        such as ZSTD_f_zstd1_magicless, must be selected explicitly on both the
+        compression and decompression side.
+      - Decoder bugs. Some decompressor versions are known to wrongly reject
+        certain valid frames. These bugs, the versions they affect, and whether
+        the reference compressor can produce the affected frames, are
+        documented in doc/decompressor_errata.md. Most of the listed frames are
+        never produced by the reference compressor, so they mostly matter when
+        decoding data from other compressors.
+
+  Third-party implementations:
+    The zstd format is specified by RFC 8878 (see also
+    doc/zstd_compression_format.md). Any compressor or decompressor that
+    correctly implements the specification is compatible with the reference
+    library: the reference decompressor decodes frames from such a compressor,
+    and such a decompressor decodes frames from the reference compressor.
+    Zstd cannot guarantee the correctness of third-party code. If a frame
+    produced by a third-party compressor is rejected by the reference
+    decompressor, that usually indicates a bug in the third-party
+    implementation. If the frame is valid, it is a bug in the reference
+    decompressor: please report it, so it can be fixed and added to
+    doc/decompressor_errata.md.
+*******************************************************************************/
+
+/*******************************************************************************
+  Determinism
+
+  Decompression:
+    Decompressing a valid zstd frame always produces the same output. The result
+    is fully defined by the zstd format specification (RFC 8878), and does not
+    depend on the library version, build options, or the decompression API used.
+    A limit such as a maximum window size may make decompression fail, but
+    never changes the output.
+
+  Compression:
+    The zstd format does not dictate what a compressor must produce, so many
+    different compressed representations of the same data are valid. Zstd's
+    compressor is nonetheless deterministic, within the limits listed below:
+    compressing the same input with the same zstd version and the same
+    parameters produces the same compressed bytes, regardless of:
+      - the CPU architecture, SIMD extensions available at runtime, operating
+        system, or compiler, as long as the pointer width (32-bit or 64-bit)
+        is the same (see the limits below);
+      - whether the compression context is new or was used for earlier
+        compressions;
+      - the number of worker threads (any ZSTD_c_nbWorkers >= 1 gives the same
+        result), and thread scheduling.
+    This only holds when ZSTD_isDeterministicBuild() returns 1. If it returns 0,
+    the library was built with options that change the compressor's output.
+
+  Limits of the guarantee, i.e. what can change the compressed output:
+    - Library version. The output may change between any two versions, including
+      patch releases. Compression levels may map to different internal
+      parameters in different versions. Do not assume that two versions produce
+      byte-identical output.
+    - Parameters. This includes the compression level, every explicitly set
+      parameter, and the source size, whether pledged with
+      ZSTD_CCtx_setPledgedSrcSize() or passed to a one-shot function. Zstd
+      tunes its parameters for small inputs, so the same data compressed with
+      its size known and with its size unknown may produce different output.
+    - Single-threaded (ZSTD_c_nbWorkers == 0) and multi-threaded
+      (ZSTD_c_nbWorkers >= 1) compression produce different output, because
+      multi-threaded compression splits the input into jobs. ZSTD_c_jobSize and
+      ZSTD_c_overlapLog also change the multi-threaded output.
+    - 32-bit vs 64-bit. No determinism is guaranteed between 32-bit and 64-bit
+      builds. 32-bit and 64-bit builds produce the same output for the majority
+      of parameters and inputs, however there are a few known differences and
+      testing gaps, so no determinism guarantee is provided at this time.
+    - Streaming. The output depends on the ZSTD_EndDirective values passed to
+      ZSTD_compressStream2(): ZSTD_e_flush and ZSTD_e_end end the current block.
+      Even without flushing, identical output is only guaranteed for an
+      identical sequence of calls, not merely identical input data. Different
+      entry points (one-shot, streaming, ...) are not guaranteed to produce the
+      same output for the same data and parameters.
+    - Dictionaries and prefixes. The dictionary content, how it is loaded
+      (e.g. raw buffer vs ZSTD_CDict vs prefix), and dictionary-related
+      parameters can change the output. A prefix that happens to be contiguous
+      in memory with the data being compressed is compressed differently than
+      a non-contiguous one: enable ZSTD_c_deterministicRefPrefix to make the
+      result independent of buffer placement. This covers prefixes, dictionaries
+      loaded by reference, and ZSTD_CDict objects created by reference.
+    - Experimental features, such as external sequence producers, are only
+      deterministic if the code they plug in is.
+
+  Byte-exact output across different versions is therefore never guaranteed.
+  It is never recommended to depend on the exact output of zstd compression,
+  as that locks you into a specific zstd version.
+*******************************************************************************/
+
 /*------   Version   ------*/
 #define ZSTD_VERSION_MAJOR    1
 #define ZSTD_VERSION_MINOR    6
@@ -3235,7 +3348,7 @@ ZSTDLIB_STATIC_API ZSTD_nextInputType_e ZSTD_nextInputType(ZSTD_DCtx* dctx);
 /*! ZSTD_isDeterministicBuild() :
  * Returns 1 if the library is built using standard compilation flags,
  * and participates in determinism guarantees with other builds of the
- * same version.
+ * same version and pointer width.
  * If this function returns 0, it means the library was compiled with
  * non-standard compilation flags that change the output of the
  * compressor.
