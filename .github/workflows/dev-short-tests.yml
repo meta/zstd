@@ -406,19 +406,20 @@ jobs:
       fail-fast: false  # 'false' means Don't stop matrix workflows even if some matrix failed.
       matrix:
         include: [
-          { name: ARM,      xcc_pkg: gcc-arm-linux-gnueabi,     xcc: arm-linux-gnueabi-gcc,     xemu: qemu-arm     },
-          { name: ARM64,    xcc_pkg: gcc-aarch64-linux-gnu,     xcc: aarch64-linux-gnu-gcc,     xemu: qemu-aarch64 },
-          { name: PPC,      xcc_pkg: gcc-powerpc-linux-gnu,     xcc: powerpc-linux-gnu-gcc,     xemu: qemu-ppc     },
-          { name: PPC64LE,  xcc_pkg: gcc-powerpc64le-linux-gnu, xcc: powerpc64le-linux-gnu-gcc, xemu: qemu-ppc64le },
-          { name: S390X,    xcc_pkg: gcc-s390x-linux-gnu,       xcc: s390x-linux-gnu-gcc,       xemu: qemu-s390x   },
+          { name: ARM,      xcc_pkg: g++-arm-linux-gnueabi,     xcc: arm-linux-gnueabi-gcc,     xcxx: arm-linux-gnueabi-g++, xemu: qemu-arm     },
+          { name: ARM64,    xcc_pkg: g++-aarch64-linux-gnu,     xcc: aarch64-linux-gnu-gcc,     xcxx: aarch64-linux-gnu-g++, xemu: qemu-aarch64 },
+          { name: PPC,      xcc_pkg: g++-powerpc-linux-gnu,     xcc: powerpc-linux-gnu-gcc,     xcxx: powerpc-linux-gnu-g++, xemu: qemu-ppc     },
+          { name: PPC64LE,  xcc_pkg: g++-powerpc64le-linux-gnu, xcc: powerpc64le-linux-gnu-gcc, xcxx: powerpc64le-linux-gnu-g++, xemu: qemu-ppc64le },
+          { name: S390X,    xcc_pkg: g++-s390x-linux-gnu,       xcc: s390x-linux-gnu-gcc,       xcxx: s390x-linux-gnu-g++, xemu: qemu-s390x   },
           # ubuntu-26.04 has no MIPS cross compiler: MIPS builds in a Debian container
-          { name: MIPS,     xcc_pkg: "",                        xcc: mips-linux-gnu-gcc,        xemu: qemu-mips    },
-          { name: RISC-V,   xcc_pkg: gcc-riscv64-linux-gnu,     xcc: riscv64-linux-gnu-gcc,     xemu: qemu-riscv64 },
-          { name: M68K,     xcc_pkg: gcc-m68k-linux-gnu,        xcc: m68k-linux-gnu-gcc,        xemu: qemu-m68k    },
-          { name: SPARC,    xcc_pkg: gcc-sparc64-linux-gnu,     xcc: sparc64-linux-gnu-gcc,     xemu: qemu-sparc64 },
+          { name: MIPS,     xcc_pkg: "",                        xcc: mips-linux-gnu-gcc,        xcxx: mips-linux-gnu-g++, xemu: qemu-mips    },
+          { name: RISC-V,   xcc_pkg: g++-riscv64-linux-gnu,     xcc: riscv64-linux-gnu-gcc,     xcxx: riscv64-linux-gnu-g++, xemu: qemu-riscv64 },
+          { name: M68K,     xcc_pkg: g++-m68k-linux-gnu,        xcc: m68k-linux-gnu-gcc,        xcxx: m68k-linux-gnu-g++, xemu: qemu-m68k    },
+          { name: SPARC,    xcc_pkg: g++-sparc64-linux-gnu,     xcc: sparc64-linux-gnu-gcc,     xcxx: sparc64-linux-gnu-g++, xemu: qemu-sparc64 },
         ]
     env:                        # Set environment variables
       XCC: ${{ matrix.xcc }}
+      XCXX: ${{ matrix.xcxx }}
       XEMU: ${{ matrix.xemu }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
@@ -437,12 +438,15 @@ jobs:
         echo && which $XCC
         echo && $XCC --version
         echo && $XCC -v  # Show built-in specs
+        echo && which $XCXX
+        echo && $XCXX --version
         echo && which $XEMU
         echo && $XEMU --version
     - name: ARM
       if: ${{ matrix.name == 'ARM' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
+        CXX=$XCXX make cxxtest
     - name: ARM64
       if: ${{ matrix.name == 'ARM64' }}
       run: |
@@ -452,6 +456,7 @@ jobs:
         CFLAGS="-O3 -march=armv8.2-a+sve2" LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j check
         CFLAGS="-O3 -march=armv8.2-a+sve2" LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
         CFLAGS="-O3 -march=armv8.2-a+sve2" LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
+        CXXFLAGS="-march=armv8.2-a+sve2" CXX=$XCXX make cxxtest
 # This test is only compatible with standard libraries that support BTI (Branch Target Identification).
 # Unfortunately, the standard library provided on Ubuntu 24.04 does not have this feature enabled.
 #        make clean
@@ -462,30 +467,34 @@ jobs:
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
+        CXX=$XCXX make cxxtest
     - name: PPC64LE
       if: ${{ matrix.name == 'PPC64LE' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
+        CXX=$XCXX make cxxtest
     - name: S390X
       if: ${{ matrix.name == 'S390X' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
+        CXX=$XCXX make cxxtest
     - name: MIPS
       if: ${{ matrix.name == 'MIPS' }}
       # apt-get needs root, but the tests run as the host user: root bypasses file
       # permissions, which breaks the tests that rely on unreadable/unwritable paths
       run: |
-        docker run --rm -v "$PWD":/zstd -w /zstd -e XCC -e XEMU -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" debian:13 sh -c '
-          apt-get -qq update && apt-get -qq install -y file make python3 less gcc-mips-linux-gnu qemu-user >/dev/null &&
-          $XCC --version && $XEMU --version &&
+        docker run --rm -v "$PWD":/zstd -w /zstd -e XCC -e XCXX -e XEMU -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" debian:13 sh -c '
+          apt-get -qq update && apt-get -qq install -y file make python3 less gcc-mips-linux-gnu g++-mips-linux-gnu qemu-user >/dev/null &&
+          $XCC --version && $XCXX --version && $XEMU --version &&
           setpriv --reuid=$HOST_UID --regid=$HOST_GID --clear-groups sh -c "
             set -e
             export LDFLAGS=-static CC=$XCC QEMU_SYS=$XEMU
             make clean check
             make -j -C tests test-fuzzer FUZZERTEST=-i0
             make -j -C tests test-cli-tests
+            LDFLAGS= CXX=$XCXX make cxxtest
           "'
     - name: RISC-V
       if: ${{ matrix.name == 'RISC-V' }}
@@ -494,18 +503,21 @@ jobs:
         CFLAGS="-march=rv64gcv -O3" LDFLAGS="-static -DMEM_FORCE_MEMORY_ACCESS=0" CC=$XCC QEMU_SYS="$XEMU -cpu max,vlen=128" make clean check
         CFLAGS="-march=rv64gcv -O3" LDFLAGS="-static -DMEM_FORCE_MEMORY_ACCESS=0" CC=$XCC QEMU_SYS="$XEMU -cpu max,vlen=256" make clean check
         CFLAGS="-march=rv64gcv -O3" LDFLAGS="-static -DMEM_FORCE_MEMORY_ACCESS=0" CC=$XCC QEMU_SYS="$XEMU -cpu max,vlen=512" make clean check
+        CXXFLAGS="-march=rv64gcv" CXX=$XCXX make cxxtest
     - name: M68K
       if: ${{ matrix.name == 'M68K' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
+        CXX=$XCXX make cxxtest
     - name: SPARC
       if: ${{ matrix.name == 'SPARC' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
+        CXX=$XCXX make cxxtest
 
   mingw-short-test:
     runs-on: windows-latest
