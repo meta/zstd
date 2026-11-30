@@ -2220,6 +2220,30 @@ static void test_dictionaryRepcodesAfterOverflow(BYTE* dict, size_t headerSize)
 }
 #endif
 
+static void test_finalizeDictionaryTruncationKeepsSuffix(void)
+{
+    unsigned char content[101], samples[8 * 1024], dst[256];
+    size_t samplesSizes[8];
+    size_t i, j, result, headerSize, kept;
+    ZDICT_params_t params = { 0, 0, 32768 };
+
+    for (i = 0; i < sizeof(content); ++i)
+        content[i] = (unsigned char)(i * 37 + 11);
+    for (i = 0; i < 8; ++i) {
+        samplesSizes[i] = 1024;
+        for (j = 0; j < 1024; ++j)
+            samples[i * 1024 + j] = (unsigned char)(32 + ((j * 7 + i * 13) % 95));
+    }
+    result = ZDICT_finalizeDictionary(dst, sizeof(dst), content, sizeof(content),
+                                      samples, samplesSizes, 8, params);
+    CHECK(!ZDICT_isError(result));
+    headerSize = ZDICT_getDictHeaderSize(dst, result);
+    CHECK(!ZDICT_isError(headerSize) && headerSize <= result);
+    kept = result - headerSize;
+    CHECK(kept > 0 && kept < sizeof(content));
+    CHECK(memcmp(dst + headerSize, content + sizeof(content) - kept, kept) == 0);
+}
+
 static void test_largeDictionaryRepcodes(const void* dict, size_t dictSize)
 {
     U32 const shortCacheMaxDictSize = (1U << (32 - ZSTD_SHORT_CACHE_TAG_BITS)) - ZSTD_WINDOW_START_INDEX;
@@ -6021,6 +6045,10 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
         DISPLAYLEVEL(3, "test%3i : Dictionary creation errors : ", testNb++);
         test_dictionaryLoadErrors(dictBuffer, dictSize);
+        DISPLAYLEVEL(3, "OK \n");
+
+        DISPLAYLEVEL(3, "test%3i : ZDICT_finalizeDictionary keeps content suffix when truncated : ", testNb++);
+        test_finalizeDictionaryTruncationKeepsSuffix();
         DISPLAYLEVEL(3, "OK \n");
 
         DISPLAYLEVEL(3, "test%3i : Large dictionary repcodes : ", testNb++);
