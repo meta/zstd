@@ -450,9 +450,8 @@ jobs:
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j check
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
         CFLAGS="-O3 -march=armv8.2-a+sve2" LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j check
-        CFLAGS="-O3 -march=armv8.2-a+sve2" LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
-        # unit tests only (-i0): they check the SVE2 histogram directly
         CFLAGS="-O3 -march=armv8.2-a+sve2" LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
+        CFLAGS="-O3 -march=armv8.2-a+sve2" LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
 # This test is only compatible with standard libraries that support BTI (Branch Target Identification).
 # Unfortunately, the standard library provided on Ubuntu 24.04 does not have this feature enabled.
 #        make clean
@@ -461,6 +460,8 @@ jobs:
       if: ${{ matrix.name == 'PPC' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
+        LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
+        LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
     - name: PPC64LE
       if: ${{ matrix.name == 'PPC64LE' }}
       run: |
@@ -469,13 +470,23 @@ jobs:
       if: ${{ matrix.name == 'S390X' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
+        LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
+        LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
     - name: MIPS
       if: ${{ matrix.name == 'MIPS' }}
+      # apt-get needs root, but the tests run as the host user: root bypasses file
+      # permissions, which breaks the tests that rely on unreadable/unwritable paths
       run: |
-        docker run --rm -v "$PWD":/zstd -w /zstd -e XCC -e XEMU debian:13 sh -c '
-          apt-get -qq update && apt-get -qq install -y file make gcc-mips-linux-gnu qemu-user >/dev/null &&
+        docker run --rm -v "$PWD":/zstd -w /zstd -e XCC -e XEMU -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" debian:13 sh -c '
+          apt-get -qq update && apt-get -qq install -y file make python3 less gcc-mips-linux-gnu qemu-user >/dev/null &&
           $XCC --version && $XEMU --version &&
-          LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check'
+          setpriv --reuid=$HOST_UID --regid=$HOST_GID --clear-groups sh -c "
+            set -e
+            export LDFLAGS=-static CC=$XCC QEMU_SYS=$XEMU
+            make clean check
+            make -j -C tests test-fuzzer FUZZERTEST=-i0
+            make -j -C tests test-cli-tests
+          "'
     - name: RISC-V
       if: ${{ matrix.name == 'RISC-V' }}
       run: |
@@ -487,10 +498,14 @@ jobs:
       if: ${{ matrix.name == 'M68K' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
+        LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
+        LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
     - name: SPARC
       if: ${{ matrix.name == 'SPARC' }}
       run: |
         LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make clean check
+        LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-fuzzer FUZZERTEST=-i0
+        LDFLAGS="-static" CC=$XCC QEMU_SYS=$XEMU make -j -C tests test-cli-tests
 
   mingw-short-test:
     runs-on: windows-latest
