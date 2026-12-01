@@ -145,13 +145,12 @@ LIBZSTD = libzstd.$(SHARED_EXT_VER)
 .PHONY: $(LIBZSTD)  # must be run every time
 $(LIBZSTD): CPPFLAGS += $(CPPFLAGS_DYNLIB)
 $(LIBZSTD): CFLAGS   += -fPIC -fvisibility=hidden
-$(LIBZSTD): LDFLAGS  += -shared $(LDFLAGS_DYNLIB)
 
 ifndef BUILD_DIR
 # determine BUILD_DIR from compilation flags
 
 $(LIBZSTD):
-	$(SET_CACHE_DIRECTORY)
+	$(SET_CACHE_DIRECTORY) LDFLAGS_DYNLIB="$(LDFLAGS_DYNLIB)"
 
 else
 # BUILD_DIR is defined
@@ -166,7 +165,7 @@ $(ZSTD_DYNLIB): $(ZSTD_DYNLIB_OBJ)
 	$(if $(filter -DZSTD_MULTITHREAD,$(CPPFLAGS)),\
     @echo compiling multi-threaded dynamic library $(LIBVER),\
     @echo compiling single-threaded dynamic library $(LIBVER))
-	$(CC) $(FLAGS) $^ $(SONAME_FLAGS) -o $@
+	$(CC) $(FLAGS) -shared $^ $(LDFLAGS_DYNLIB) $(SONAME_FLAGS) -o $@
 	@echo creating versioned links
 	$(LN) -sf $@ libzstd.$(SHARED_EXT_MAJOR)
 	$(LN) -sf $@ libzstd.$(SHARED_EXT)
@@ -247,7 +246,6 @@ $(DEPFILES):
 ZSTDMT_FILES = zstdmt_compress.c
 ZSTD_NOMT_FILES = $(filter-out $(ZSTDMT_FILES),$(notdir $(ZSTD_FILES)))
 libzstd-nomt: CFLAGS += -fPIC -fvisibility=hidden
-libzstd-nomt: LDFLAGS += -shared
 libzstd-nomt: $(ZSTD_NOMT_FILES)
 	@echo compiling single-thread dynamic library $(LIBVER)
 	@echo files : $(ZSTD_NOMT_FILES)
@@ -255,7 +253,7 @@ libzstd-nomt: $(ZSTD_NOMT_FILES)
         echo "Error: Found zstdmt in list."; \
         exit 1; \
     fi
-	$(CC) $(FLAGS) $^ $(SONAME_FLAGS) -o $@
+	$(CC) $(FLAGS) -shared $^ $(SONAME_FLAGS) -o $@
 
 .PHONY: clean
 clean:
