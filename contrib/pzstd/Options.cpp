@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -38,6 +39,39 @@ unsigned parseUnsigned(const char **arg) {
     ++(*arg);
   }
   return result;
+}
+
+bool parseSize(const char *arg, std::uint64_t *value) {
+  if (*arg < '0' || *arg > '9') {
+    return false;
+  }
+
+  std::uint64_t result = 0;
+  while (*arg >= '0' && *arg <= '9') {
+    const auto digit = static_cast<unsigned>(*arg - '0');
+    if (result > (std::numeric_limits<std::uint64_t>::max() - digit) / 10) {
+      return false;
+    }
+    result = result * 10 + digit;
+    ++arg;
+  }
+
+  unsigned shift = 0;
+  if (*arg == 'K' || *arg == 'M' || *arg == 'G') {
+    shift = *arg == 'K' ? 10 : *arg == 'M' ? 20 : 30;
+    ++arg;
+    if (*arg == 'i') {
+      ++arg;
+    }
+    if (*arg == 'B') {
+      ++arg;
+    }
+  }
+  if (*arg != 0 || result > (std::numeric_limits<std::uint64_t>::max() >> shift)) {
+    return false;
+  }
+  *value = result << shift;
+  return true;
 }
 
 const char *getArgument(const char *options, const char **argv, int &i,
@@ -94,6 +128,7 @@ void usage() {
   std::fprintf(stderr, "      --ultra            : enable levels beyond %i, up to %i (requires more memory)\n", kMaxNonUltraCompressionLevel, ZSTD_maxCLevel());
   std::fprintf(stderr, "  -C, --check            : integrity check (default)\n");
   std::fprintf(stderr, "      --no-check         : no integrity check\n");
+  std::fprintf(stderr, "      --stream-size=#    : specify size of streaming input from STDIN\n");
   std::fprintf(stderr, "  -t, --test             : test compressed file integrity\n");
   std::fprintf(stderr, "  --                     : all arguments after \"--\" are treated as files\n");
 }
@@ -103,7 +138,7 @@ Options::Options()
     : numThreads(defaultNumThreads()), maxWindowLog(23),
       compressionLevel(kDefaultCompressionLevel), decompress(false),
       overwrite(false), keepSource(true), writeMode(WriteMode::Auto),
-      checksum(true), verbosity(2) {}
+      checksum(true), verbosity(2), streamSize(ZSTD_CONTENTSIZE_UNKNOWN) {}
 
 Options::Status Options::parse(int argc, const char **argv) {
   bool test = false;
@@ -128,7 +163,29 @@ Options::Status Options::parse(int argc, const char **argv) {
     // Long arguments that don't have a short option
     {
       bool isLongOption = true;
-      if (!std::strcmp(arg, "--rm")) {
+      if (!std::strncmp(arg, "--stream-size=", 14) ||
+          !std::strcmp(arg, "--stream-size")) {
+        const char *optionArgument = nullptr;
+        if (!std::strcmp(arg, "--stream-size")) {
+          ++i;
+          if (i == argc) {
+            std::fprintf(stderr,
+                         "Option --stream-size requires an argument, but none "
+                         "provided\n");
+            return Status::Failure;
+          }
+          optionArgument = argv[i];
+        } else {
+          optionArgument = arg + 14;
+        }
+        if (!parseSize(optionArgument, &streamSize) ||
+            streamSize == ZSTD_CONTENTSIZE_UNKNOWN) {
+          std::fprintf(stderr,
+                       "Option --stream-size expects a size, but %s provided\n",
+                       optionArgument);
+          return Status::Failure;
+        }
+      } else if (!std::strcmp(arg, "--rm")) {
         keepSource = false;
       } else if (!std::strcmp(arg, "--ultra")) {
         ultra = true;
@@ -317,6 +374,13 @@ Options::Status Options::parse(int argc, const char **argv) {
           "Cannot specify an output file when handling multiple inputs\n");
       return Status::Failure;
     }
+  }
+  if (streamSize != ZSTD_CONTENTSIZE_UNKNOWN &&
+      (decompress || localInputFiles.size() != 1 ||
+       std::strcmp(localInputFiles[0], kStdIn) != 0)) {
+    std::fprintf(stderr,
+                 "Option --stream-size is only supported when compressing from standard input\n");
+    return Status::Failure;
   }
 
   g_utilDisplayLevel = verbosity;

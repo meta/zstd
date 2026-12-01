@@ -56,6 +56,8 @@ static std::uint64_t handleOneInput(const Options &options,
                              FILE* outputFd,
                              SharedState& state) {
   auto inputSize = fileSizeOrZero(inputFile);
+  const auto pledgedInputSize =
+      inputFile == "-" ? options.streamSize : ZSTD_CONTENTSIZE_UNKNOWN;
   // WorkQueue outlives ThreadPool so in the case of error we are certain
   // we don't accidentally try to call push() on it after it is destroyed
   WorkQueue<std::shared_ptr<BufferWorkQueue>> outs{options.numThreads + 1};
@@ -69,13 +71,15 @@ static std::uint64_t handleOneInput(const Options &options,
     if (!options.decompress) {
       // Add a job that reads the input and starts all the compression jobs
       readExecutor.add(
-          [&state, &outs, &executor, inputFd, inputSize, &options, &bytesRead] {
+          [&state, &outs, &executor, inputFd, inputSize, pledgedInputSize,
+           &options, &bytesRead] {
             bytesRead = asyncCompressChunks(
                 state,
                 outs,
                 executor,
                 inputFd,
                 inputSize,
+                pledgedInputSize,
                 options.numThreads,
                 options.determineParameters());
           });
@@ -267,7 +271,8 @@ static void compress(
     SharedState& state,
     std::shared_ptr<BufferWorkQueue> in,
     std::shared_ptr<BufferWorkQueue> out,
-    size_t maxInputSize) {
+    size_t maxInputSize,
+    std::uint64_t pledgedSrcSize) {
   auto& errorHolder = state.errorHolder;
   auto guard = makeScopeGuard([&] {
     in->finish();
@@ -280,6 +285,12 @@ static void compress(
   }
   {
     auto err = ZSTD_CCtx_reset(ctx.get(), ZSTD_reset_session_only);
+    if (!errorHolder.check(!ZSTD_isError(err), ZSTD_getErrorName(err))) {
+      return;
+    }
+  }
+  if (pledgedSrcSize != ZSTD_CONTENTSIZE_UNKNOWN) {
+    auto err = ZSTD_CCtx_setPledgedSrcSize(ctx.get(), pledgedSrcSize);
     if (!errorHolder.check(!ZSTD_isError(err), ZSTD_getErrorName(err))) {
       return;
     }
@@ -389,6 +400,7 @@ std::uint64_t asyncCompressChunks(
     ThreadPool& executor,
     FILE* fd,
     std::uintmax_t size,
+    std::uint64_t pledgedSize,
     size_t numThreads,
     ZSTD_parameters params) {
   auto chunksGuard = makeScopeGuard([&] { chunks.finish(); });
@@ -400,15 +412,21 @@ std::uint64_t asyncCompressChunks(
   state.log(kLogDebug, "Chosen frame size: %zu\n", step);
   auto status = FileStatus::Continue;
   while (status == FileStatus::Continue && !state.errorHolder.hasError()) {
+    std::uint64_t pledgedFrameSize = ZSTD_CONTENTSIZE_UNKNOWN;
+    if (pledgedSize != ZSTD_CONTENTSIZE_UNKNOWN) {
+      const std::uint64_t remaining =
+          bytesRead < pledgedSize ? pledgedSize - bytesRead : 0;
+      pledgedFrameSize = std::min<std::uint64_t>(remaining, step);
+    }
     // Make a new input queue that we will put the chunk's input data into.
     auto in = std::make_shared<BufferWorkQueue>();
     auto inGuard = makeScopeGuard([&] { in->finish(); });
     // Make a new output queue that compress will put the compressed data into.
     auto out = std::make_shared<BufferWorkQueue>();
     // Start compression in the thread pool
-    executor.add([&state, in, out, step] {
+    executor.add([&state, in, out, step, pledgedFrameSize] {
       return compress(
-          state, std::move(in), std::move(out), step);
+          state, std::move(in), std::move(out), step, pledgedFrameSize);
     });
     // Pass the output queue to the writer thread.
     chunks.push(std::move(out));
