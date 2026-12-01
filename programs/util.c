@@ -1393,10 +1393,8 @@ static void convertPathnameToDirName(char *pathname)
 
     /* remove trailing '/' chars */
     len = strlen(pathname);
-    assert(len > 0);
-    while (pathname[len] == PATH_SEP) {
-        pathname[len] = '\0';
-        len--;
+    while (len > 0 && pathname[len-1] == PATH_SEP) {
+        pathname[--len] = '\0';
     }
     if (len == 0) return;
 
