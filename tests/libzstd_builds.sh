@@ -113,3 +113,16 @@ isPresent "zdict.o"
 isPresent "zstd_v07.o"
 mustBeAbsent "zbuff_compress.o"
 $RM $DIR/../lib/libzstd.a tmplog
+
+# OpenHarmony (OHOS) musl headers export qsort_r() without declaring it,
+# so cover.c must select the C90 qsort() fallback there (issue #4872)
+$ECHO "testing cover.c qsort() selection when __OHOS__ is defined"
+${CC:-cc} -E -D__OHOS__ $DIR/../lib/dictBuilder/cover.c > tmplog
+mustBeAbsent "qsort_r"
+$RM tmplog
+
+# sanity check : the default Linux build still selects qsort_r()
+$ECHO "testing cover.c qsort_r() selection by default"
+${CC:-cc} -E $DIR/../lib/dictBuilder/cover.c > tmplog
+isPresent "qsort_r"
+$RM tmplog

@@ -24,8 +24,10 @@
 /* qsort_r is an extension.
  *
  * Android NDK does not ship qsort_r().
+ * OpenHarmony (OHOS) musl libc exports qsort_r(), but its headers do not
+ * declare it, so it cannot be used there either.
  */
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__CYGWIN__) || defined(__MSYS__)
+#if (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)) || defined(__CYGWIN__) || defined(__MSYS__)
 # ifndef _GNU_SOURCE
 #   define _GNU_SOURCE
 # endif
@@ -79,7 +81,7 @@
 #ifndef ZDICT_QSORT
 # if defined(__APPLE__)
 #   define ZDICT_QSORT ZDICT_QSORT_APPLE /* uses qsort_r() with a different order for parameters */
-# elif (defined(__linux__) && !defined(__ANDROID__)) || defined(__CYGWIN__) || defined(__MSYS__)
+# elif (defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)) || defined(__CYGWIN__) || defined(__MSYS__)
 #   define ZDICT_QSORT ZDICT_QSORT_GNU /* uses qsort_r() */
 # elif defined(_WIN32) && defined(_MSC_VER)
 #   define ZDICT_QSORT ZDICT_QSORT_MSVC /* uses qsort_s() with a different order for parameters */
