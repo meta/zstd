@@ -52,7 +52,7 @@ Matches into a formatted dictionary header
 
 **Produced by the reference compressor**: Yes, by the multithreaded compressor in v1.3.2 through v1.4.4, when using `ZSTD_CCtx_refPrefix_advanced()` with a formatted dictionary.
 
-**Example Dictionary**: `37a4 30ec 0100 0000 8010 f003 f003 f003 0400 0000 0400 0000 0400 0000 4141 4141 4141 4141 4141 4141 4141 4141`
+**Example Dictionary**: `37a4 30ec 0100 0000 8010 103f 103f 103f 0400 0000 0400 0000 0400 0000 4141 4141 4141 4141 4141 4141 4141 4141`
 
 **Example Frame**: `28b5 2ffd 0300 0100 0000 3d00 0000 0154 0005 012f`
 
