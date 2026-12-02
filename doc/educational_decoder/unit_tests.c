@@ -190,6 +190,35 @@ static void valid_tests(void)
         CHECK(memcmp(dst, "AAA", 3) == 0);
         free_dictionary(dict);
     }
+    /* Dictionaries smaller than 8 bytes are raw content, even if they start
+     * with the magic number. Each frame is a single match into the dictionary. */
+    {   static const u8 frame1[] = {
+            0x28,0xb5,0x2f,0xfd,0x20,6,0x35,0,0,0,1,0,0x0c,0x0e,0x08
+        };
+        static const u8 frame7[] = {
+            0x28,0xb5,0x2f,0xfd,0x20,9,0x35,0,0,0,1,0,0x17,0x0e,0x08
+        };
+        static const struct {
+            const char* dict; size_t dict_size;
+            const u8* frame; size_t frame_size;
+            const char* expected;
+        } tiny[] = {
+            {"c", 1, frame1, sizeof(frame1), "cccccc"},
+            {"\x37\xa4\x30\xec" "dfc", 7, frame7, sizeof(frame7),
+             "\xec" "dfc\xec" "dfc\xec"},
+        };
+        for (size_t i = 0; i < sizeof(tiny) / sizeof(tiny[0]); ++i) {
+            u8 out[16];
+            size_t const expected_size = strlen(tiny[i].expected);
+            dictionary_t* dict = create_dictionary();
+            parse_dictionary(dict, tiny[i].dict, tiny[i].dict_size);
+            CHECK(ZSTD_decompress_with_dict(out, sizeof(out), tiny[i].frame,
+                                            tiny[i].frame_size, dict)
+                  == expected_size);
+            CHECK(memcmp(out, tiny[i].expected, expected_size) == 0);
+            free_dictionary(dict);
+        }
+    }
 #endif
 }
 
