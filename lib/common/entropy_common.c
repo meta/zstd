@@ -181,6 +181,10 @@ size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigne
     /* Only possible when there are too many zeros. */
     if (charnum > maxSV1) return ERROR(maxSymbolValue_tooSmall);
     if (bitCount > 32) return ERROR(corruption_detected);
+    /* The last count read brought `remaining` down to 1. It is the entire table
+     * only if no other symbol has a nonzero probability, which is invalid:
+     * "there must be two or more symbols with nonzero probability". */
+    if (normalizedCounter[charnum-1] == (short)(1 << *tableLogPtr)) return ERROR(corruption_detected);
     *maxSVPtr = charnum-1;
 
     ip += (bitCount+7)>>3;

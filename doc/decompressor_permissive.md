@@ -18,6 +18,33 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+FSE table descriptions with a single symbol
+-------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 0000 2000 0061 6263 6445 0000 0001 94f0 0302 0080`
+
+An FSE table description must have two or more symbols with nonzero probability
+(RFC 8878, section 4.1.1). The reference compressor encodes a Sequences section
+in which every symbol is the same as RLE, and the dictionary builder gives every
+symbol a nonzero probability.
+
+The example frame decodes to `abcdddd`. Its Literals_Length table is `f003`:
+Accuracy_Log 5, with all 32 probability points assigned to symbol 0.
+
+The reference decompressor up to v1.6.0 accepts such a table in a Sequences
+section, and in the entropy tables of a formatted dictionary.
+A single-symbol table for FSE-compressed Huffman weights was already rejected,
+because such a table consumes no bits, so the weights never finish decoding.
+
+In newer versions, a table description with a single symbol is reported as a
+corruption error. A formatted dictionary containing one is rejected when it is
+loaded for decompression or compression.
+
+
 Matches into a formatted dictionary header
 ------------------------------------------
 
