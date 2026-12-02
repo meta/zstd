@@ -82,6 +82,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *src, size_t size)
         }
 
         rtDataSize = FSE_readNCount(rtNcount, &rtMaxSymbolValue, &rtTableLog, buff, buffSize);
+        if (ncount[maxSymbolValue] == (short)(1u << tableLog)) {
+            /* A single symbol with all the probability is invalid */
+            FUZZ_ASSERT(ZSTD_isError(rtDataSize));
+            free(buff);
+            FUZZ_dataProducer_free(producer);
+            return 0;
+        }
         FUZZ_ZASSERT(rtDataSize);
         FUZZ_ASSERT(rtDataSize == dataSize);
         FUZZ_ASSERT(rtMaxSymbolValue == maxSymbolValue);
