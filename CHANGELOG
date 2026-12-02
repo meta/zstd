@@ -1,3 +1,6 @@
+dev (unreleased)
+api: `ZSTD_decompress()`, `ZSTD_decompressDCtx()`, `ZSTD_decompress_usingDict()` and `ZSTD_decompress_usingDDict()` return `ZSTD_error_srcSize_wrong` for an empty source, instead of 0
+
 v1.6.0 (Nov 2026)
 fix: streaming decompression of malformed data could expose uninitialized memory (#5023)
 fix: multithreaded compression with `ZSTD_CCtx_refPrefix()` could rarely emit a valid frame encoding wrong data, depending on thread timing (#5012)
