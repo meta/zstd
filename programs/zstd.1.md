@@ -321,8 +321,11 @@ the last one takes effect.
 * `-q`, `--quiet`:
     suppress warnings, interactivity, and notifications.
     specify twice to suppress errors too.
-* `--no-progress`:
-    do not display the progress bar, but keep all other messages.
+* `--[no-]progress`:
+    `--progress` displays the progress bar even where it is hidden by default:
+    when `stderr` is not a console (pipe, file), when the output is `stdout`, or with `-q`.
+    Each update starts with a carriage return (`\r`).
+    `--no-progress` does not display the progress bar, but keeps all other messages.
 * `--show-default-cparams`:
     shows the default compression parameters that will be used for a particular input file, based on the provided compression level and the input size.
     If the provided file is not a regular file (e.g. a pipe), this flag will output the parameters used for inputs of unknown size.
