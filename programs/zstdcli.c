@@ -1184,6 +1184,11 @@ int main(int argCount, const char* argv[])
                     if (*argument == '=') {
                         ++argument;
                         ldmWindowLog = readU32FromChar(&argument);
+                        if (*argument != 0) {
+                            /* Invalid character following the window log */
+                            badUsage(programName, originalArgument);
+                            CLEAN_RETURN(1);
+                        }
                     } else if (*argument != 0) {
                         /* Invalid character following --long */
                         badUsage(programName, originalArgument);
@@ -1205,7 +1210,7 @@ int main(int argCount, const char* argv[])
                         ++argument;
                         fastLevel = readU32FromChar(&argument);
                         if (fastLevel > maxFast) fastLevel = maxFast;
-                        if (fastLevel) {
+                        if (fastLevel && *argument == 0) {
                             dictCLevel = cLevel = -(int)fastLevel;
                         } else {
                             badUsage(programName, originalArgument);
