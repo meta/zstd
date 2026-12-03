@@ -2186,13 +2186,14 @@ FIO_compressFilename_internal(FIO_ctx_t* const fCtx,
  *  Manages source removal (--rm) and file permissions transfer.
  *  note : ress.srcFile must be != NULL,
  *  so reach this function through FIO_compressFilename_srcFile().
+ *  dstDir is borrowed from the caller and remains open for this operation.
  *  @return : 0 : compression completed correctly,
  *            1 : pb
  */
 static int FIO_compressFilename_dstFile(FIO_ctx_t* const fCtx,
                                         FIO_prefs_t* const prefs,
                                         cRess_t* ress,
-                                        int srcDir,
+                                        int dstDir,
                                         const char* dstFileName,
                                         const char* srcFileName,
                                         const stat_t* srcFileStat,
@@ -2204,7 +2205,6 @@ static int FIO_compressFilename_dstFile(FIO_ctx_t* const fCtx,
     int dstFd = -1;
     stat_t dstFileStat;
     int dstFileStatValid = 0;
-    int dstDir = -1;
     const stat_t* const openedSrcStat = strcmp(srcFileName, stdinmark)
                                      ? srcFileStat : NULL;
     U64 const fileSize = openedSrcStat != NULL
@@ -2221,11 +2221,9 @@ static int FIO_compressFilename_dstFile(FIO_ctx_t* const fCtx,
 
         closeDstFile = 1;
         DISPLAYLEVEL(6, "FIO_compressFilename_dstFile: opening dst: %s \n", dstFileName);
-        if (strcmp(dstFileName, stdoutmark))
-            dstDir = UTIL_openParentDir(dstFileName, srcDir, srcFileName);
         {
             FILE *dstFile = FIO_openDstFile(fCtx, prefs, dstDir, srcFileName, openedSrcStat, dstFileName, dstFileInitialPermissions);
-            if (dstFile==NULL) goto cleanup;
+            if (dstFile==NULL) return 1;
             dstFd = fileno(dstFile);
             /* identity of the file just created : on failure, remove only that one */
             if (strcmp(dstFileName, stdoutmark))
@@ -2262,8 +2260,6 @@ static int FIO_compressFilename_dstFile(FIO_ctx_t* const fCtx,
         }
     }
 
-cleanup:
-    UTIL_closeParentDir(dstDir, srcDir);
     return result;
 }
 
@@ -2403,6 +2399,7 @@ FIO_compressFilename_srcFile(FIO_ctx_t* const fCtx,
     FILE* srcFile;
     stat_t srcFileStat;
     int srcDir = -1;
+    int dstDir = -1;
     DISPLAYLEVEL(6, "FIO_compressFilename_srcFile: %s \n", srcFileName);
 
     if (strcmp(srcFileName, stdinmark)) {
@@ -2432,8 +2429,11 @@ FIO_compressFilename_srcFile(FIO_ctx_t* const fCtx,
         return 0;
     }
 
+    /* Bind both parents before opening a potentially blocking source. */
     if (strcmp(srcFileName, stdinmark))
         srcDir = UTIL_openParentDir(srcFileName, -1, NULL);
+    if (ress->io.dstFile == NULL && strcmp(dstFileName, stdoutmark))
+        dstDir = UTIL_openParentDir(dstFileName, srcDir, srcFileName);
     srcFile = FIO_openSrcFile(prefs, srcDir, srcFileName,
                              fCtx->fileIdentities == NULL ? NULL : &fCtx->fileIdentities[fCtx->currFileIdx],
                              &srcFileStat);
@@ -2441,7 +2441,7 @@ FIO_compressFilename_srcFile(FIO_ctx_t* const fCtx,
 
     FIO_SyncCompressIO_setSrc(&ress->io, srcFile);
     result = FIO_compressFilename_dstFile(
-            fCtx, prefs, ress, srcDir,
+            fCtx, prefs, ress, dstDir,
             dstFileName, srcFileName,
             &srcFileStat, compressionLevel);
     FIO_SyncCompressIO_clearSrc(&ress->io);
@@ -2464,6 +2464,7 @@ FIO_compressFilename_srcFile(FIO_ctx_t* const fCtx,
             EXM_THROW(1, "zstd: %s: %s", srcFileName, strerror(errno));
     }
 cleanup:
+    UTIL_closeParentDir(dstDir, srcDir);
     UTIL_closeParentDir(srcDir, -1);
     return result;
 }
@@ -3228,13 +3229,14 @@ static int FIO_decompressFrames(FIO_ctx_t* const fCtx,
 /** FIO_decompressDstFile() :
     open `dstFileName`, or pass-through if writeCtx's file is already != 0,
     then start decompression process (FIO_decompressFrames()).
+    dstDir is borrowed from the caller and remains open for this operation.
     @return : 0 : OK
               1 : operation aborted
 */
 static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
                                  FIO_prefs_t* const prefs,
                                  dRess_t ress,
-                                 int srcDir,
+                                 int dstDir,
                                  const char* dstFileName,
                                  const char* srcFileName,
                                  const stat_t* srcFileStat)
@@ -3245,7 +3247,6 @@ static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
     int dstFd = 0;
     stat_t dstFileStat;
     int dstFileStatValid = 0;
-    int dstDir = -1;
 
     if ((AIO_WritePool_getFile(ress.writeCtx) == NULL) && (prefs->testMode == 0)) {
         FILE *dstFile;
@@ -3259,12 +3260,10 @@ static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
 
         releaseDstFile = 1;
 
-        if (strcmp(dstFileName, stdoutmark))
-            dstDir = UTIL_openParentDir(dstFileName, srcDir, srcFileName);
         dstFile = FIO_openDstFile(fCtx, prefs, dstDir, srcFileName,
                                   strcmp(srcFileName, stdinmark) ? srcFileStat : NULL,
                                   dstFileName, dstFilePermissions);
-        if (dstFile==NULL) goto cleanup;
+        if (dstFile==NULL) return 1;
         dstFd = fileno(dstFile);
         /* identity of the file just created : on failure, remove only that one */
         if (strcmp(dstFileName, stdoutmark))
@@ -3303,8 +3302,6 @@ static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
         }
     }
 
-cleanup:
-    UTIL_closeParentDir(dstDir, srcDir);
     return result;
 }
 
@@ -3319,6 +3316,7 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
     FILE* srcFile;
     stat_t srcFileStat;
     int srcDir = -1;
+    int dstDir = -1;
     int result = 1;
     U64 fileSize = UTIL_FILESIZE_UNKNOWN;
 
@@ -3327,8 +3325,12 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
         return 1;
     }
 
+    /* Bind both parents before opening a potentially blocking source. */
     if (strcmp(srcFileName, stdinmark))
         srcDir = UTIL_openParentDir(srcFileName, -1, NULL);
+    if (AIO_WritePool_getFile(ress.writeCtx) == NULL
+     && !prefs->testMode && strcmp(dstFileName, stdoutmark))
+        dstDir = UTIL_openParentDir(dstFileName, srcDir, srcFileName);
     srcFile = FIO_openSrcFile(prefs, srcDir, srcFileName,
                              fCtx->fileIdentities == NULL ? NULL : &fCtx->fileIdentities[fCtx->currFileIdx],
                              &srcFileStat);
@@ -3347,7 +3349,7 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
 
     AIO_ReadPool_setFile(ress.readCtx, srcFile);
 
-    result = FIO_decompressDstFile(fCtx, prefs, ress, srcDir, dstFileName, srcFileName, &srcFileStat);
+    result = FIO_decompressDstFile(fCtx, prefs, ress, dstDir, dstFileName, srcFileName, &srcFileStat);
 
     AIO_ReadPool_setFile(ress.readCtx, NULL);
 
@@ -3370,6 +3372,7 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
             result = 1;
     }   }
 cleanup:
+    UTIL_closeParentDir(dstDir, srcDir);
     UTIL_closeParentDir(srcDir, -1);
     return result;
 }

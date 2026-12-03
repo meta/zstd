@@ -51,6 +51,41 @@ for source in reject-in/file*; do
     [ "$(cat "reject-out/$name.zst")" = 'existing output' ] || die 'rejected output was modified'
 done
 
+# A source-open failure must also release the already-opened output parent.
+# After more failures than the descriptor limit, a valid input must still work.
+mkdir missing-src missing-cmp missing-dec
+cp payload missing-src/z-good
+set --
+i=1
+while [ "$i" -le 64 ]; do
+    name=$(printf 'file%03d' "$i")
+    set -- "$@" "missing-src/$name"
+    i=$((i + 1))
+done
+status=0
+zstd -q --rm --output-dir-flat missing-cmp "$@" missing-src/z-good 2> missing-cmp.stderr || status=$?
+[ "$status" -eq 1 ] || die 'missing compression inputs should have been rejected'
+zstd -dcq missing-cmp/z-good.zst | cmp payload -
+[ ! -e missing-src/z-good ] || die 'valid compression source remained'
+
+set --
+i=1
+while [ "$i" -le 64 ]; do
+    name=$(printf 'file%03d' "$i")
+    set -- "$@" "missing-src/$name.zst"
+    [ ! -e "missing-cmp/$name.zst" ] || die 'missing source created a compressed output'
+    i=$((i + 1))
+done
+status=0
+zstd -qd --rm --output-dir-flat missing-dec "$@" missing-cmp/z-good.zst 2> missing-dec.stderr || status=$?
+[ "$status" -eq 1 ] || die 'missing decompression inputs should have been rejected'
+cmp payload missing-dec/z-good
+[ ! -e missing-cmp/z-good.zst ] || die 'valid decompression source remained'
+for source in "$@"; do
+    name=${source##*/}
+    [ ! -e "missing-dec/${name%.zst}" ] || die 'missing source created a decompressed output'
+done
+
 # Recursive expansion must not retain one descriptor per input directory.
 # Long directory names also cross several filename-buffer growth thresholds.
 mkdir recursive
