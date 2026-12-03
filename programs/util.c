@@ -1185,7 +1185,7 @@ typedef struct {
     UTIL_fileIdentity_t* identities;
     size_t nbFiles;
     size_t identityCapacity;
-    size_t nbIgnored;   /* non-regular files found by recursion and skipped */
+    size_t nbIgnored;   /* entries found by recursion and skipped : non-regular, or stat() failed */
 } UTIL_fileList_t;
 
 /* Append one filename. Return 0 on success, non-zero on error. */
@@ -1234,9 +1234,10 @@ static int UTIL_fileListAdd(UTIL_fileList_t* list, const char* path,
 
 /* Append recursively discovered filenames to list.
  * The number of collected files is stored in list->nbFiles.
- * Return 0 on success, non-zero on an allocation/read/stat error or a changed
+ * Return 0 on success, non-zero on an allocation/read error or a changed
  * directory. Directories that cannot be opened are reported and skipped
- * unless the selected directory has changed.
+ * unless the selected directory has changed. Entries that cannot be stat()-ed
+ * are reported, skipped, and counted in list->nbIgnored.
  */
 #ifdef _WIN32
 static int UTIL_prepareFileList(const char* dirName, int parentFd,
@@ -1409,10 +1410,13 @@ static int UTIL_prepareFileList(const char *dirName, int parentFd,
         statResult = followLinks ? stat(path, &entryStat) : lstat(path, &entryStat);
 #endif
         if (statResult != 0) {
-            UTIL_DISPLAYLEVEL(1, "Cannot stat '%s': %s\n", path, strerror(errno));
+            /* e.g. a dangling link under -f, or an entry removed since readdir().
+             * Skip it, and report it in the exit code, like a source that
+             * cannot be stat()-ed when it is opened. */
+            UTIL_DISPLAYLEVEL(1, "zstd: can't stat %s : %s -- ignored \n", path, strerror(errno));
+            ++list->nbIgnored;
             free(path);
-            result = 1;
-            break;
+            continue;
         }
         if (!followLinks && S_ISLNK(entryStat.st_mode)) {
             UTIL_DISPLAYLEVEL(2, "Warning : %s is a symbolic link, ignoring\n", path);
