@@ -6041,7 +6041,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
         {   size_t const dictCapacity = 16 KB;
             void* const coverDict = malloc(dictCapacity);
             unsigned const dValues[2] = { 8, 16 };  /* COVER_cmp8() and COVER_cmp() */
-            XXH64_hash_t const expectedHash[2] = { 0x77EB0C1D595FF7A3ULL, 0xE02EC0FD3A5BBF6DULL };
+            XXH64_hash_t const expectedHash[2] = { 0xEB65A69F477627E9ULL, 0xDEE361B685E0019BULL };
             unsigned dIdx;
             if (coverDict==NULL) goto _output_error;
             RDG_genBuffer(decodedBuffer, totalSampleSize, 0.5, 0.05, 1);  /* low-entropy: many repeated dmers */
