@@ -943,7 +943,7 @@ int main(int argCount, const char* argv[])
     zstd_operation_mode operation = zom_compress;
     ZSTD_compressionParameters compressionParams;
     unsigned recursive = 0;
-    size_t nbIgnoredFiles = 0;   /* non-regular files skipped by -r */
+    size_t nbIgnoredFiles = 0;   /* entries skipped by -r : non-regular, or stat() failed */
     unsigned memLimit = 0;
     FileNamesTable* filenames = UTIL_allocateFileNamesTable((size_t)argCount);  /* argCount >= 1 */
     FileNamesTable* file_of_names = UTIL_allocateFileNamesTable((size_t)argCount);  /* argCount >= 1 */
@@ -1722,7 +1722,7 @@ int main(int argCount, const char* argv[])
     }
 
 _end:
-    /* non-regular files found in directories were skipped : report it in the exit code */
+    /* entries found in directories were skipped : report it in the exit code */
     if (operationResult == 0 && nbIgnoredFiles > 0) operationResult = 1;
     FIO_freePreferences(prefs);
     FIO_freeContext(fCtx);

@@ -321,7 +321,8 @@ UTIL_mergeFileNamesTable(FileNamesTable* table1, FileNamesTable* table2);
  *  read names from @fnt, and expand those corresponding to directories
  *  update @fnt, now containing only file names,
  *  note : in case of error, @fnt[0] is NULL
- * @return : nb of non-regular files (fifo, socket, device) found in directories and ignored
+ * @return : nb of entries found in directories and ignored :
+ *           non-regular files (fifo, socket, device), or entries that cannot be stat()-ed
  */
 size_t UTIL_expandFNT(FileNamesTable** fnt, int followLinks);
 
