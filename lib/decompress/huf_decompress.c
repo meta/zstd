@@ -534,10 +534,10 @@ HUF_decodeSymbolX1(BIT_DStream_t* Dstream, const HUF_DEltX1* dt, const U32 dtLog
 #define HUF_DECODE_SYMBOLX1_0(ptr, DStreamPtr) \
     do { *ptr++ = HUF_decodeSymbolX1(DStreamPtr, dt, dtLog); } while (0)
 
-#define HUF_DECODE_SYMBOLX1_1(ptr, DStreamPtr)      \
-    do {                                            \
-        if (MEM_64bits() || (HUF_TABLELOG_MAX<=12)) \
-            HUF_DECODE_SYMBOLX1_0(ptr, DStreamPtr); \
+#define HUF_DECODE_SYMBOLX1_1(ptr, DStreamPtr)              \
+    do {                                                    \
+        if (MEM_64bits() || (HUF_TABLELOG_ABSOLUTEMAX<=12)) \
+            HUF_DECODE_SYMBOLX1_0(ptr, DStreamPtr);         \
     } while (0)
 
 #define HUF_DECODE_SYMBOLX1_2(ptr, DStreamPtr)      \
@@ -956,8 +956,8 @@ static size_t HUF_decompress4X1_DCtx_wksp(HUF_DTable* dctx, void* dst, size_t ds
 
 typedef struct { U16 sequence; BYTE nbBits; BYTE length; } HUF_DEltX2;  /* double-symbols decoding */
 typedef struct { BYTE symbol; } sortedSymbol_t;
-typedef U32 rankValCol_t[HUF_TABLELOG_MAX + 1];
-typedef rankValCol_t rankVal_t[HUF_TABLELOG_MAX];
+typedef U32 rankValCol_t[HUF_TABLELOG_ABSOLUTEMAX + 1];
+typedef rankValCol_t rankVal_t[HUF_TABLELOG_ABSOLUTEMAX];
 
 /**
  * Constructs a HUF_DEltX2 in a U32.
@@ -1069,7 +1069,7 @@ static void HUF_fillDTableX2ForWeight(
 }
 
 /* HUF_fillDTableX2Level2() :
- * `rankValOrigin` must be a table of at least (HUF_TABLELOG_MAX + 1) U32 */
+ * `rankValOrigin` must be a table of at least (HUF_TABLELOG_ABSOLUTEMAX + 1) U32 */
 static void HUF_fillDTableX2Level2(HUF_DEltX2* DTable, U32 targetLog, const U32 consumedBits,
                            const U32* rankVal, const int minWeight, const int maxWeight1,
                            const sortedSymbol_t* sortedSymbols, U32 const* rankStart,
@@ -1172,9 +1172,9 @@ static void HUF_fillDTableX2(HUF_DEltX2* DTable, const U32 targetLog,
 }
 
 typedef struct {
-    rankValCol_t rankVal[HUF_TABLELOG_MAX];
-    U32 rankStats[HUF_TABLELOG_MAX + 1];
-    U32 rankStart0[HUF_TABLELOG_MAX + 3];
+    rankValCol_t rankVal[HUF_TABLELOG_ABSOLUTEMAX];
+    U32 rankStats[HUF_TABLELOG_ABSOLUTEMAX + 1];
+    U32 rankStart0[HUF_TABLELOG_ABSOLUTEMAX + 3];
     sortedSymbol_t sortedSymbol[HUF_SYMBOLVALUE_MAX + 1];
     BYTE weightList[HUF_SYMBOLVALUE_MAX + 1];
     U32 calleeWksp[HUF_READ_STATS_WORKSPACE_SIZE_U32];
@@ -1201,7 +1201,7 @@ size_t HUF_readDTableX2_wksp(HUF_DTable* DTable,
     ZSTD_memset(wksp->rankStart0, 0, sizeof(wksp->rankStart0));
 
     DEBUG_STATIC_ASSERT(sizeof(HUF_DEltX2) == sizeof(HUF_DTable));   /* if compiler fails here, assertion is wrong */
-    if (maxTableLog > HUF_TABLELOG_MAX) return ERROR(tableLog_tooLarge);
+    if (maxTableLog > HUF_TABLELOG_ABSOLUTEMAX) return ERROR(tableLog_tooLarge);
     /* ZSTD_memset(weightList, 0, sizeof(weightList)); */  /* is not necessary, even though some analyzer complain ... */
 
     iSize = HUF_readStats_wksp(wksp->weightList, HUF_SYMBOLVALUE_MAX + 1, wksp->rankStats, &nbSymbols, &tableLog, src, srcSize, wksp->calleeWksp, sizeof(wksp->calleeWksp), flags);
@@ -1298,7 +1298,7 @@ HUF_decodeLastSymbolX2(void* op, BIT_DStream_t* DStream, const HUF_DEltX2* dt, c
 
 #define HUF_DECODE_SYMBOLX2_1(ptr, DStreamPtr)                     \
     do {                                                           \
-        if (MEM_64bits() || (HUF_TABLELOG_MAX<=12))                \
+        if (MEM_64bits() || (HUF_TABLELOG_ABSOLUTEMAX<=12))        \
             ptr += HUF_decodeSymbolX2(ptr, DStreamPtr, dt, dtLog); \
     } while (0)
 
