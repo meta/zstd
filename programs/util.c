@@ -1146,6 +1146,7 @@ typedef struct {
     size_t used;
     size_t capacity;
     size_t nbFiles;
+    size_t nbIgnored;   /* non-regular files found by recursion and skipped */
 } UTIL_fileList_t;
 
 /* Append one filename. Return 0 on success, non-zero on error. */
@@ -1279,6 +1280,7 @@ static int UTIL_prepareFileList(const char *dirName, UTIL_fileList_t* list,
         char* path;
         size_t fnameLength, pathLength;
         stat_t entryStat;
+        int statOk;
         errno = 0;  /* distinguish the end of the directory from an error */
         entry = readdir(dir);
         if (entry == NULL) {
@@ -1307,7 +1309,8 @@ static int UTIL_prepareFileList(const char *dirName, UTIL_fileList_t* list,
         }
 
         /* UTIL_stat (and UTIL_isDirectory) follow the link, so entryStat is the target's */
-        if (UTIL_stat(path, &entryStat) && UTIL_isDirectoryStat(&entryStat)) {
+        statOk = UTIL_stat(path, &entryStat);
+        if (statOk && UTIL_isDirectoryStat(&entryStat)) {
             const UTIL_dirCycleGuard* ancestor;
             int isCycle = 0;
             for (ancestor = visited; ancestor != NULL; ancestor = ancestor->parent) {
@@ -1322,15 +1325,19 @@ static int UTIL_prepareFileList(const char *dirName, UTIL_fileList_t* list,
                 continue;
             }
             result = UTIL_prepareFileList(path, list, followLinks, visited);
-        } else if (UTIL_isRegularFile(path)) {
+        } else if (!statOk || UTIL_isRegularFileStat(&entryStat)) {
+            /* regular file. If stat() failed (e.g. dangling link), the name is still listed,
+             * so that the error is reported when the file is opened, as before. */
             result = UTIL_fileListAdd(list, path, pathLength);
         } else {
             /* A non-regular file (fifo, socket, device, ...) discovered during
              * recursion is ignored : it holds no stored content to compress,
              * and opening it for reading could block forever (e.g. a fifo with
              * no writer). Only files explicitly named on the command line may
-             * be non-regular (e.g. process substitution). */
-            UTIL_DISPLAYLEVEL(2, "Warning : %s is not a regular file, ignoring\n", path);
+             * be non-regular (e.g. process substitution).
+             * It is reported as an error, like a non-regular file named on the command line. */
+            UTIL_DISPLAYLEVEL(1, "zstd: %s is not a regular file -- ignored \n", path);
+            ++list->nbIgnored;
         }
         free(path);
         if (result != 0) break;
@@ -1672,10 +1679,11 @@ void UTIL_mirrorSourceFilesDirectories(const char** inFileNames, unsigned int nb
     free(srcFileNames);
 }
 
-FileNamesTable*
-UTIL_createExpandedFNT(const char* const* inputNames, size_t nbIfns, int followLinks)
+static FileNamesTable*
+UTIL_createExpandedFNT_internal(const char* const* inputNames, size_t nbIfns, int followLinks,
+                                size_t* nbIgnored)
 {
-    UTIL_fileList_t list = { NULL, 0, 0, 0 };
+    UTIL_fileList_t list = { NULL, 0, 0, 0, 0 };
     size_t i, pos;
     const char** names;
 
@@ -1698,6 +1706,7 @@ UTIL_createExpandedFNT(const char* const* inputNames, size_t nbIfns, int followL
         pos += strlen(names[i]) + 1;
     }
     assert(pos == list.used);
+    *nbIgnored = list.nbIgnored;
     return UTIL_assembleFileNamesTable2(names, list.nbFiles, list.nbFiles + 1, list.buf);
 
 error:
@@ -1706,12 +1715,21 @@ error:
 }
 
 
-void UTIL_expandFNT(FileNamesTable** fnt, int followLinks)
+FileNamesTable*
+UTIL_createExpandedFNT(const char* const* inputNames, size_t nbIfns, int followLinks)
 {
-    FileNamesTable* const newFNT = UTIL_createExpandedFNT((*fnt)->fileNames, (*fnt)->tableSize, followLinks);
+    size_t nbIgnored = 0;
+    return UTIL_createExpandedFNT_internal(inputNames, nbIfns, followLinks, &nbIgnored);
+}
+
+size_t UTIL_expandFNT(FileNamesTable** fnt, int followLinks)
+{
+    size_t nbIgnored = 0;
+    FileNamesTable* const newFNT = UTIL_createExpandedFNT_internal((*fnt)->fileNames, (*fnt)->tableSize, followLinks, &nbIgnored);
     CONTROL(newFNT != NULL);
     UTIL_freeFileNamesTable(*fnt);
     *fnt = newFNT;
+    return nbIgnored;
 }
 
 FileNamesTable* UTIL_createFNT_fromROTable(const char** filenames, size_t nbFilenames)
