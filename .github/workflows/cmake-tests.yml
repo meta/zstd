@@ -59,6 +59,7 @@ jobs:
 
   # A parent project includes zstd with add_subdirectory(), and gets the headers
   # from the libzstd_static and libzstd_shared targets alone, without include paths.
+  # The options it sets with set() before add_subdirectory() must be honored (#5077).
   cmake-subdirectory-consumer:
     name: "CMake subdirectory consumer"
     runs-on: ubuntu-latest
@@ -71,7 +72,12 @@ jobs:
         cat > "$parent/CMakeLists.txt" <<'EOF'
         cmake_minimum_required(VERSION 3.10)
         project(zstd_consumer C)
+        set(ZSTD_BUILD_PROGRAMS OFF)
+        set(ZSTD_LEGACY_SUPPORT ON)
         add_subdirectory("${ZSTD_PROJECT_DIR}" zstd)
+        if(TARGET zstd)
+          message(FATAL_ERROR "ZSTD_BUILD_PROGRAMS OFF, set by the parent, was ignored")
+        endif()
         foreach(kind IN ITEMS static shared)
           add_executable(consumer_${kind} main.c)
           target_link_libraries(consumer_${kind} PRIVATE libzstd_${kind})
@@ -80,6 +86,7 @@ jobs:
 
         cat > "$parent/main.c" <<'EOF'
         #include <string.h>
+        #define ZSTD_STATIC_LINKING_ONLY  /* ZSTD_isFrame() */
         #include <zstd.h>
         #include <zdict.h>
         int main(void)
@@ -87,17 +94,20 @@ jobs:
             char const src[] = "zstd, included with add_subdirectory()";
             char cBuf[128];
             char dBuf[sizeof(src)];
+            unsigned char const v07Magic[4] = { 0x27, 0xB5, 0x2F, 0xFD };
             size_t const cSize = ZSTD_compress(cBuf, sizeof(cBuf), src, sizeof(src), 1);
             if (ZSTD_isError(cSize)) return 1;
             if (ZSTD_decompress(dBuf, sizeof(dBuf), cBuf, cSize) != sizeof(src)) return 1;
             if (ZDICT_getDictID(src, sizeof(src)) != 0) return 1;
-            return memcmp(src, dBuf, sizeof(src)) != 0;
+            if (memcmp(src, dBuf, sizeof(src)) != 0) return 1;
+            /* ZSTD_LEGACY_SUPPORT ON, set by the parent: v0.7 frames are recognized */
+            if (!ZSTD_isFrame(v07Magic, sizeof(v07Magic))) return 2;
+            return 0;
         }
         EOF
 
         cmake -S "$parent" -B "$parent/build" \
-          -DZSTD_PROJECT_DIR="$GITHUB_WORKSPACE/build/cmake" \
-          -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_TESTS=OFF
+          -DZSTD_PROJECT_DIR="$GITHUB_WORKSPACE/build/cmake"
         cmake --build "$parent/build" --parallel
         "$parent/build/consumer_static"
         "$parent/build/consumer_shared"
