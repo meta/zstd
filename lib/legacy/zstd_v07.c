@@ -3265,10 +3265,12 @@ static size_t ZSTDv07_decodeLiteralsBlock(ZSTDv07_DCtx* dctx,
             if (litSize > ZSTDv07_BLOCKSIZE_ABSOLUTEMAX) return ERROR(corruption_detected);
             if (litCSize + lhSize > srcSize) return ERROR(corruption_detected);
 
-            if (HUFv07_isError(singleStream ?
+            {   size_t const hufSize = singleStream ?
                             HUFv07_decompress1X2_DCtx(dctx->hufTable, dctx->litBuffer, litSize, istart+lhSize, litCSize) :
-                            HUFv07_decompress4X_hufOnly (dctx->hufTable, dctx->litBuffer, litSize, istart+lhSize, litCSize) ))
-                return ERROR(corruption_detected);
+                            HUFv07_decompress4X_hufOnly (dctx->hufTable, dctx->litBuffer, litSize, istart+lhSize, litCSize);
+                if (HUFv07_isError(hufSize)) return ERROR(corruption_detected);
+                if (hufSize != litSize) return ERROR(corruption_detected);   /* defense in depth: same check as v01, decoded size must match the header */
+            }
 
             dctx->litPtr = dctx->litBuffer;
             dctx->litSize = litSize;
@@ -3292,6 +3294,7 @@ static size_t ZSTDv07_decodeLiteralsBlock(ZSTDv07_DCtx* dctx,
 
             {   size_t const errorCode = HUFv07_decompress1X4_usingDTable(dctx->litBuffer, litSize, istart+lhSize, litCSize, dctx->hufTable);
                 if (HUFv07_isError(errorCode)) return ERROR(corruption_detected);
+                if (errorCode != litSize) return ERROR(corruption_detected);   /* defense in depth: same check as v01, decoded size must match the header */
             }
             dctx->litPtr = dctx->litBuffer;
             dctx->litSize = litSize;
