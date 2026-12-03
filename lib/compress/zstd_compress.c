@@ -5057,6 +5057,11 @@ size_t ZSTD_loadCEntropy(ZSTD_compressedBlockState_t* bs, void* workspace,
 
         RETURN_ERROR_IF(HUF_isError(hufHeaderSize), dictionary_corrupted, "");
         dictPtr += hufHeaderSize;
+
+        /* A dictionary can have a table with codes longer than HUF_TABLELOG_MAX,
+         * which is not valid in a frame, so frames must not reuse it. */
+        if (HUF_readCTableHeader((HUF_CElt*)bs->entropy.huf.CTable).tableLog > HUF_TABLELOG_MAX)
+            bs->entropy.huf.repeatMode = HUF_repeat_none;
     }
 
     {   unsigned offcodeLog;
