@@ -1213,11 +1213,10 @@ static int UTIL_fileListAdd(UTIL_fileList_t* list, const char* path,
 #if !defined(_WIN32)
     /* Keep one spare entry, like the completed FileNamesTable. */
     if (list->nbFiles + 1 >= list->identityCapacity) {
-        size_t const capacity = list->identityCapacity != 0
-                              ? list->identityCapacity * 2 : 64;
+        size_t const capacity = list->identityCapacity ? list->identityCapacity * 2 : 64;
         UTIL_fileIdentity_t* identities;
-        if (capacity <= list->nbFiles + 1
-         || capacity > (size_t)-1 / sizeof(*identities)) return 1;
+        if (capacity <= list->nbFiles + 1) return 1;  /* overflow */
+        if (capacity > (size_t)-1 / sizeof(*identities)) return 1;  /* overflow */
         identities = (UTIL_fileIdentity_t*)realloc(list->identities, capacity * sizeof(*identities));
         if (identities == NULL) return 1;
         list->identities = identities;
