@@ -22,18 +22,16 @@
 
 /** ZSTD_ldm_gear_init():
  *
- * Initializes the rolling hash state such that it will honor the
- * settings in params. */
-static void ZSTD_ldm_gear_init(ldmRollingHashState_t* state, ldmParams_t const* params)
+ * Selects the split mask for the requested window length and hash rate. */
+void ZSTD_ldm_gear_init(ldmRollingHashState_t* state, unsigned windowLength, unsigned hashRateLog)
 {
-    unsigned maxBitsInMask = MIN(params->minMatchLength, 64);
-    unsigned hashRateLog = params->hashRateLog;
+    unsigned const maxBitsInMask = MIN(windowLength, 64);
 
     state->rolling = ~(U32)0;
 
     /* The choice of the splitting criterion is subject to two conditions:
      *   1. it has to trigger on average every 2^(hashRateLog) bytes;
-     *   2. ideally, it has to depend on a window of minMatchLength bytes.
+     *   2. ideally, it has to depend on a window of windowLength bytes.
      *
      * In the gear hash algorithm, bit n depends on the last n bytes;
      * so in order to obtain a good quality splitting criterion it is
@@ -80,18 +78,18 @@ void ZSTD_ldm_gear_reset(ldmRollingHashState_t* state,
     state->rolling = hash;
 }
 
-/** ZSTD_ldm_gear_feed():
+/** ZSTD_ldm_gear_feedInternal():
  *
  * Registers in the splits array all the split points found in the first
  * size bytes following the data pointer. This function terminates when
- * either all the data has been processed or LDM_BATCH_SIZE splits are
+ * either all the data has been processed or limit splits are
  * present in the splits array.
  *
  * Precondition: The splits array must not be full.
  * Returns: The number of bytes processed. */
-size_t ZSTD_ldm_gear_feed(ldmRollingHashState_t* state,
+FORCE_INLINE_TEMPLATE size_t ZSTD_ldm_gear_feedInternal(ldmRollingHashState_t* state,
                          BYTE const* data, size_t size,
-                         size_t* splits, unsigned* numSplits)
+                         size_t* splits, unsigned* numSplits, unsigned limit)
 {
     size_t n;
     U64 hash, mask;
@@ -106,7 +104,7 @@ size_t ZSTD_ldm_gear_feed(ldmRollingHashState_t* state,
         if (UNLIKELY((hash & mask) == 0)) { \
             splits[*numSplits] = n; \
             *numSplits += 1; \
-            if (*numSplits == LDM_BATCH_SIZE) \
+            if (*numSplits == limit) \
                 goto done; \
         } \
     } while (0)
@@ -126,6 +124,21 @@ size_t ZSTD_ldm_gear_feed(ldmRollingHashState_t* state,
 done:
     state->rolling = hash;
     return n;
+}
+
+size_t ZSTD_ldm_gear_feed(ldmRollingHashState_t* state,
+                         BYTE const* data, size_t size,
+                         size_t* splits, unsigned* numSplits)
+{
+    return ZSTD_ldm_gear_feedInternal(state, data, size, splits, numSplits, LDM_BATCH_SIZE);
+}
+
+size_t ZSTD_ldm_gear_firstSplit(ldmRollingHashState_t* state, BYTE const* data, size_t size)
+{
+    size_t split = 0;
+    unsigned count = 0;
+    ZSTD_ldm_gear_feedInternal(state, data, size, &split, &count, 1);
+    return split;
 }
 
 void ZSTD_ldm_adjustParameters(ldmParams_t* params,
@@ -297,7 +310,7 @@ void ZSTD_ldm_fillHashTable(
 
     DEBUGLOG(5, "ZSTD_ldm_fillHashTable");
 
-    ZSTD_ldm_gear_init(&hashState, params);
+    ZSTD_ldm_gear_init(&hashState, minMatchLength, params->hashRateLog);
     while (ip < iend) {
         size_t hashed;
         unsigned n;
@@ -374,7 +387,7 @@ size_t ZSTD_ldm_generateSequences_internal(
         return iend - anchor;
 
     /* Initialize the rolling hash state with the first minMatchLength bytes */
-    ZSTD_ldm_gear_init(&hashState, params);
+    ZSTD_ldm_gear_init(&hashState, minMatchLength, params->hashRateLog);
     ZSTD_ldm_gear_reset(&hashState, ip, minMatchLength);
     ip += minMatchLength;
 
