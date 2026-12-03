@@ -311,8 +311,9 @@ UTIL_mergeFileNamesTable(FileNamesTable* table1, FileNamesTable* table2);
  *  read names from @fnt, and expand those corresponding to directories
  *  update @fnt, now containing only file names,
  *  note : in case of error, @fnt[0] is NULL
+ * @return : nb of non-regular files (fifo, socket, device) found in directories and ignored
  */
-void UTIL_expandFNT(FileNamesTable** fnt, int followLinks);
+size_t UTIL_expandFNT(FileNamesTable** fnt, int followLinks);
 
 /*! UTIL_createFNT_fromROTable() :
  *  copy the @filenames pointer table inside the returned object.

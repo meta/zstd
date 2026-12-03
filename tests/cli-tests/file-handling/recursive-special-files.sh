@@ -21,7 +21,8 @@ ln -s pipe src/pipe-link   # under -f links are followed; a link to a fifo must 
 # (and reveals itself by creating pipe.zst/pipe-link.zst) instead of hanging.
 ( while :; do echo x > src/pipe; done ) & writer=$!
 
-zstd -r -f src 2>stderr.log
+rc=0
+zstd -r -f src 2>stderr.log || rc=$?
 
 kill -9 "$writer" 2>/dev/null || true   # writer stays blocked on fixed builds
 
@@ -30,3 +31,4 @@ test -f src/sub/nested.txt.zst
 test ! -e src/pipe.zst                # fifo must not be compressed
 test ! -e src/pipe-link.zst           # symlink to fifo must not be compressed
 grep -q "not a regular file" stderr.log
+test "$rc" -eq 1                      # ignored files are reported in the exit code
