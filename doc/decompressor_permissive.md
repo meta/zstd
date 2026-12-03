@@ -18,6 +18,34 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+Frame_Content_Size of 2^64-2 or 2^64-1
+--------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frames**: `28b5 2ffd c000 ffff ffff ffff ffff 1900 0041 4243` (2^64-1) and `28b5 2ffd c000 feff ffff ffff ffff 1900 0041 4243` (2^64-2)
+
+`Frame_Content_Size` is an 8-byte field in these frames. libzstd uses the two
+largest values of that field as sentinels: `ZSTD_CONTENTSIZE_UNKNOWN` (2^64-1)
+says that a frame has no `Frame_Content_Size`, and `ZSTD_CONTENTSIZE_ERROR`
+(2^64-2) says that the frame could not be read. They cannot be sizes.
+
+The reference decompressor up to v1.6.0 read 2^64-1 as an unknown size. It
+decoded the first example frame to `ABC` without checking its size, and
+`ZSTD_getFrameContentSize()` returned `ZSTD_CONTENTSIZE_UNKNOWN`. It rejected
+2^64-2 when decoding, as the frame does not regenerate that many bytes, but
+`ZSTD_getFrameHeader()` and `ZSTD_findFrameCompressedSize()` accepted the frame
+while `ZSTD_getFrameContentSize()` reported an error for it. A frame with the
+`Single_Segment_flag` was already rejected, as its window size would be too
+large.
+
+In newer versions, a frame header with a `Frame_Content_Size` of 2^64-2 or
+2^64-1 is a corruption error, for all the decompression and frame inspection
+functions.
+
+
 FSE table descriptions with a single symbol
 -------------------------------------------
 

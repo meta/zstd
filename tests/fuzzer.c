@@ -2786,6 +2786,42 @@ static void test_decompressTinyDictionary(unsigned tnb)
     ZSTD_freeDCtx(dctx);
 }
 
+static void test_reservedFrameContentSize(unsigned tnb)
+{
+    /* 2^64-1 and 2^64-2 are ZSTD_CONTENTSIZE_UNKNOWN and ZSTD_CONTENTSIZE_ERROR:
+     * they are not valid in an 8-byte Frame_Content_Size.
+     * Frame: magic, descriptor, Window_Descriptor, Frame_Content_Size, then a last raw block "ABC". */
+    BYTE frame[] = { 0x28, 0xB5, 0x2F, 0xFD, 0xC0, 0x00,
+                     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                     0x19, 0x00, 0x00, 'A', 'B', 'C' };
+    BYTE const lowBytes[] = { 0xFF, 0xFE };   /* 2^64-1, 2^64-2 */
+    BYTE dst[16];
+    ZSTD_FrameHeader zfh;
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    size_t i;
+    CHECK(cctx != NULL);
+
+    DISPLAYLEVEL(3, "test%3u : Frame_Content_Size of 2^64-2 and 2^64-1 are reserved : ", tnb);
+    for (i = 0; i < sizeof(lowBytes); ++i) {
+        frame[6] = lowBytes[i];
+        CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress(dst, sizeof(dst), frame, sizeof(frame))), ZSTD_error_corruption_detected);
+        CHECK_EQ(ZSTD_getErrorCode(ZSTD_getFrameHeader(&zfh, frame, sizeof(frame))), ZSTD_error_corruption_detected);
+        CHECK_EQ(ZSTD_getFrameContentSize(frame, sizeof(frame)), ZSTD_CONTENTSIZE_ERROR);
+    }
+    /* A valid size in the same 8-byte field is accepted */
+    memset(frame + 6, 0, 8);
+    frame[6] = 3;
+    CHECK_EQ(ZSTD_decompress(dst, sizeof(dst), frame, sizeof(frame)), 3);
+
+    /* The compressor rejects a pledged size of 2^64-2, and accepts 2^64-1 (unknown) and 2^64-3 */
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_CCtx_setPledgedSrcSize(cctx, ZSTD_CONTENTSIZE_ERROR)), ZSTD_error_parameter_outOfBound);
+    CHECK_Z(ZSTD_CCtx_setPledgedSrcSize(cctx, ZSTD_CONTENTSIZE_UNKNOWN));
+    CHECK_Z(ZSTD_CCtx_setPledgedSrcSize(cctx, ZSTD_CONTENTSIZE_ERROR - 1));
+    DISPLAYLEVEL(3, "OK \n");
+
+    ZSTD_freeCCtx(cctx);
+}
+
 static void FUZ_mdict_testOneShot(void)
 {
     ZSTD_DDict* const a = FUZ_mdict_createDict(1111, 'A');
@@ -4191,6 +4227,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_huffmanStreamsAgree(testNb++);
 
     test_decompressTinyDictionary(testNb++);
+
+    test_reservedFrameContentSize(testNb++);
 
     test_decoderPointerBoundaries(testNb++);
 
