@@ -79,17 +79,15 @@ size_t ZSTD_getcBlockSize(const void* src, size_t srcSize,
 /* Allocate buffer for literals, either after the current block's output in dst,
  * or in dctx->litBuffer.
  * @return : the buffer that the literals should be written to. */
-static BYTE* ZSTD_allocateLiteralsBuffer(ZSTD_DCtx* dctx, void* const dst, const size_t dstCapacity, const size_t litSize,
-    const streaming_operation streaming)
+static BYTE* ZSTD_allocateLiteralsBuffer(ZSTD_DCtx* dctx, void* const dst, const size_t dstCapacity, const size_t litSize)
 {
     size_t const blockSizeMax = ZSTD_blockSizeMax(dctx);
     assert(litSize <= blockSizeMax);
-    assert(dctx->isFrameDecompression || streaming == not_streaming);
-    if (streaming == not_streaming && dstCapacity > blockSizeMax + WILDCOPY_OVERLENGTH + litSize + WILDCOPY_OVERLENGTH) {
-        /* If we aren't streaming, we can just put the literals after the output
-         * of the current block. We don't need to worry about overwriting the
-         * extDict of our window, because it doesn't exist.
-         * So if we have space after the end of the block, just put it there.
+    if (dstCapacity > blockSizeMax + WILDCOPY_OVERLENGTH + litSize + WILDCOPY_OVERLENGTH) {
+        /* If we have writable space after the end of the block, put the
+         * literals there. The caller is responsible for only passing a
+         * dstCapacity that doesn't overlap anything that must be preserved,
+         * like the extDict of our window.
          */
         dctx->litBufferLocation = ZSTD_in_dst;
         return (BYTE*)dst + blockSizeMax + WILDCOPY_OVERLENGTH;
@@ -121,7 +119,7 @@ static void ZSTD_zeroLiteralsBufferPadding(BYTE* litBuffer, size_t litSize)
  *  note : symbol not declared but exposed for fullbench */
 static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                           const void* src, size_t srcSize,   /* note : srcSize < BLOCKSIZE */
-                          void* dst, size_t dstCapacity, const streaming_operation streaming)
+                          void* dst, size_t dstCapacity)
 {
     DEBUGLOG(5, "ZSTD_decodeLiteralsBlock");
     RETURN_ERROR_IF(srcSize < MIN_CBLOCK_SIZE, corruption_detected, "");
@@ -180,7 +178,7 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                         litSize, MIN_LITERALS_FOR_4_STREAMS);
                 RETURN_ERROR_IF(litCSize + lhSize > srcSize, corruption_detected, "");
                 RETURN_ERROR_IF(expectedWriteSize < litSize , dstSize_tooSmall, "");
-                litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize, streaming);
+                litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize);
 
                 /* prefetch huffman table if cold */
                 if (dctx->ddictIsCold && (litSize > 768 /* heuristic */)) {
@@ -255,7 +253,7 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                 RETURN_ERROR_IF(litSize > blockSizeMax, corruption_detected, "");
                 RETURN_ERROR_IF(expectedWriteSize < litSize, dstSize_tooSmall, "");
                 if (lhSize+litSize+WILDCOPY_OVERLENGTH > srcSize) {  /* risk reading beyond src buffer with wildcopy */
-                    BYTE* const litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize, streaming);
+                    BYTE* const litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize);
                     RETURN_ERROR_IF(litSize+lhSize > srcSize, corruption_detected, "");
                     ZSTD_memcpy(litBuffer, istart + lhSize, litSize);
                     ZSTD_zeroLiteralsBufferPadding(litBuffer, litSize);
@@ -294,7 +292,7 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                 RETURN_ERROR_IF(litSize > 0 && dst == NULL, dstSize_tooSmall, "NULL not handled");
                 RETURN_ERROR_IF(litSize > blockSizeMax, corruption_detected, "");
                 RETURN_ERROR_IF(expectedWriteSize < litSize, dstSize_tooSmall, "");
-                {   BYTE* const litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize, streaming);
+                {   BYTE* const litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize);
                     ZSTD_memset(litBuffer, istart[lhSize], litSize);
                     ZSTD_zeroLiteralsBufferPadding(litBuffer, litSize);
                     dctx->litPtr = litBuffer;
@@ -317,7 +315,7 @@ size_t ZSTD_decodeLiteralsBlock_wrapper(ZSTD_DCtx* dctx,
                           void* dst, size_t dstCapacity)
 {
     dctx->isFrameDecompression = 0;
-    return ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity, not_streaming);
+    return ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity);
 }
 
 /* Default FSE distribution tables.
@@ -1756,7 +1754,7 @@ static size_t ZSTD_maxShortOffset(void)
 size_t
 ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
                               void* dst, size_t dstCapacity,
-                        const void* src, size_t srcSize, const streaming_operation streaming)
+                        const void* src, size_t srcSize)
 {   /* blockType == blockCompressed */
     const BYTE* ip = (const BYTE*)src;
     DEBUGLOG(5, "ZSTD_decompressBlock_internal (cSize : %u)", (unsigned)srcSize);
@@ -1772,7 +1770,7 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
     RETURN_ERROR_IF(srcSize > ZSTD_blockSizeMax(dctx), srcSize_wrong, "");
 
     /* Decode literals section */
-    {   size_t const litCSize = ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity, streaming);
+    {   size_t const litCSize = ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity);
         DEBUGLOG(5, "ZSTD_decodeLiteralsBlock : cSize=%u, nbLiterals=%zu", (U32)litCSize, dctx->litSize);
         if (ZSTD_isError(litCSize)) return litCSize;
         ip += litCSize;
@@ -1894,7 +1892,7 @@ size_t ZSTD_decompressBlock_deprecated(ZSTD_DCtx* dctx,
     size_t dSize;
     dctx->isFrameDecompression = 0;
     ZSTD_checkContinuity(dctx, dst, dstCapacity);
-    dSize = ZSTD_decompressBlock_internal(dctx, dst, dstCapacity, src, srcSize, not_streaming);
+    dSize = ZSTD_decompressBlock_internal(dctx, dst, dstCapacity, src, srcSize);
     FORWARD_IF_ERROR(dSize, "");
     /* No output means no new history; dst may be NULL. */
     if (dSize != 0)
