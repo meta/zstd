@@ -1048,7 +1048,7 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
         {
         case bt_compressed:
             assert(dctx->isFrameDecompression == 1);
-            decodedSize = ZSTD_decompressBlock_internal(dctx, op, (size_t)(oBlockEnd-op), ip, cBlockSize, not_streaming);
+            decodedSize = ZSTD_decompressBlock_internal(dctx, op, (size_t)(oBlockEnd-op), ip, cBlockSize);
             break;
         case bt_raw :
             /* Use oend instead of oBlockEnd because this function is safe to overlap. It uses memmove. */
@@ -1419,7 +1419,19 @@ size_t ZSTD_decompressContinue(ZSTD_DCtx* dctx, void* dst, size_t dstCapacity, c
             case bt_compressed:
                 DEBUGLOG(5, "ZSTD_decompressContinue: case bt_compressed");
                 assert(dctx->isFrameDecompression == 1);
-                rSize = ZSTD_decompressBlock_internal(dctx, dst, dstCapacity, src, srcSize, is_streaming);
+                {   /* dst may be followed by the extDict of the window (e.g. in a ring buffer),
+                     * which must not be overwritten. The decoder never needs more than
+                     * a block of output plus WILDCOPY_OVERLENGTH, so don't let it use more
+                     * than that, which keeps it from storing literals after the block.
+                     * See ZSTD_decodingBufferSize_internal() for the space that is available. */
+                    size_t const blockSizeMax = dctx->fParams.blockSizeMax;
+                    size_t const maxBlockOutput = blockSizeMax + WILDCOPY_OVERLENGTH;
+                    rSize = ZSTD_decompressBlock_internal(dctx, dst, MIN(dstCapacity, maxBlockOutput), src, srcSize);
+                    /* A valid block regenerates at most blockSizeMax bytes. If dst could hold
+                     * that much but the block still didn't fit, the block is corrupted. */
+                    if (dstCapacity >= blockSizeMax && ZSTD_getErrorCode(rSize) == ZSTD_error_dstSize_tooSmall)
+                        RETURN_ERROR(corruption_detected, "Decompressed Block Size Exceeds Maximum");
+                }
                 dctx->expected = 0;  /* Streaming not supported */
                 break;
             case bt_raw :
@@ -2073,8 +2085,10 @@ static size_t ZSTD_decodingBufferSize_internal(unsigned long long windowSize, un
      * ends at windowSize + WILDCOPY_OVERLENGTH + 1 bytes, we can start writing
      * the block at the beginning of the output buffer, and maintain a full window.
      *
-     * We need another blockSize worth of buffer so that we can store split
-     * literals at the end of the block without overwriting the extDict window.
+     * The decoder is never given more than blockSize + WILDCOPY_OVERLENGTH bytes
+     * of output space (see ZSTD_decompressContinue()), so the above is sufficient.
+     * We reserve another blockSize + WILDCOPY_OVERLENGTH, which the decoder used
+     * to need to store split literals, so that the returned size is unchanged.
      */
     unsigned long long const neededRBSize = windowSize + (blockSize * 2) + (WILDCOPY_OVERLENGTH * 2);
     unsigned long long const neededSize = MIN(frameContentSize, neededRBSize);

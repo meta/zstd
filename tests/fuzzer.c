@@ -917,6 +917,88 @@ static void test_decompressBlockMaximumSize(unsigned tnb)
     ZSTD_freeDCtx(dctx);
 }
 
+/* Size of the literals of the block built by FUZ_writeOversizedBlock(). */
+#define kOversizedLitSize (64 KB + 112)
+#define kOversizedBlockMaxSize (kOversizedLitSize + 3 + 9)
+
+/* Writes a compressed block (without block header) with raw literals and 2 sequences,
+ * which decodes to 48 literals, a match of 65539 bytes at offset 1,
+ * 49 literals, a match of 3 bytes at offset 1, and the remaining literals.
+ * The block decodes to more than ZSTD_BLOCKSIZE_MAX + WILDCOPY_OVERLENGTH bytes.
+ * @return : size of the block */
+static size_t FUZ_writeOversizedBlock(BYTE* block)
+{
+    BYTE* op = block;
+    size_t i;
+
+    /* Literals section header: raw literals, 3 byte header */
+    MEM_writeLE24(op, (U32)(kOversizedLitSize << 4) | (3 << 2));
+    op += 3;
+    for (i = 0; i < kOversizedLitSize; i++) *op++ = (BYTE)(i + 1);
+
+    /* Sequences section header: 2 sequences, LL & OF RLE, ML predefined.
+     * LL code 24 (base 48, 4 extra bits), OF code 0 (repcode 1 = offset 1). */
+    *op++ = 2;
+    *op++ = 0x50;
+    *op++ = 24;
+    *op++ = 0;
+
+    /* Bitstream, read from the top down: ML initial state 57 (ML code 52: base 65539,
+     * 16 extra bits), sequence 1 ML extra bits 0, LL extra bits 0 (LL 48),
+     * ML state update to state 0 (ML 3), sequence 2 LL extra bits 1 (LL 49). */
+    {   U64 const bitStream = (1ULL << 36) | (57ULL << 30) | 1;
+        MEM_writeLE32(op, (U32)bitStream);
+        op[4] = (BYTE)(bitStream >> 32);
+        op += 5;
+    }
+
+    assert((size_t)(op - block) <= kOversizedBlockMaxSize);
+    return (size_t)(op - block);
+}
+
+/* Oversized blocks must report corruption through every streaming API. */
+static void test_decompressStreamingOversizedBlock(unsigned tnb)
+{
+    size_t const dstCapacity = 4 * ZSTD_BLOCKSIZE_MAX;
+    size_t const srcCapacity = ZSTD_FRAMEHEADERSIZE_MAX + ZSTD_blockHeaderSize + kOversizedBlockMaxSize;
+    BYTE* const src = (BYTE*)malloc(srcCapacity);
+    BYTE* const dst = (BYTE*)malloc(dstCapacity);
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    size_t srcSize, blockSize;
+    int mode;
+    CHECK(src != NULL && dst != NULL && dctx != NULL);
+
+    DISPLAYLEVEL(3, "test%3u : streaming decompression of block larger than blockSizeMax : ", tnb);
+    /* Frame with windowLog 17, so blockSizeMax = ZSTD_BLOCKSIZE_MAX. */
+    MEM_writeLE32(src, ZSTD_MAGICNUMBER);
+    src[4] = 0x00; /* Frame header descriptor: no content size, no checksum, no dictID */
+    src[5] = 0x38; /* Window descriptor: windowLog 17 */
+    blockSize = FUZ_writeOversizedBlock(src + 9);
+    MEM_writeLE24(src + 6, 1 /* last block */ | ((U32)bt_compressed << 1) | (U32)(blockSize << 3));
+    srcSize = 9 + blockSize;
+
+    for (mode = 0; mode < 2; ++mode) {
+        ZSTD_inBuffer in = { src, srcSize, 0 };
+        ZSTD_outBuffer out = { dst, dstCapacity, 0 };
+        CHECK_Z( ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters) );
+        if (mode == 1) CHECK_Z( ZSTD_DCtx_setParameter(dctx, ZSTD_d_stableOutBuffer, 1) );
+        CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompressStream(dctx, &out, &in)), ZSTD_error_corruption_detected);
+    }
+
+    CHECK_Z( ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters) );
+    CHECK_Z( ZSTD_decompressBegin(dctx) );
+    CHECK_Z( ZSTD_decompressContinue(dctx, NULL, 0, src, ZSTD_FRAMEHEADERSIZE_PREFIX(ZSTD_f_zstd1)) );
+    CHECK_Z( ZSTD_decompressContinue(dctx, NULL, 0, src + 5, ZSTD_nextSrcSizeToDecompress(dctx)) );
+    CHECK_Z( ZSTD_decompressContinue(dctx, NULL, 0, src + 6, ZSTD_nextSrcSizeToDecompress(dctx)) );
+    CHECK_EQ(ZSTD_nextSrcSizeToDecompress(dctx), blockSize);
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompressContinue(dctx, dst, dstCapacity, src + 9, blockSize)), ZSTD_error_corruption_detected);
+    DISPLAYLEVEL(3, "OK \n");
+
+    ZSTD_freeDCtx(dctx);
+    free(dst);
+    free(src);
+}
+
 static void test_decompressContinueWithoutBegin(unsigned tnb)
 {
     char src[1000];
@@ -4115,6 +4197,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_huffmanCodeLength(testNb++);
 
     test_decompressBlockMaximumSize(testNb++);
+
+    test_decompressStreamingOversizedBlock(testNb++);
 
     test_decompressContinueWithoutBegin(testNb++);
 
