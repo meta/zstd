@@ -32,7 +32,7 @@ ${CC:-cc} -Wall -Wextra -Werror -shared -fPIC \
 SO="$PWD/parent-race.so"
 
 # Check the same pathname, a hard link, and a different spelling of the parent.
-# The last case opens the destination directory separately from the source.
+# The last parent exists before the rename and is opened separately from the source.
 for operation in compress decompress; do
     for alias in same hardlink renamed-parent; do
         scenario="$operation-$alias"
@@ -48,7 +48,7 @@ for operation in compress decompress; do
                 ln "$scenario/work/job" "$scenario/work/alias"
                 destination=work/alias
                 ;;
-            renamed-parent) destination=held/job ;;
+            renamed-parent) destination=work/../work/job ;;
         esac
         (
             cd "$scenario"

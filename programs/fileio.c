@@ -896,6 +896,21 @@ static FILE* FIO_openSrcFile(const FIO_prefs_t* const prefs, int dir,
     }
 }
 
+/* Use pathname-based output only when directory-relative operations are
+ * unavailable, not after an error opening the selected parent. */
+static int FIO_openDstDir(int* dstDir, const char* dstFileName,
+                          int srcDir, const char* srcFileName)
+{
+    assert(dstFileName != NULL);
+    *dstDir = -1;
+    if (!strcmp(dstFileName, stdoutmark)) return 0;
+    if (UTIL_openParentDir(dstDir, dstFileName, srcDir, srcFileName) == 0)
+        return 0;
+    DISPLAYLEVEL(1, "zstd: cannot open output directory for %s: %s\n",
+                    dstFileName, strerror(errno));
+    return 1;
+}
+
 /** FIO_openDstFile() :
  *  condition : `dstFileName` must be non-NULL.
  *  `dir` is the destination's parent descriptor, or -1 if unbound.
@@ -2431,9 +2446,10 @@ FIO_compressFilename_srcFile(FIO_ctx_t* const fCtx,
 
     /* Bind both parents before opening a potentially blocking source. */
     if (strcmp(srcFileName, stdinmark))
-        srcDir = UTIL_openParentDir(srcFileName, -1, NULL);
-    if (ress->io.dstFile == NULL && strcmp(dstFileName, stdoutmark))
-        dstDir = UTIL_openParentDir(dstFileName, srcDir, srcFileName);
+        (void)UTIL_openParentDir(&srcDir, srcFileName, -1, NULL);
+    if (ress->io.dstFile == NULL
+     && FIO_openDstDir(&dstDir, dstFileName, srcDir, srcFileName) != 0)
+        goto cleanup;
     srcFile = FIO_openSrcFile(prefs, srcDir, srcFileName,
                              fCtx->fileIdentities == NULL ? NULL : &fCtx->fileIdentities[fCtx->currFileIdx],
                              &srcFileStat);
@@ -2635,8 +2651,10 @@ int FIO_compressMultipleFilenames(FIO_ctx_t* const fCtx,
             FIO_freeCResources(&ress);
             return 1;
         }
-        dstDir = strcmp(outFileName, stdoutmark)
-               ? UTIL_openParentDir(outFileName, -1, NULL) : -1;
+        if (FIO_openDstDir(&dstDir, outFileName, -1, NULL) != 0) {
+            FIO_freeCResources(&ress);
+            return 1;
+        }
         dstFile = FIO_openDstFile(fCtx, prefs, dstDir, NULL, NULL, outFileName, DEFAULT_FILE_PERMISSIONS);
         /* The shared output is only used through its stream after opening. */
         UTIL_closeParentDir(dstDir, -1);
@@ -3327,10 +3345,11 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
 
     /* Bind both parents before opening a potentially blocking source. */
     if (strcmp(srcFileName, stdinmark))
-        srcDir = UTIL_openParentDir(srcFileName, -1, NULL);
+        (void)UTIL_openParentDir(&srcDir, srcFileName, -1, NULL);
     if (AIO_WritePool_getFile(ress.writeCtx) == NULL
-     && !prefs->testMode && strcmp(dstFileName, stdoutmark))
-        dstDir = UTIL_openParentDir(dstFileName, srcDir, srcFileName);
+     && !prefs->testMode
+     && FIO_openDstDir(&dstDir, dstFileName, srcDir, srcFileName) != 0)
+        goto cleanup;
     srcFile = FIO_openSrcFile(prefs, srcDir, srcFileName,
                              fCtx->fileIdentities == NULL ? NULL : &fCtx->fileIdentities[fCtx->currFileIdx],
                              &srcFileStat);
@@ -3571,9 +3590,13 @@ FIO_decompressMultipleFilenames(FIO_ctx_t* const fCtx,
             return 1;
         }
         if (!prefs->testMode) {
-            int const dstDir = strcmp(outFileName, stdoutmark)
-                             ? UTIL_openParentDir(outFileName, -1, NULL) : -1;
-            FILE* dstFile = FIO_openDstFile(fCtx, prefs, dstDir, NULL, NULL, outFileName, DEFAULT_FILE_PERMISSIONS);
+            int dstDir;
+            FILE* dstFile;
+            if (FIO_openDstDir(&dstDir, outFileName, -1, NULL) != 0) {
+                FIO_freeDResources(ress);
+                return 1;
+            }
+            dstFile = FIO_openDstFile(fCtx, prefs, dstDir, NULL, NULL, outFileName, DEFAULT_FILE_PERMISSIONS);
             UTIL_closeParentDir(dstDir, -1);
             if (dstFile == 0) EXM_THROW(19, "cannot open %s", outFileName);
             AIO_WritePool_setFile(ress.writeCtx, dstFile);

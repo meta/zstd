@@ -330,7 +330,7 @@ static const char* UTIL_baseName(const char* filename)
 }
 #endif
 
-int UTIL_openParentDir(const char* filename, int refDir, const char* refName)
+int UTIL_openParentDir(int* dirfd, const char* filename, int refDir, const char* refName)
 {
 #if UTIL_HAVE_OPENAT
     /* The directory is only used to resolve names : O_SEARCH (or Linux O_PATH)
@@ -347,22 +347,33 @@ int UTIL_openParentDir(const char* filename, int refDir, const char* refName)
     size_t const prefixLen = (size_t)(base - filename);
     char* dirName;
     int fd;
-    if (*base == '\0') return -1;
+    int openError;
+    *dirfd = -1;
+    if (*base == '\0') { errno = EINVAL; return 1; }
     if (refDir >= 0 && refName != NULL
      && (size_t)(UTIL_baseName(refName) - refName) == prefixLen
-     && !memcmp(refName, filename, prefixLen))
-        return refDir;
-    if (prefixLen == 0) return open(".", flags);
+     && !memcmp(refName, filename, prefixLen)) {
+        *dirfd = refDir;
+        return 0;
+    }
+    if (prefixLen == 0) {
+        *dirfd = open(".", flags);
+        return *dirfd < 0;
+    }
     dirName = (char*)malloc(prefixLen + 1);
-    if (dirName == NULL) return -1;
+    if (dirName == NULL) { errno = ENOMEM; return 1; }
     memcpy(dirName, filename, prefixLen);
     dirName[prefixLen] = '\0';
     fd = open(dirName, flags);
+    openError = errno;
     free(dirName);
-    return fd;
+    errno = openError;
+    *dirfd = fd;
+    return fd < 0;
 #else
     (void)filename; (void)refDir; (void)refName;
-    return -1;
+    *dirfd = -1;
+    return 0;
 #endif
 }
 
