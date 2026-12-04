@@ -110,9 +110,27 @@ check -q zzz a missing
 check -s start a missing
 check -q line big a
 
+# check_status STATUS ARGS... : zstdgrep ARGS must exit with STATUS; its stderr is kept in err
+check_status() {
+    expected_status=$1; shift
+    status=0
+    (cd compressed && zstdgrep "$@") > /dev/null 2> err || status=$?
+    [ "$status" -eq "$expected_status" ] || die "zstdgrep $*: exit status $status, expected $expected_status"
+}
+
+println "+ errors and messages"
+head -c 1000 compressed/big > compressed/truncated
+check_status 2 start a truncated
+grep -q truncated err || die "zstdgrep: no message for a truncated input"
+check_status 0 -q start truncated a
+check_status 2 -s start a truncated missing
+[ ! -s err ] || die "zstdgrep -s: messages not suppressed"
+check_status 2
+grep -q "missing pattern" err || die "zstdgrep: no message for a missing pattern"
+check_status 2 a -e
+grep -q "requires an argument" err || die "zstdgrep -e: no message for a missing argument"
+
 println "+ unsupported options"
 for opt in -r -R -ir --recursive --directories=recurse "--include=*" "--exclude=*"; do
-    status=0
-    (cd compressed && zstdgrep $opt start a) > /dev/null 2>&1 || status=$?
-    [ "$status" -eq 2 ] || die "zstdgrep $opt: exit status $status, expected 2"
+    check_status 2 $opt start a
 done
