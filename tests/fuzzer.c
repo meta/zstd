@@ -7580,6 +7580,31 @@ static int basicUnitTests(U32 const seed, double compressibility)
     }
     DISPLAYLEVEL(3, "OK \n");
 
+    DISPLAYLEVEL(3, "test%3i : ZSTD_generateSequences doesn't affect later compressions : ", testNb++);
+    {
+        size_t const srcSize = 150 KB;
+        size_t const seqsCapacity = ZSTD_sequenceBound(srcSize);
+        ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        ZSTD_Sequence* const seqs = (ZSTD_Sequence*)calloc(seqsCapacity, sizeof(ZSTD_Sequence));
+        ZSTD_Sequence* const seqsCopy = (ZSTD_Sequence*)malloc(seqsCapacity * sizeof(ZSTD_Sequence));
+        size_t cSizeBefore, cSizeAfter;
+
+        if (cctx == NULL || seqs == NULL || seqsCopy == NULL) goto _output_error;
+        RDG_genBuffer(CNBuffer, srcSize, compressibility, 0., seed);
+
+        CHECK_VAR(cSizeBefore, ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize));
+        CHECK_Z(ZSTD_generateSequences(cctx, seqs, seqsCapacity, CNBuffer, srcSize));
+        memcpy(seqsCopy, seqs, seqsCapacity * sizeof(ZSTD_Sequence));
+        CHECK_VAR(cSizeAfter, ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize));
+        CHECK_EQ(cSizeAfter, cSizeBefore);
+        CHECK_EQ(memcmp(seqs, seqsCopy, seqsCapacity * sizeof(ZSTD_Sequence)), 0);
+
+        ZSTD_freeCCtx(cctx);
+        free(seqsCopy);
+        free(seqs);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     DISPLAYLEVEL(3, "test%3i : ZSTD_getSequences followed by ZSTD_compressSequences : ", testNb++);
     {
         const size_t srcSize = 500 KB;
