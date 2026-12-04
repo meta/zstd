@@ -129,12 +129,83 @@ independentRace() (
     fi
 )
 
+# A failed parent lookup must not fall back to resolving the pathname again.
+# Make that pathname usable immediately after the real ENOENT/EACCES failure.
+parentError() (
+    operation=$1 layout=$2 failure=$3 mode=$4
+    scenario="parent-error-$operation-$layout-$failure-$mode"
+    if [ "$failure" = denied ] && [ "$(id -u)" -eq 0 ]; then exit 0; fi
+    source=job other=other output=job.zst input="$TEST_ROOT/payload"
+    set -- -q -f --rm
+    if [ "$operation" = decompress ]; then
+        source=job.zst other=other.zst output=job input="$TEST_ROOT/payload.zst"
+        set -- "$@" -d
+    fi
+    mkdir -p "$scenario/src" "$scenario/work" "$scenario/protected/out" || independentFail 'mkdir failed'
+    cd "$scenario" || independentFail 'chdir failed'
+    trap 'chmod u+rwx held 2>/dev/null || :; [ -L work ] || chmod u+rwx work' 0
+    cp "$input" "src/$source" || independentFail 'cannot prepare source'
+    cp "$input" "src/$other" || independentFail 'cannot prepare second source'
+    error='No such file or directory'
+    if [ "$failure" = denied ]; then
+        mkdir work/out || independentFail 'cannot prepare inaccessible parent'
+        chmod 000 work || independentFail 'cannot remove parent permissions'
+        error='Permission denied'
+    fi
+    if [ "$layout" = shared ]; then
+        output=combined
+    fi
+    if [ "$mode" = force ]; then
+        printf 'protected content\n' > sentinel || independentFail 'cannot prepare sentinel'
+        cp sentinel "protected/out/$output" || independentFail 'cannot prepare protected output'
+    fi
+    if [ "$layout" = flat ]; then
+        set -- "$@" --output-dir-flat work/out "src/$source"
+    else
+        set -- "$@" -o "work/out/$output" "src/$source"
+        [ "$layout" != shared ] || set -- "$@" "src/$other"
+    fi
+
+    status=0
+    LD_PRELOAD="$SO" \
+        ZSTD_TEST_PARENT_RACE_WHEN=parent-open-error \
+        ZSTD_TEST_PARENT_RACE_TARGET=work/out/ \
+        ZSTD_TEST_PARENT_RACE_PARENT=work \
+        ZSTD_TEST_PARENT_RACE_SAVED=held \
+        ZSTD_TEST_PARENT_RACE_REPLACEMENT="$PWD/protected" \
+        zstd "$@" > stdout 2> stderr || status=$?
+    grep -Fxq "parent-race: parent open failed: $error" stderr || independentFail 'expected open failure did not occur'
+    grep -Fxq 'parent-race: changed parent on parent-open-error' stderr || independentFail 'race did not trigger'
+    [ -L work ] && [ -d held ] || independentFail 'output ancestor was not replaced'
+    [ ! -s stdout ] || independentFail 'rejected output produced stdout data'
+    if [ "$mode" = force ]; then
+        cmp -s sentinel "protected/out/$output" || independentFail 'protected output was modified'
+    else
+        [ ! -e "protected/out/$output" ] && [ ! -L "protected/out/$output" ] \
+            || independentFail 'output was created after the parent lookup failed'
+    fi
+    [ "$status" -eq 1 ] || independentFail "parent-open failure was not reported: $status"
+    grep -Fxq "zstd: cannot open output directory for work/out/$output: $error" stderr \
+        || independentFail 'missing original parent-open error'
+    cmp -s "$input" "src/$source" || independentFail 'source was changed or removed'
+    cmp -s "$input" "src/$other" || independentFail 'second source was changed or removed'
+)
+
 # Run all cases even when testing a CLI that still has the regression.
 failed=0
 for operation in compress decompress; do
     for layout in explicit flat; do
         for mode in create force refuse; do
             if independentRace "$operation" "$layout" "$mode"; then :; else failed=1; fi
+        done
+    done
+done
+for operation in compress decompress; do
+    for layout in explicit flat shared; do
+        for failure in missing denied; do
+            for mode in create force; do
+                if parentError "$operation" "$layout" "$failure" "$mode"; then :; else failed=1; fi
+            done
         done
     done
 done
