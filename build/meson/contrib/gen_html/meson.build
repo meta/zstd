@@ -26,5 +26,6 @@ zstd_manual_html = custom_target('zstd_manual.html',
   command : [gen_html,
     zstd_version,
     join_paths(meson.current_source_dir(), zstd_rootdir, 'lib/zstd.h'),
-    '@OUTPUT@'],
+    '@OUTPUT@',
+    join_paths(meson.current_source_dir(), zstd_rootdir, 'lib/zstd_errors.h')],
   install : false)
