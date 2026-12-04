@@ -3657,7 +3657,14 @@ ZSTD_buildBlockEntropyStats_literals(void* const src, size_t srcSize,
             return 0;
         }
         if (largest <= (srcSize >> 7)+4) {
-            /* heuristic: likely not compressible */
+            /* heuristic: likely not compressible with a new table,
+             * but a table known to be valid (a dictionary's) may still pay off */
+            if (repeat == HUF_repeat_valid
+              && HUF_estimateCompressedSize((HUF_CElt const*)prevHuf->CTable, countWksp, maxSymbolValue) < srcSize) {
+                DEBUGLOG(5, "set_repeat - flat histogram");
+                hufMetadata->hType = set_repeat;
+                return 0;
+            }
             DEBUGLOG(5, "set_basic - no gain");
             hufMetadata->hType = set_basic;
             return 0;
