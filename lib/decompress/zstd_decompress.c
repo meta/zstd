@@ -554,7 +554,11 @@ size_t ZSTD_getFrameHeader_advanced(ZSTD_FrameHeader* zfhPtr, const void* src, s
             case 0 : if (singleSegment) frameContentSize = ip[pos]; break;
             case 1 : frameContentSize = MEM_readLE16(ip+pos)+256; break;
             case 2 : frameContentSize = MEM_readLE32(ip+pos); break;
-            case 3 : frameContentSize = MEM_readLE64(ip+pos); break;
+            case 3 : frameContentSize = MEM_readLE64(ip+pos);
+                     /* ZSTD_CONTENTSIZE_UNKNOWN and ZSTD_CONTENTSIZE_ERROR are not sizes */
+                     RETURN_ERROR_IF(frameContentSize >= ZSTD_CONTENTSIZE_ERROR, corruption_detected,
+                                     "Frame_Content_Size of 2^64-2 or 2^64-1 is not allowed");
+                     break;
         }
         if (singleSegment) windowSize = frameContentSize;
 
