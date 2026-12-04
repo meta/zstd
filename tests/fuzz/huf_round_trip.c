@@ -54,7 +54,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *src, size_t size)
     /* Select a random cBufSize - it may be too small */
     size_t const cBufSize = FUZZ_dataProducer_uint32Range(producer, 0, 4 * size);
     /* Select a random tableLog - we'll adjust it up later */
-    size_t tableLog = FUZZ_dataProducer_uint32Range(producer, 1, 12);
+    size_t tableLog = FUZZ_dataProducer_uint32Range(producer, 1, HUF_TABLELOG_MAX);
     size_t const kMaxSize = 256 * 1024;
     size = FUZZ_dataProducer_remainingBytes(producer);
     if (size > kMaxSize)
@@ -88,7 +88,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *src, size_t size)
     dt[0] = tableLog * 0x01000001;
 
     tableLog = HUF_optimalTableLog(tableLog, size, maxSymbol, wksp, wkspSize, ct, count, flags);
-    FUZZ_ASSERT(tableLog <= 12);
+    FUZZ_ASSERT(tableLog <= HUF_TABLELOG_MAX);
     tableLog = HUF_buildCTable_wksp(ct, count, maxSymbol, tableLog, wksp, wkspSize);
     FUZZ_ZASSERT(tableLog);
     size_t const tableSize = HUF_writeCTable_wksp(cBuf, cBufSize, ct, maxSymbol, tableLog, wksp, wkspSize);
