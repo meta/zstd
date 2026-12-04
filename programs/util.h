@@ -222,11 +222,15 @@ typedef struct {
     U64 inode;
     int valid;
 } UTIL_fileIdentity_t;
-/* Windows stat_t carries no file identity : there, UTIL_isSameFileIdentity()
- * imposes no check, and UTIL_isSameOpenedFileIdentity() reads the identity
- * of the file open as `fd` from its handle. */
-int UTIL_isSameFileIdentity(const UTIL_fileIdentity_t* expected, const stat_t* actual);
-int UTIL_isSameOpenedFileIdentity(const UTIL_fileIdentity_t* expected, int fd, const stat_t* fdStat);
+/* UTIL_getFileIdentity() : identity of the file `fileName`, `statbuf` being its stat().
+ * Windows stat_t carries no file identity : there, it is read from the file,
+ * opened for its attributes, and only if it is a regular file. */
+UTIL_fileIdentity_t UTIL_getFileIdentity(const char* fileName, const stat_t* statbuf);
+/* UTIL_getOpenedFileIdentity() : identity of the file open as `fd`, `fdStat` being its fstat(). */
+UTIL_fileIdentity_t UTIL_getOpenedFileIdentity(int fd, const stat_t* fdStat);
+/* UTIL_isSameFileIdentity() : 1 if `actual` is the file `expected` identifies,
+ * or if `expected` is NULL or invalid. */
+int UTIL_isSameFileIdentity(const UTIL_fileIdentity_t* expected, const UTIL_fileIdentity_t* actual);
 int UTIL_isCompressedFile(const char* infilename, const char *extensionList[]);
 int UTIL_isLink(const char* infilename);
 int UTIL_isFIFO(const char* infilename);

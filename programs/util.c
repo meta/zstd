@@ -557,8 +557,8 @@ static UTIL_fileIdentity_t UTIL_fileIdentity(const stat_t* statbuf)
     return identity;
 }
 
-static int UTIL_matchFileIdentity(const UTIL_fileIdentity_t* expected,
-                                  const UTIL_fileIdentity_t* actual)
+int UTIL_isSameFileIdentity(const UTIL_fileIdentity_t* expected,
+                            const UTIL_fileIdentity_t* actual)
 {
     return expected == NULL || !expected->valid
         || (actual->valid && expected->device == actual->device
@@ -601,36 +601,31 @@ static int UTIL_isSameFileWin32(const char* fName1, const char* fName2)
     identity1 = UTIL_fileIdentityWin32(fName1);
     if (!identity1.valid) return 0;
     identity2 = UTIL_fileIdentityWin32(fName2);
-    return identity2.valid && UTIL_matchFileIdentity(&identity1, &identity2);
+    return identity2.valid && UTIL_isSameFileIdentity(&identity1, &identity2);
 }
 #endif
 
-int UTIL_isSameFileIdentity(const UTIL_fileIdentity_t* expected, const stat_t* actual)
+UTIL_fileIdentity_t UTIL_getFileIdentity(const char* fileName, const stat_t* statbuf)
 {
 #if defined(_WIN32)
-    /* stat_t carries no file identity on Windows :
-     * UTIL_isSameOpenedFileIdentity() checks the opened file instead */
-    (void)expected;
-    (void)actual;
-    return 1;
+    /* stat_t carries no file identity on Windows : read it from the file.
+     * Only regular files are opened : opening a pipe would connect to it. */
+    return UTIL_isRegularFileStat(statbuf) ? UTIL_fileIdentityWin32(fileName)
+                                           : UTIL_fileIdentity(NULL);
 #else
-    UTIL_fileIdentity_t const identity = UTIL_fileIdentity(actual);
-    return UTIL_matchFileIdentity(expected, &identity);
+    (void)fileName;
+    return UTIL_fileIdentity(statbuf);
 #endif
 }
 
-int UTIL_isSameOpenedFileIdentity(const UTIL_fileIdentity_t* expected,
-                                  int fd, const stat_t* fdStat)
+UTIL_fileIdentity_t UTIL_getOpenedFileIdentity(int fd, const stat_t* fdStat)
 {
 #if defined(_WIN32)
-    UTIL_fileIdentity_t identity;
     (void)fdStat;
-    if (expected == NULL || !expected->valid) return 1;
-    identity = UTIL_fileIdentityHandle((HANDLE)_get_osfhandle(fd));
-    return UTIL_matchFileIdentity(expected, &identity);
+    return UTIL_fileIdentityHandle((HANDLE)_get_osfhandle(fd));
 #else
     (void)fd;
-    return UTIL_isSameFileIdentity(expected, fdStat);
+    return UTIL_fileIdentity(fdStat);
 #endif
 }
 
@@ -668,8 +663,9 @@ int UTIL_isSameFileStat(
     ret = UTIL_isSameFileWin32(fName1, fName2);
 #else
     {
-        UTIL_fileIdentity_t const identity = UTIL_fileIdentity(file1Stat);
-        ret = UTIL_isSameFileIdentity(&identity, file2Stat);
+        UTIL_fileIdentity_t const identity1 = UTIL_fileIdentity(file1Stat);
+        UTIL_fileIdentity_t const identity2 = UTIL_fileIdentity(file2Stat);
+        ret = UTIL_isSameFileIdentity(&identity1, &identity2);
     }
 #endif
     UTIL_TRACE_RET(ret);
@@ -1843,15 +1839,8 @@ UTIL_createExpandedFNT_internal(const char* const* inputNames, size_t nbIfns, in
                 goto error;
         } else {
             /* Keep explicit missing names for the usual source-open error. */
-#if defined(_WIN32)
-            /* stat_t carries no file identity on Windows : read it from the file.
-             * Only regular files are opened : opening a pipe would connect to it. */
-            UTIL_fileIdentity_t const identity = (hasStat && UTIL_isRegularFileStat(&statbuf))
-                                               ? UTIL_fileIdentityWin32(inputNames[i])
-                                               : UTIL_fileIdentity(NULL);
-#else
-            UTIL_fileIdentity_t const identity = UTIL_fileIdentity(hasStat ? &statbuf : NULL);
-#endif
+            UTIL_fileIdentity_t const identity = hasStat ? UTIL_getFileIdentity(inputNames[i], &statbuf)
+                                                         : UTIL_fileIdentity(NULL);
             if (UTIL_fileListAdd(&list, inputNames[i], strlen(inputNames[i]), &identity) != 0)
                 goto error;
         }
