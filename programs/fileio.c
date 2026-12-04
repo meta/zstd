@@ -788,18 +788,16 @@ void FIO_setInputFiles(FIO_ctx_t* const fCtx, const FileNamesTable* filenames) {
  * Unlink `path` in its parent `dir` (-1 if unbound),
  * even if it's read-only.
  * When `expected` is not NULL, check that `path` still resolves to the
- * file it describes (same device and inode) : typically the fstat() of the
- * file actually opened, either the source file under --rm or the destination
- * artefact of a failed operation. Without a directory binding, a parent
- * directory swapped since makes `path` point at a different file : refuse
- * instead of deleting it. The identity check and unlink are not atomic :
- * the final path component can still be replaced between those operations.
+ * file it identifies : typically the file actually opened, either the
+ * source file under --rm or the destination artefact of a failed operation.
+ * Without a directory binding, a parent directory swapped since makes `path`
+ * point at a different file : refuse instead of deleting it. The identity
+ * check and unlink are not atomic : the final path component can still be
+ * replaced between those operations.
  * Pass NULL when there is no identity to bind to (an existing destination
  * file being overwritten).
- * note : identity is checked by UTIL_isSameFileStat(), which can't do it yet
- *        on Windows, where stat_t carries no file identity.
  * @result : 0 on success or safe refusal, nonzero on removal failure. */
-static int FIO_removeFile(int dir, const char* path, const stat_t* expected)
+static int FIO_removeFile(int dir, const char* path, const UTIL_fileIdentity_t* expected)
 {
     stat_t statbuf;
     if (!UTIL_statInDir(dir, path, &statbuf)) {
@@ -810,9 +808,12 @@ static int FIO_removeFile(int dir, const char* path, const stat_t* expected)
         DISPLAYLEVEL(2, "zstd: Refusing to remove non-regular file %s\n", path);
         return 0;
     }
-    if (expected != NULL && !UTIL_isSameFileStat(path, path, expected, &statbuf)) {
-        DISPLAYLEVEL(1, "zstd: %s changed while processing -- ignored for removal\n", path);
-        return 0;
+    if (expected != NULL) {
+        UTIL_fileIdentity_t const identity = UTIL_getFileIdentity(path, &statbuf);
+        if (!UTIL_isSameFileIdentity(expected, &identity)) {
+            DISPLAYLEVEL(1, "zstd: %s changed while processing -- ignored for removal\n", path);
+            return 0;
+        }
     }
 #if defined(_WIN32)
     /* windows doesn't allow remove read-only files,
@@ -829,15 +830,19 @@ static int FIO_removeFile(int dir, const char* path, const stat_t* expected)
  *  optional: `prefs` may be NULL.
  *  `dir` is the source's parent descriptor, or -1 if unbound.
  *  `expected` is the optional identity selected during recursive expansion.
+ *  optional : `openedIdentity`, if not NULL, receives the identity of the opened file.
  * @result : FILE* to `srcFileName`, or NULL if it fails */
 static FILE* FIO_openSrcFile(const FIO_prefs_t* const prefs, int dir,
                              const char* srcFileName,
                              const UTIL_fileIdentity_t* expected,
-                             stat_t* statbuf)
+                             stat_t* statbuf,
+                             UTIL_fileIdentity_t* openedIdentity)
 {
     int allowBlockDevices = prefs != NULL ? prefs->allowBlockDevices : 0;
+    UTIL_fileIdentity_t statIdentity;
     assert(srcFileName != NULL);
     assert(statbuf != NULL);
+    if (openedIdentity != NULL) memset(openedIdentity, 0, sizeof(*openedIdentity));  /* invalid */
 
     if (!strcmp(srcFileName, stdinmark)) {
         DISPLAYLEVEL(4,"Using stdin for input \n");
@@ -851,7 +856,8 @@ static FILE* FIO_openSrcFile(const FIO_prefs_t* const prefs, int dir,
         return NULL;
     }
 
-    if (!UTIL_isSameFileIdentity(expected, statbuf)) {
+    statIdentity = UTIL_getFileIdentity(srcFileName, statbuf);
+    if (!UTIL_isSameFileIdentity(expected, &statIdentity)) {
         DISPLAYLEVEL(1, "zstd: %s changed while opening -- ignored\n", srcFileName);
         return NULL;
     }
@@ -873,6 +879,7 @@ static FILE* FIO_openSrcFile(const FIO_prefs_t* const prefs, int dir,
             return NULL;
         }
         {   stat_t openedStat;
+            UTIL_fileIdentity_t fileIdentity;
             int const fd = fileno(f);
             if (fd < 0 || !UTIL_fstat(fd, srcFileName, &openedStat)) {
                 DISPLAYLEVEL(1, "zstd: can't stat open file %s : %s -- ignored \n",
@@ -881,9 +888,10 @@ static FILE* FIO_openSrcFile(const FIO_prefs_t* const prefs, int dir,
                 return NULL;
             }
             /* The pathname may have been replaced since UTIL_stat(). Never read
-             * a different file or copy the old file's permissions to its output. */
-            if (!UTIL_isSameFileStat(srcFileName, srcFileName, statbuf, &openedStat)
-             || !UTIL_isSameOpenedFileIdentity(expected, fd, &openedStat)) {
+             * a different file or copy the old file's permissions to its output.
+             * A valid `expected` identity was found equal to `statIdentity` above. */
+            fileIdentity = UTIL_getOpenedFileIdentity(fd, &openedStat);
+            if (!UTIL_isSameFileIdentity(&statIdentity, &fileIdentity)) {
                 DISPLAYLEVEL(1, "zstd: %s changed while opening -- ignored\n", srcFileName);
                 fclose(f);
                 return NULL;
@@ -891,6 +899,7 @@ static FILE* FIO_openSrcFile(const FIO_prefs_t* const prefs, int dir,
             /* Use the opened file's metadata even when its identity is unchanged.
              * In particular, its permissions may have changed before fopen(). */
             *statbuf = openedStat;
+            if (openedIdentity != NULL) *openedIdentity = fileIdentity;
         }
         return f;
     }
@@ -2219,6 +2228,7 @@ static int FIO_compressFilename_dstFile(FIO_ctx_t* const fCtx,
     int transferStat = 0;
     int dstFd = -1;
     stat_t dstFileStat;
+    UTIL_fileIdentity_t dstIdentity = { 0, 0, 0 };
     int dstFileStatValid = 0;
     const stat_t* const openedSrcStat = strcmp(srcFileName, stdinmark)
                                      ? srcFileStat : NULL;
@@ -2243,6 +2253,8 @@ static int FIO_compressFilename_dstFile(FIO_ctx_t* const fCtx,
             /* identity of the file just created : on failure, remove only that one */
             if (strcmp(dstFileName, stdoutmark))
                 dstFileStatValid = UTIL_fstat(dstFd, dstFileName, &dstFileStat);
+            if (dstFileStatValid)
+                dstIdentity = UTIL_getOpenedFileIdentity(dstFd, &dstFileStat);
             FIO_SyncCompressIO_setDst(&ress->io, dstFile);
         }
         /* Must only be added after FIO_openDstFile() succeeds. */
@@ -2271,7 +2283,7 @@ static int FIO_compressFilename_dstFile(FIO_ctx_t* const fCtx,
         if ( (result != 0)
           && strcmp(dstFileName, stdoutmark)
           && dstFileStatValid ) {
-            FIO_removeFile(dstDir, dstFileName, &dstFileStat);
+            FIO_removeFile(dstDir, dstFileName, &dstIdentity);
         }
     }
 
@@ -2413,6 +2425,7 @@ FIO_compressFilename_srcFile(FIO_ctx_t* const fCtx,
     int result = 1;
     FILE* srcFile;
     stat_t srcFileStat;
+    UTIL_fileIdentity_t srcIdentity;  /* of the opened source : --rm removes only that file */
     int srcDir = -1;
     int dstDir = -1;
     DISPLAYLEVEL(6, "FIO_compressFilename_srcFile: %s \n", srcFileName);
@@ -2452,7 +2465,7 @@ FIO_compressFilename_srcFile(FIO_ctx_t* const fCtx,
         goto cleanup;
     srcFile = FIO_openSrcFile(prefs, srcDir, srcFileName,
                              fCtx->fileIdentities == NULL ? NULL : &fCtx->fileIdentities[fCtx->currFileIdx],
-                             &srcFileStat);
+                             &srcFileStat, &srcIdentity);
     if (srcFile == NULL) goto cleanup;
 
     FIO_SyncCompressIO_setSrc(&ress->io, srcFile);
@@ -2476,7 +2489,7 @@ FIO_compressFilename_srcFile(FIO_ctx_t* const fCtx,
          * delete both the source and destination files.
          */
         clearHandler();
-        if (FIO_removeFile(srcDir, srcFileName, &srcFileStat))
+        if (FIO_removeFile(srcDir, srcFileName, &srcIdentity))
             EXM_THROW(1, "zstd: %s: %s", srcFileName, strerror(errno));
     }
 cleanup:
@@ -3264,6 +3277,7 @@ static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
     int transferStat = 0;
     int dstFd = 0;
     stat_t dstFileStat;
+    UTIL_fileIdentity_t dstIdentity = { 0, 0, 0 };
     int dstFileStatValid = 0;
 
     if ((AIO_WritePool_getFile(ress.writeCtx) == NULL) && (prefs->testMode == 0)) {
@@ -3286,6 +3300,8 @@ static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
         /* identity of the file just created : on failure, remove only that one */
         if (strcmp(dstFileName, stdoutmark))
             dstFileStatValid = UTIL_fstat(dstFd, dstFileName, &dstFileStat);
+        if (dstFileStatValid)
+            dstIdentity = UTIL_getOpenedFileIdentity(dstFd, &dstFileStat);
         AIO_WritePool_setFile(ress.writeCtx, dstFile);
 
         /* Must only be added after FIO_openDstFile() succeeds.
@@ -3316,7 +3332,7 @@ static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
         if ( (result != 0)  /* operation failure */
           && strcmp(dstFileName, stdoutmark)  /* special case : don't remove() stdout */
           && dstFileStatValid ) {
-            FIO_removeFile(dstDir, dstFileName, &dstFileStat);  /* remove decompression artefact; note: don't do anything special if remove() fails */
+            FIO_removeFile(dstDir, dstFileName, &dstIdentity);  /* remove decompression artefact; note: don't do anything special if remove() fails */
         }
     }
 
@@ -3333,6 +3349,7 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
 {
     FILE* srcFile;
     stat_t srcFileStat;
+    UTIL_fileIdentity_t srcIdentity;  /* of the opened source : --rm removes only that file */
     int srcDir = -1;
     int dstDir = -1;
     int result = 1;
@@ -3352,7 +3369,7 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
         goto cleanup;
     srcFile = FIO_openSrcFile(prefs, srcDir, srcFileName,
                              fCtx->fileIdentities == NULL ? NULL : &fCtx->fileIdentities[fCtx->currFileIdx],
-                             &srcFileStat);
+                             &srcFileStat, &srcIdentity);
     if (srcFile==NULL) goto cleanup;
 
     /* Don't use AsyncIO for small files */
@@ -3385,7 +3402,7 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
          * delete both the source and destination files.
          */
         clearHandler();
-        if (FIO_removeFile(srcDir, srcFileName, &srcFileStat)) {
+        if (FIO_removeFile(srcDir, srcFileName, &srcIdentity)) {
             /* failed to remove src file */
             DISPLAYLEVEL(1, "zstd: %s: %s \n", srcFileName, strerror(errno));
             result = 1;
@@ -3798,7 +3815,7 @@ getFileInfo_fileConfirmed(fileInfo_t* info, const char* inFileName,
 {
     InfoError status;
     stat_t srcFileStat;
-    FILE* const srcFile = FIO_openSrcFile(NULL, -1, inFileName, expected, &srcFileStat);
+    FILE* const srcFile = FIO_openSrcFile(NULL, -1, inFileName, expected, &srcFileStat, NULL);
     ERROR_IF(srcFile == NULL, info_file_error, "Error: could not open source file %s", inFileName);
 
     info->compressedSize = UTIL_getFileSizeStat(&srcFileStat);
