@@ -729,7 +729,9 @@ static void ZSTDMT_compressionJob(void* jobDescription)
         if (ZSTD_isError(initError)) JOB_ERROR(initError);
     } else {
         U64 const pledgedSrcSize = job->firstJob ? job->fullFrameSize : job->src.size;
-        {   size_t const forceWindowError = ZSTD_CCtxParams_setParameter(&jobParams, ZSTD_c_forceMaxWindow, !job->firstJob);
+        {   /* later jobs must not reach beyond the window into their prefix;
+             * the first job keeps the caller's setting for its dictionary prefix */
+            size_t const forceWindowError = ZSTD_CCtxParams_setParameter(&jobParams, ZSTD_c_forceMaxWindow, !job->firstJob || jobParams.forceWindow);
             if (ZSTD_isError(forceWindowError)) JOB_ERROR(forceWindowError);
         }
         if (!job->firstJob) {
