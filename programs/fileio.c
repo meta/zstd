@@ -883,7 +883,7 @@ static FILE* FIO_openSrcFile(const FIO_prefs_t* const prefs, int dir,
             /* The pathname may have been replaced since UTIL_stat(). Never read
              * a different file or copy the old file's permissions to its output. */
             if (!UTIL_isSameFileStat(srcFileName, srcFileName, statbuf, &openedStat)
-             || !UTIL_isSameFileIdentity(expected, &openedStat)) {
+             || !UTIL_isSameOpenedFileIdentity(expected, fd, &openedStat)) {
                 DISPLAYLEVEL(1, "zstd: %s changed while opening -- ignored\n", srcFileName);
                 fclose(f);
                 return NULL;
