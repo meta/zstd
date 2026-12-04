@@ -1564,9 +1564,9 @@ static void convertPathnameToDirName(char *pathname)
     /* get dir name from pathname similar to 'dirname()' */
     assert(pathname != NULL);
 
-    /* remove trailing '/' chars */
+    /* remove trailing '/' chars, but keep a root '/' */
     len = strlen(pathname);
-    while (len > 0 && pathname[len-1] == PATH_SEP) {
+    while (len > 1 && pathname[len-1] == PATH_SEP) {
         pathname[--len] = '\0';
     }
     if (len == 0) return;
@@ -1575,10 +1575,13 @@ static void convertPathnameToDirName(char *pathname)
      * "xyz/abc/file.txt" => "xyz/abc"
        "./file.txt"       => "."
        "file.txt"         => "."
+       "/file.txt"        => "/"
      */
     pos = strrchr(pathname, PATH_SEP);
     if (pos == NULL) {
         pathname[0] = '.';
+        pathname[1] = '\0';
+    } else if (pos == pathname) {
         pathname[1] = '\0';
     } else {
         *pos = '\0';
