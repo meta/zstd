@@ -162,9 +162,11 @@ int UTIL_utime(const char* filename, const stat_t *statbuf);
 ******************************************/
 /* Open filename's parent, or borrow refDir if refName has a byte-for-byte
  * identical directory prefix. Equivalent paths are not canonicalized.
- * Returns -1 if unavailable or the parent cannot be opened.
+ * Store the descriptor in *dirfd. Return 0 on success, non-zero on error
+ * (errno is set and *dirfd is -1). Platforms without directory-relative
+ * operations return success with *dirfd == -1 for the pathname fallback.
  * Close with the same refDir, so a borrowed descriptor is not closed. */
-int UTIL_openParentDir(const char* filename, int refDir, const char* refName);
+int UTIL_openParentDir(int* dirfd, const char* filename, int refDir, const char* refName);
 void UTIL_closeParentDir(int dirfd, int refDir);
 
 /* These operations always take the full filename. With a parent descriptor,
