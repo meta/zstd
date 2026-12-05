@@ -999,6 +999,208 @@ static void test_decompressStreamingOversizedBlock(unsigned tnb)
     free(src);
 }
 
+/*=============================================
+*   Decoder boundary tests, with chosen sequences
+=============================================*/
+typedef struct { U32 litLength; U32 matchLength; U32 offset; } FUZ_seq;
+
+#define kBndWindowLog 17
+#define kBndMaxSeqs 512
+
+/* The literals are random bytes from a small alphabet, which Huffman coding compresses. */
+static BYTE FUZ_bndLiteral(U32* seed) { return (BYTE)('A' + (FUZ_rand(seed) & 63)); }
+
+/* Writes what the sequences decode to at hist[dictSize..], where hist[0..dictSize) is the dictionary,
+ * and the matches copy from the dictionary followed by the output so far.
+ * @return the size of the output. */
+static size_t FUZ_bndExpected(BYTE* hist, size_t dictSize, const FUZ_seq* seqs, size_t nbSeqs, size_t lastLits, U32* seed)
+{
+    BYTE* op = hist + dictSize;
+    size_t i, k;
+    for (i = 0; i < nbSeqs; ++i) {
+        for (k = 0; k < seqs[i].litLength; ++k) *op++ = FUZ_bndLiteral(seed);
+        assert(seqs[i].offset >= 1 && seqs[i].offset <= (size_t)(op - hist));
+        for (k = 0; k < seqs[i].matchLength; ++k, ++op) *op = *(op - seqs[i].offset);
+    }
+    for (k = 0; k < lastLits; ++k) *op++ = FUZ_bndLiteral(seed);
+    return (size_t)(op - (hist + dictSize));
+}
+
+/* Compresses the sequences exactly as given, then checks that they decode to the expected output, for many
+ * output buffer sizes. With a dictionary, once with a cold DDict, which uses the prefetching decoder,
+ * and once with the dictionary content, which uses the regular decoder. */
+static void FUZ_bndCheck(const FUZ_seq* seqs, size_t nbSeqs, size_t lastLits, const BYTE* dict, size_t dictSize, U32* seed)
+{
+    static const size_t slacks[] = { 0, 1, 31, 32, 33, 63, 64, 65, 200, 70000 };
+    BYTE* const hist = (BYTE*)malloc(dictSize + 128 KB + 1);
+    ZSTD_Sequence zseqs[kBndMaxSeqs + 1];
+    size_t cSize, n, i;
+    BYTE* comp;
+    size_t const compCapacity = 160 KB;
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    ZSTD_DDict* const ddict = dictSize ? ZSTD_createDDict_byReference(dict, dictSize) : NULL;
+    CHECK(hist != NULL && cctx != NULL && dctx != NULL && (dictSize == 0 || ddict != NULL));
+    assert(nbSeqs <= kBndMaxSeqs);
+    if (dictSize) memcpy(hist, dict, dictSize);
+    n = FUZ_bndExpected(hist, dictSize, seqs, nbSeqs, lastLits, seed);
+    CHECK(n <= 128 KB);
+
+    for (i = 0; i < nbSeqs; ++i) {
+        zseqs[i].offset = seqs[i].offset;
+        zseqs[i].litLength = seqs[i].litLength;
+        zseqs[i].matchLength = seqs[i].matchLength;
+        zseqs[i].rep = 0;
+    }
+    zseqs[nbSeqs].offset = 0; zseqs[nbSeqs].litLength = (unsigned)lastLits; zseqs[nbSeqs].matchLength = 0; zseqs[nbSeqs].rep = 0;
+    comp = (BYTE*)malloc(compCapacity);
+    CHECK(comp != NULL);
+    CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_explicitBlockDelimiters) );
+    CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, 1) );
+    CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, 3) );
+    CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_windowLog, kBndWindowLog) );
+    CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 1) );
+    if (dictSize) CHECK_Z( ZSTD_CCtx_loadDictionary_advanced(cctx, dict, dictSize, ZSTD_dlm_byRef, ZSTD_dct_rawContent) );
+    CHECK_VAR(cSize, ZSTD_compressSequences(cctx, comp, compCapacity, zseqs, nbSeqs + 1, hist + dictSize, n));
+
+    for (i = 0; i < sizeof(slacks) / sizeof(slacks[0]); ++i) {
+        int mode;
+        for (mode = 0; mode < (dictSize ? 2 : 1); ++mode) {
+            size_t const capacity = n + slacks[i];
+            BYTE* const dst = (BYTE*)malloc(capacity ? capacity : 1);
+            size_t r;
+            CHECK(dst != NULL);
+            if (dictSize == 0) {
+                r = ZSTD_decompressDCtx(dctx, dst, capacity, comp, cSize);
+            } else if (mode == 0) {
+                ZSTD_DCtx* const cold = ZSTD_createDCtx();
+                CHECK(cold != NULL);
+                r = ZSTD_decompress_usingDDict(cold, dst, capacity, comp, cSize, ddict);
+                ZSTD_freeDCtx(cold);
+            } else {
+                r = ZSTD_decompress_usingDict(dctx, dst, capacity, comp, cSize, dict, dictSize);
+            }
+            CHECK_Z(r);
+            CHECK_EQ(r, n);
+            CHECK(memcmp(dst, hist + dictSize, n) == 0);
+            free(dst);
+        }
+    }
+    /* Streaming decodes into its own buffer, capped to the block's output space. Split the header,
+     * because a complete frame with enough output space takes the one-shot shortcut instead. */
+    {   BYTE* const dst = (BYTE*)malloc(n ? n : 1);
+        ZSTD_inBuffer in = { comp, 1, 0 };
+        ZSTD_outBuffer out = { dst, n, 0 };
+        size_t ret;
+        CHECK(dst != NULL);
+        CHECK(cSize > 1);
+        CHECK_Z( ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters) );
+        if (dictSize) CHECK_Z( ZSTD_DCtx_refDDict(dctx, ddict) );
+        CHECK_Z( ZSTD_decompressStream(dctx, &out, &in) );
+        in.size = cSize;
+        CHECK_VAR(ret, ZSTD_decompressStream(dctx, &out, &in));
+        CHECK_EQ(ret, 0);
+        CHECK_EQ(in.pos, cSize);
+        CHECK_EQ(out.pos, n);
+        CHECK(memcmp(dst, hist + dictSize, n) == 0);
+        free(dst);
+    }
+
+    free(comp);
+    ZSTD_freeDDict(ddict);
+    ZSTD_freeDCtx(dctx);
+    ZSTD_freeCCtx(cctx);
+    free(hist);
+}
+
+/* The history can be a dictionary, which is the extDict, before the output. The fast loop copies a match
+ * from the extDict itself, unless it starts there and continues into the output, which the loop declines and
+ * leaves in the prefetching decoder's queue. Matches that end within a wildcopy of the end of the extDict
+ * can't be wildcopied. Random sequences mix all of these, with the rest of the history. */
+static void test_decompressExtDictBoundaries(unsigned tnb)
+{
+    enum { kDictSize = 3000, kSeqs = 48 };
+    BYTE dict[kDictSize];
+    U32 seed = 0xB0DE0004U;
+    int iter;
+    size_t i;
+    DISPLAYLEVEL(3, "test%3u : matches near the end of the extDict : ", tnb);
+    for (i = 0; i < kDictSize; ++i) dict[i] = FUZ_bndLiteral(&seed);
+    for (iter = 0; iter < 300; ++iter) {
+        FUZ_seq seqs[kSeqs];
+        size_t pos = 0;
+        for (i = 0; i < kSeqs; ++i) {
+            U32 ll = 1 + (FUZ_rand(&seed) % 60), ml, e;
+            pos += ll;
+            switch (FUZ_rand(&seed) & 7) {
+            case 0: case 1:  /* in the output */
+                ml = 3 + FUZ_rand(&seed) % 100; seqs[i].offset = 1 + (U32)(FUZ_rand(&seed) % pos); break;
+            case 2:  /* in the output, repeating */
+                ml = 3 + FUZ_rand(&seed) % 80; seqs[i].offset = 1 + (U32)(FUZ_rand(&seed) % MIN(pos, 8)); break;
+            case 3:  /* in the extDict, ending within 40 bytes of its end */
+                ml = 3 + FUZ_rand(&seed) % 100; e = ml + FUZ_rand(&seed) % 40; seqs[i].offset = (U32)pos + e; break;
+            case 4:  /* starts in the extDict, continues into the output */
+                ml = 4 + FUZ_rand(&seed) % 120; e = 1 + FUZ_rand(&seed) % (ml - 1); seqs[i].offset = (U32)pos + e; break;
+            case 5:  /* in the extDict, far from the end */
+                ml = 3 + FUZ_rand(&seed) % 150; e = ml + 200 + FUZ_rand(&seed) % (kDictSize - 200 - 150); seqs[i].offset = (U32)pos + e; break;
+            case 6:  /* long, in the extDict, ending within 32 bytes of its end */
+                ml = 33 + FUZ_rand(&seed) % 300; e = ml + FUZ_rand(&seed) % 32; seqs[i].offset = (U32)pos + e; break;
+            default:  /* in the extDict, ending exactly at its end */
+                ml = 3 + FUZ_rand(&seed) % 200; e = ml; seqs[i].offset = (U32)pos + e; break;
+            }
+            seqs[i].litLength = ll;
+            seqs[i].matchLength = ml;
+            pos += ml;
+        }
+        FUZ_bndCheck(seqs, kSeqs, FUZ_rand(&seed) % 100, dict, kDictSize, &seed);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
+/* In a one-shot decompression, the output so far is the prefix of the next block, so after enough blocks the
+ * output index is far from the beginning of the prefix. The frame repeats a pattern with a period of 300 KB,
+ * so the matches reach back across several blocks. A dst that is a little too short makes the decoder run out
+ * of room in the last blocks, which must be an error, and must not write outside of dst. */
+static void test_decompressLargePrefix(unsigned tnb)
+{
+    size_t const period = 300 KB;
+    size_t const size = 3 MB;
+    static const size_t cuts[] = { 1, 2, 31, 100, 4096, 70000, 130000 };
+    BYTE* const src = (BYTE*)malloc(size);
+    size_t const cBound = ZSTD_compressBound(size);
+    BYTE* const cBuf = (BYTE*)malloc(cBound);
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    U32 seed = 0xB0DE0005U;
+    size_t i, cSize;
+    CHECK(src != NULL && cBuf != NULL && cctx != NULL && dctx != NULL);
+
+    DISPLAYLEVEL(3, "test%3u : one-shot decompression with a large prefix : ", tnb);
+    for (i = 0; i < period; ++i) src[i] = (BYTE)FUZ_rand(&seed);
+    for (; i < size; ++i) src[i] = (i % 4099 == 0) ? (BYTE)FUZ_rand(&seed) : src[i - period];
+    CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, 3) );
+    CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_windowLog, 20) );
+    cSize = ZSTD_compress2(cctx, cBuf, cBound, src, size);
+    CHECK_Z(cSize);
+    {   BYTE* const dst = (BYTE*)malloc(size);
+        CHECK(dst != NULL);
+        CHECK_EQ(ZSTD_decompressDCtx(dctx, dst, size, cBuf, cSize), size);
+        CHECK(memcmp(dst, src, size) == 0);
+        free(dst);
+    }
+    for (i = 0; i < sizeof(cuts) / sizeof(cuts[0]); ++i) {
+        BYTE* const dst = (BYTE*)malloc(size - cuts[i]);
+        CHECK(dst != NULL);
+        CHECK(ZSTD_isError(ZSTD_decompressDCtx(dctx, dst, size - cuts[i], cBuf, cSize)));
+        free(dst);
+    }
+    ZSTD_freeDCtx(dctx);
+    ZSTD_freeCCtx(cctx);
+    free(cBuf);
+    free(src);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_decompressContinueWithoutBegin(unsigned tnb)
 {
     char src[1000];
@@ -4199,6 +4401,10 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decompressBlockMaximumSize(testNb++);
 
     test_decompressStreamingOversizedBlock(testNb++);
+
+    test_decompressExtDictBoundaries(testNb++);
+
+    test_decompressLargePrefix(testNb++);
 
     test_decompressContinueWithoutBegin(testNb++);
 
