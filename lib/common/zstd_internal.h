@@ -198,6 +198,22 @@ static void ZSTD_copy16(void* dst, const void* src) {
 }
 #define COPY16(d,s) do { ZSTD_copy16(d,s); d+=16; s+=16; } while (0)
 
+/* Copies 32 bytes. All of the source is read before any of the destination
+ * is written, so the source and destination are allowed to overlap. */
+MEM_STATIC void ZSTD_copy32(void* dst, const void* src)
+{
+#if defined(ZSTD_ARCH_X86_SSE2)
+    __m128i const lo = _mm_loadu_si128((const __m128i*)src);
+    __m128i const hi = _mm_loadu_si128((const __m128i*)src + 1);
+    _mm_storeu_si128((__m128i*)dst, lo);
+    _mm_storeu_si128((__m128i*)dst + 1, hi);
+#else
+    BYTE tmp[32];
+    ZSTD_memcpy(tmp, src, 32);
+    ZSTD_memcpy(dst, tmp, 32);
+#endif
+}
+
 #define WILDCOPY_OVERLENGTH 32
 #define WILDCOPY_VECLEN 16
 
