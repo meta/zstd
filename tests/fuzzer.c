@@ -8240,6 +8240,33 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
 #endif /* ZSTD_MULTITHREAD */
 
+    DISPLAYLEVEL(3, "test%3i : decode frames above and below the RISC-V prefetch gate : ", testNb++);
+    {
+        ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+        CHECK(cctx != NULL);
+        CHECK(dctx != NULL);
+        /* CNBuffSize is above the 4 MB gate, 64 KB is below it. On RISC-V + Zicbop
+         * builds this exercises both the prefetch and the short decoder paths. */
+        cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, CNBuffSize);
+        CHECK_Z(cSize);
+        CHECK_Z(ZSTD_decompressDCtx(dctx, decodedBuffer, CNBuffSize, compressedBuffer, cSize));
+        if (memcmp(decodedBuffer, CNBuffer, CNBuffSize) != 0) goto _output_error;
+        cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, 64 KB);
+        CHECK_Z(cSize);
+        CHECK_Z(ZSTD_decompressDCtx(dctx, decodedBuffer, CNBuffSize, compressedBuffer, cSize));
+        if (memcmp(decodedBuffer, CNBuffer, 64 KB) != 0) goto _output_error;
+        /* An unknown content size must keep the upstream decoder heuristic. */
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_contentSizeFlag, 0));
+        cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, CNBuffSize);
+        CHECK_Z(cSize);
+        CHECK_Z(ZSTD_decompressDCtx(dctx, decodedBuffer, CNBuffSize, compressedBuffer, cSize));
+        if (memcmp(decodedBuffer, CNBuffer, CNBuffSize) != 0) goto _output_error;
+        ZSTD_freeDCtx(dctx);
+        ZSTD_freeCCtx(cctx);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
 _end:
     free(CNBuffer);
     free(compressedBuffer);
