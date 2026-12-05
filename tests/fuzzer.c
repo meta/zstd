@@ -769,8 +769,8 @@ static void test_decompressHuffmanTable(unsigned tnb)
     memcpy(dictionary + dictionaryHeaderSize, tableHeader, tableHeaderSize);
     dictionarySize = dictionaryHeaderSize + tableHeaderSize;
     for (i = 0; i < fseTableCount; ++i) {
-        /* FSE NCount: tableLog 5, normalized count 32 for symbol 0. */
-        MEM_writeLE16(dictionary + dictionarySize, 0x03F0);
+        /* FSE NCount: tableLog 5, normalized count 16 for symbols 0 and 1. */
+        MEM_writeLE16(dictionary + dictionarySize, 0x3F10);
         dictionarySize += fseNCountSize;
     }
     for (i = 0; i < ZSTD_REP_NUM; ++i) {
@@ -2370,7 +2370,7 @@ static void FUZ_mdict_makeDict(BYTE dst[44], U32 id, int fill)
     static const BYTE header[28] = {
         0x37,0xa4,0x30,0xec, 0,0,0,0,  /* magic and dictionary ID */
         128,0x10,                     /* Huffman table */
-        0xf0,0x03, 0xf0,0x03, 0xf0,0x03, /* FSE tables */
+        0x10,0x3f, 0x10,0x3f, 0x10,0x3f, /* FSE tables: symbols 0 and 1 */
         4,0,0,0, 4,0,0,0, 4,0,0,0    /* repeat offsets */
     };
     memcpy(dst, header, sizeof(header));
@@ -2483,6 +2483,83 @@ static void FUZ_mdict_checkOutput(size_t r, const void* out, const char* expecte
     CHECK_Z(r);
     CHECK_EQ(r, strlen(expected));
     CHECK_EQ(memcmp(out, expected, r), 0);
+}
+
+/* RFC 8878, section 4.1.1: "Note that there must be two or more symbols with
+ * nonzero probability." */
+static void test_fseTableWithOneSymbol(unsigned tnb)
+{
+    /* Window_Size 1 KB; a raw block "abcd"; the header of a last compressed block of 8 bytes;
+     * no literals; one sequence; Literals_Length in FSE_Compressed_Mode, Offset and Match_Length
+     * in RLE_Mode. The table description (Accuracy_Log 5: 16 and 16) is followed by the offset
+     * code 2, the match length code 0 and the bitstream: initial literals length state 0, offset
+     * extra bits 0. The sequence has no literals, and copies 3 bytes from offset 1. */
+    BYTE frame[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00, 0x20, 0x00, 0x00, 'a', 'b', 'c', 'd',
+                     0x45, 0x00, 0x00, 0x00, 0x01, 0x94, 0x10, 0x3f, 0x02, 0x00, 0x80 };
+    size_t const tableOffset = 19;
+    static const BYTE oneSymbol[] = { 0xf0, 0x03 };    /* Accuracy_Log 5: 32 */
+    /* Zero probabilities precede the symbol: none, a short run, and a long run */
+    static const unsigned symbols[] = { 0, 1, 2, 3, 20, 37 };
+    BYTE dst[32];
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    unsigned tableLog, i;
+    CHECK(dctx != NULL);
+
+    DISPLAYLEVEL(3, "test%3u : FSE table descriptions need two symbols : ", tnb);
+
+    /* Literals_Length table, in a frame: the control with two symbols decodes */
+    CHECK_EQ(ZSTD_decompressDCtx(dctx, dst, sizeof(dst), frame, sizeof(frame)), 7);
+    CHECK_EQ(memcmp(dst, "abcdddd", 7), 0);
+    CHECK_EQ(FUZ_mdict_decompressStream(dctx, dst, sizeof(dst), frame, sizeof(frame), 1), 7);
+    /* The same frame with a single symbol is corrupted */
+    memcpy(frame + tableOffset, oneSymbol, sizeof(oneSymbol));
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompressDCtx(dctx, dst, sizeof(dst), frame, sizeof(frame))),
+             ZSTD_error_corruption_detected);
+    CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only));
+    CHECK_EQ(ZSTD_getErrorCode(FUZ_mdict_decompressStream(dctx, dst, sizeof(dst), frame, sizeof(frame), 1)),
+             ZSTD_error_corruption_detected);
+
+    /* FSE_readNCount(), which also reads the Huffman weights and the dictionary tables */
+    for (tableLog = 5; tableLog <= 9; ++tableLog) {
+        for (i = 0; i < COUNTOF(symbols); ++i) {
+            unsigned const symbol = symbols[i];
+            short norm[64] = { 0 }, readNorm[64];
+            BYTE description[64];
+            unsigned maxSymbol = 63, readLog = 0;
+            size_t size;
+            norm[symbol] = (short)(1 << tableLog);
+            CHECK_VAR(size, FSE_writeNCount(description, sizeof(description), norm, symbol, tableLog));
+            CHECK_EQ(ZSTD_getErrorCode(FSE_readNCount(readNorm, &maxSymbol, &readLog, description, size)),
+                     ZSTD_error_corruption_detected);
+
+            /* Another symbol, even with the lowest probability, makes the table valid */
+            norm[symbol]--;
+            norm[symbol + 1] = -1;
+            CHECK_VAR(size, FSE_writeNCount(description, sizeof(description), norm, symbol + 1, tableLog));
+            maxSymbol = 63;
+            CHECK_EQ(FSE_readNCount(readNorm, &maxSymbol, &readLog, description, size), size);
+            CHECK_EQ(maxSymbol, symbol + 1);
+            CHECK_EQ(readLog, tableLog);
+            CHECK_EQ(memcmp(readNorm, norm, (symbol + 2) * sizeof(short)), 0);
+        }
+    }
+
+    /* Dictionary tables, in the order: offsets, match lengths, literals lengths */
+    for (i = 0; i < 3; ++i) {
+        BYTE dict[44];
+        FUZ_mdict_makeDict(dict, 1, 'A');
+        memcpy(dict + 10 + 2 * i, oneSymbol, sizeof(oneSymbol));
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only));
+        CHECK(ZSTD_createDDict(dict, sizeof(dict)) == NULL);
+        CHECK_EQ(ZSTD_getErrorCode(ZSTD_DCtx_loadDictionary(dctx, dict, sizeof(dict))),
+                 ZSTD_error_dictionary_corrupted);
+        CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress_usingDict(dctx, dst, sizeof(dst), frame, sizeof(frame),
+                                                             dict, sizeof(dict))),
+                 ZSTD_error_dictionary_corrupted);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
+    ZSTD_freeDCtx(dctx);
 }
 
 /* Layout of FUZ_mdict_makeDict(): 28-byte header, then 16 bytes of content. */
@@ -3787,6 +3864,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decompressBoundOverflow(testNb++);
 
     test_decompressHuffmanTable(testNb++);
+
+    test_fseTableWithOneSymbol(testNb++);
 
     test_decompressDDictHeader(testNb++);
 
