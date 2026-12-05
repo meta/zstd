@@ -18,6 +18,30 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+RLE block larger than `Block_Maximum_Size` when `Window_Size` is 0
+-------------------------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 2000 0300 0061`
+
+`Block_Maximum_Size` applies to both the decompressed size and the compressed
+size of a block. The compressed size of an RLE block is 1 byte, whatever size
+it regenerates. A single-segment frame with a `Frame_Content_Size` of 0 has a
+`Window_Size` and a `Block_Maximum_Size` of 0, so it can only hold blocks
+without content. The example frame has an RLE block that regenerates 0 bytes,
+but whose 1 byte of content is larger than `Block_Maximum_Size`.
+
+The one-shot decompressor up to v1.6.0 only compared the regenerated size of
+each block to `Block_Maximum_Size`, and accepted this frame. The streaming
+decompressor rejected it when it received the input in small pieces, because it
+also compared the compressed size.
+
+In newer versions, all decompression APIs compare both sizes.
+
+
 Matches into a formatted dictionary header
 ------------------------------------------
 
