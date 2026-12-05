@@ -83,6 +83,11 @@ test_zstd() {
 	test_decompress $@
 }
 
+# Run a variant on an operation it was built without; it must exit with an error.
+test_unsupported() {
+	echo "hello" | "$ZSTD" | "$@" > /dev/null && die "'$*' should exit with an error" ||:
+}
+
 extras_not_present "$ZSTD_FRUGAL"
 extras_not_present "$ZSTD_COMPRESS"
 extras_not_present "$ZSTD_DECOMPRESS"
@@ -102,6 +107,11 @@ legacy_not_present "$ZSTD"
 
 test_compress "$ZSTD_COMPRESS"
 test_decompress "$ZSTD_DECOMPRESS"
+
+# zstd-decompress is built with -DZSTD_NOCOMPRESS
+test_unsupported "$ZSTD_DECOMPRESS"
+# zstd-compress is built with -DZSTD_NODECOMPRESS
+test_unsupported "$ZSTD_COMPRESS" -d
 
 test_zstd "$ZSTD_FRUGAL"
 test_zstd "$ZSTD_NOLEGACY"
