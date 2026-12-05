@@ -18,6 +18,28 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+Empty input
+-----------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: the empty input (0 bytes)
+
+Zstandard compressed data is made up of one or more frames. Compressing an
+empty source produces a frame with no content, not an empty output.
+
+Up to v1.6.0, the one-shot decompression functions (`ZSTD_decompress()`,
+`ZSTD_decompressDCtx()`, `ZSTD_decompress_usingDict()` and
+`ZSTD_decompress_usingDDict()`) accepted a source of size 0 and returned 0.
+
+In newer versions, they return `ZSTD_error_srcSize_wrong`. A source with only
+skippable frames, or with frames that regenerate no content, is still valid.
+The streaming decompressor is unchanged: with no end of input, it simply
+asks for more data.
+
+
 Matches into a formatted dictionary header
 ------------------------------------------
 

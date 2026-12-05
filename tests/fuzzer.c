@@ -608,6 +608,38 @@ static void test_decompressBound(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+static void test_decompressEmptyInput(unsigned tnb)
+{
+    /* RFC 8878: "Zstandard compressed data is made up of one or more frames." */
+    static const BYTE emptyFrame[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x00, 0x01, 0x00, 0x00 };
+    static const BYTE skippableFrame[] = { 0x50, 0x2A, 0x4D, 0x18, 0x00, 0x00, 0x00, 0x00 };
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    ZSTD_DDict* const ddict = ZSTD_createDDict("dict", 4);
+    BYTE buf[1];
+    CHECK(dctx != NULL && ddict != NULL);
+
+    DISPLAYLEVEL(3, "test%3u : empty input is not a valid frame sequence : ", tnb);
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress(buf, sizeof(buf), NULL, 0)), ZSTD_error_srcSize_wrong);
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompressDCtx(dctx, buf, sizeof(buf), buf, 0)), ZSTD_error_srcSize_wrong);
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress_usingDict(dctx, buf, sizeof(buf), buf, 0, "dict", 4)), ZSTD_error_srcSize_wrong);
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress_usingDDict(dctx, buf, sizeof(buf), buf, 0, ddict)), ZSTD_error_srcSize_wrong);
+
+    /* Frames that regenerate nothing are still frames */
+    CHECK_EQ(ZSTD_decompressDCtx(dctx, buf, sizeof(buf), emptyFrame, sizeof(emptyFrame)), 0);
+    CHECK_EQ(ZSTD_decompressDCtx(dctx, buf, sizeof(buf), skippableFrame, sizeof(skippableFrame)), 0);
+
+    /* The streaming API has no end of input: no data yet is not an error */
+    {   ZSTD_inBuffer in = { NULL, 0, 0 };
+        ZSTD_outBuffer out = { buf, sizeof(buf), 0 };
+        size_t const ret = ZSTD_decompressStream(dctx, &out, &in);
+        CHECK(!ZSTD_isError(ret) && ret != 0);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
+    ZSTD_freeDDict(ddict);
+    ZSTD_freeDCtx(dctx);
+}
+
 /* Size-inspection APIs trust the declared content size without decoding the
  * blocks. Keep the frame structurally complete while varying that field. */
 static const BYTE FUZ_contentSizeFrame[] = {
@@ -2821,7 +2853,7 @@ static void FUZ_pfx_testOneShot(unsigned mode)
         else { memset(in, 0xff, 8); n = 8; }
         FUZ_pfx_ref(&p);
         r = ZSTD_decompressDCtx(p.dctx, out, sizeof(out), in, n);
-        CHECK((int)ZSTD_isError(r) == (int)(i == 2));
+        CHECK((int)ZSTD_isError(r) == (int)(i != 1));
         CHECK(!FUZ_pfx_isSet(&p));
     }
 
@@ -3783,6 +3815,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_compressBound(testNb++);
 
     test_decompressBound(testNb++);
+
+    test_decompressEmptyInput(testNb++);
 
     test_decompressBoundOverflow(testNb++);
 

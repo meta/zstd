@@ -1104,6 +1104,8 @@ size_t ZSTD_decompressMultiFrame(ZSTD_DCtx* dctx,
                            && dctx->ddictLocal == NULL && dctx->ddict == NULL
                            && dict == NULL && ddict == NULL));
 
+    RETURN_ERROR_IF(srcSize == 0, srcSize_wrong, "Zstandard data has at least one frame");
+
     while (srcSize >= ZSTD_startingInputLength(dctx->format)) {
         const ZSTD_DDict* frameDDict = ddict;
 

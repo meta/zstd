@@ -283,7 +283,7 @@ ZSTDLIB_API size_t ZSTD_compress( void* dst, size_t dstCapacity,
                                   int compressionLevel);
 
 /*! ZSTD_decompress() :
- * `compressedSize` : must be the _exact_ size of some number of compressed and/or skippable frames.
+ * `compressedSize` : must be the _exact_ size of one or more compressed and/or skippable frames (not 0).
  *  Multiple compressed frames can be decompressed at once with this method.
  *  The result will be the concatenation of all decompressed frames, back to back.
  * `dstCapacity` is an upper bound of originalSize to regenerate.
@@ -1390,8 +1390,8 @@ ZSTDLIB_API size_t ZSTD_DCtx_refDDict(ZSTD_DCtx* dctx, const ZSTD_DDict* ddict);
  *  and must use the same prefix as the one used during compression.
  *  The prefix is **only used once**:
  *  - ZSTD_decompressDCtx() uses it for exactly one call, including all frames
- *    in concatenated input. The call consumes the prefix even if the input
- *    is empty, contains only skippable frames, or produces an error.
+ *    in concatenated input. The call consumes the prefix even if it fails,
+ *    including for an empty input, and if the input has only skippable frames.
  *  - ZSTD_decompressStream() uses it until the first frame is completely
  *    decoded and flushed, as indicated by a return value of 0. This includes
  *    empty and skippable frames, even though they produce no output.
