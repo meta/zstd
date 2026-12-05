@@ -2957,6 +2957,55 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
     DISPLAYLEVEL(3, "OK \n");
 
 #ifdef ZSTD_MULTITHREAD
+    DISPLAYLEVEL(3, "test%3i : rsyncable boundaries across streaming input buffers : ", testNb++);
+    {   size_t const srcSize = 4 MB;
+        size_t const firstSplit = 128 KB;
+        size_t const chunks[] = { srcSize, firstSplit, firstSplit - 1, firstSplit + 31, 997 };
+        static const BYTE suffix[] = { 74, 230, 175, 48 };
+        BYTE* const boundary = (BYTE*)CNBuffer + firstSplit;
+        size_t referenceSize = 0;
+        size_t i;
+        /* 60 zero bytes followed by this suffix have gear hash 0x00000000dece1b2e.
+         * Place the hit at the first eligible byte so its position is independent of the seed. */
+        memset(boundary - 64, 0, 64 - sizeof(suffix));
+        memcpy(boundary - sizeof(suffix), suffix, sizeof(suffix));
+        CHECK_Z(ZSTD_CCtx_reset(mtctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_CCtx_setParameter(mtctx, ZSTD_c_compressionLevel, 1));
+        CHECK_Z(ZSTD_CCtx_setParameter(mtctx, ZSTD_c_nbWorkers, 2));
+        CHECK_Z(ZSTD_CCtx_setParameter(mtctx, ZSTD_c_jobSize, 512 KB));
+        CHECK_Z(ZSTD_CCtx_setParameter(mtctx, ZSTD_c_rsyncable, 1));
+        for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); ++i) {
+            ZSTD_inBuffer in = { CNBuffer, 0, 0 };
+            ZSTD_outBuffer out = { compressedBuffer, compressedBufferSize, 0 };
+            size_t remaining;
+            CHECK_Z(ZSTD_CCtx_setPledgedSrcSize(mtctx, srcSize));
+            while (in.pos < srcSize) {
+                in.size = MIN(in.pos + chunks[i], srcSize);
+                while (in.pos < in.size)
+                    CHECK_Z(ZSTD_compressStream2(mtctx, &out, &in, ZSTD_e_continue));
+                if (in.pos == firstSplit - 1 || in.pos == firstSplit) {
+                    CHECK(ZSTD_getFrameProgression(mtctx).currentJobID != (unsigned)(in.pos == firstSplit),
+                          "rsyncable did not split at the expected gear hash boundary");
+                }
+            }
+            do {
+                remaining = ZSTD_compressStream2(mtctx, &out, &in, ZSTD_e_end);
+                CHECK_Z(remaining);
+            } while (remaining);
+            if (i == 0) {
+                referenceSize = out.pos;
+                CHECK(referenceSize > decodedBufferSize, "reference buffer too small");
+                memcpy(decodedBuffer, compressedBuffer, referenceSize);
+            } else {
+                CHECK(out.pos != referenceSize || memcmp(decodedBuffer, compressedBuffer, out.pos),
+                      "rsyncable output depends on input chunk size");
+            }
+        }
+        CHECK_Z(ZSTD_decompress(decodedBuffer, decodedBufferSize, compressedBuffer, referenceSize));
+        CHECK(memcmp(decodedBuffer, CNBuffer, srcSize), "rsyncable round trip failed");
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     /* Freeing or resetting the context must wait for the jobs still running,
      * since they use its dictionary, pools and jobs table */
     DISPLAYLEVEL(3, "test%3i : abandon a multi-threaded frame with a job in progress : ", testNb++);
