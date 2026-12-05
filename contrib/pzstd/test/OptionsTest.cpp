@@ -21,7 +21,8 @@ bool operator==(const Options &lhs, const Options &rhs) {
          lhs.decompress == rhs.decompress && lhs.inputFiles == rhs.inputFiles &&
          lhs.outputFile == rhs.outputFile && lhs.overwrite == rhs.overwrite &&
          lhs.keepSource == rhs.keepSource && lhs.writeMode == rhs.writeMode &&
-         lhs.checksum == rhs.checksum && lhs.verbosity == rhs.verbosity;
+         lhs.checksum == rhs.checksum && lhs.verbosity == rhs.verbosity &&
+         lhs.streamSize == rhs.streamSize;
 }
 
 std::ostream &operator<<(std::ostream &out, const Options &opt) {
@@ -60,6 +61,8 @@ std::ostream &operator<<(std::ostream &out, const Options &opt) {
         << "checksum: " << opt.checksum;
     out << ",\n\t"
         << "verbosity: " << opt.verbosity;
+    out << ",\n\t"
+        << "streamSize: " << opt.streamSize;
   }
   out << "\n}";
   return out;
@@ -449,6 +452,46 @@ TEST(Options, Checksum) {
     auto args = makeArray("x", "--no-check");
     EXPECT_SUCCESS(options.parse(args.size(), args.data()));
     EXPECT_EQ(false, options.checksum);
+  }
+}
+
+TEST(Options, StreamSize) {
+  {
+    Options options;
+    auto args = makeArray("--stream-size=10MiB");
+    EXPECT_SUCCESS(options.parse(args.size(), args.data()));
+    EXPECT_EQ(10ULL << 20, options.streamSize);
+  }
+  {
+    Options options;
+    auto args = makeArray("--stream-size", "0");
+    EXPECT_SUCCESS(options.parse(args.size(), args.data()));
+    EXPECT_EQ(0, options.streamSize);
+  }
+  {
+    Options options;
+    auto args = makeArray("--stream-size=1", "input");
+    EXPECT_FAILURE(options.parse(args.size(), args.data()));
+  }
+  {
+    Options options;
+    auto args = makeArray("--stream-size=1", "-d");
+    EXPECT_FAILURE(options.parse(args.size(), args.data()));
+  }
+  {
+    Options options;
+    auto args = makeArray("--stream-size=1XB");
+    EXPECT_FAILURE(options.parse(args.size(), args.data()));
+  }
+  {
+    Options options;
+    auto args = makeArray("--stream-size=18446744073709551616");
+    EXPECT_FAILURE(options.parse(args.size(), args.data()));
+  }
+  {
+    Options options;
+    auto args = makeArray("--stream-size=18446744073709551615");
+    EXPECT_FAILURE(options.parse(args.size(), args.data()));
   }
 }
 

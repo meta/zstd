@@ -35,6 +35,7 @@ struct Options {
   WriteMode writeMode;
   bool checksum;
   int verbosity;
+  std::uint64_t streamSize;
 
   enum class Status {
     Success, // Successfully parsed options
@@ -46,18 +47,19 @@ struct Options {
   Options(unsigned numThreads, unsigned maxWindowLog, unsigned compressionLevel,
           bool decompress, std::vector<std::string> inputFiles,
           std::string outputFile, bool overwrite, bool keepSource,
-          WriteMode writeMode, bool checksum, int verbosity)
+          WriteMode writeMode, bool checksum, int verbosity,
+          std::uint64_t streamSize = ZSTD_CONTENTSIZE_UNKNOWN)
       : numThreads(numThreads), maxWindowLog(maxWindowLog),
         compressionLevel(compressionLevel), decompress(decompress),
         inputFiles(std::move(inputFiles)), outputFile(std::move(outputFile)),
         overwrite(overwrite), keepSource(keepSource), writeMode(writeMode),
-        checksum(checksum), verbosity(verbosity) {}
+        checksum(checksum), verbosity(verbosity), streamSize(streamSize) {}
 
   Status parse(int argc, const char **argv);
 
   ZSTD_parameters determineParameters() const {
     ZSTD_parameters params = ZSTD_getParams(compressionLevel, 0, 0);
-    params.fParams.contentSizeFlag = 0;
+    params.fParams.contentSizeFlag = streamSize != ZSTD_CONTENTSIZE_UNKNOWN;
     params.fParams.checksumFlag = checksum;
     if (maxWindowLog != 0 && params.cParams.windowLog > maxWindowLog) {
       params.cParams.windowLog = maxWindowLog;
