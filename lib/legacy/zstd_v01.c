@@ -1474,6 +1474,7 @@ static size_t ZSTD_decompressLiterals(void* ctx,
     if (litSize > maxDstSize) return ERROR(dstSize_tooSmall);
     errorCode = HUF_decompress(op, litSize, ip+2, srcSize-2);
     if (FSE_isError(errorCode)) return ERROR(GENERIC);
+    if (errorCode != litSize) return ERROR(corruption_detected);   /* HUF stream must produce exactly litSize literals; a short count would leak uninitialized buffer content into the output */
     return litSize;
 }
 

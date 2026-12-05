@@ -2437,7 +2437,10 @@ static size_t ZSTD_decompressLiterals(void* dst, size_t* maxDstSizePtr,
     if (litSize > *maxDstSizePtr) return ERROR(corruption_detected);
     if (litCSize + 5 > srcSize) return ERROR(corruption_detected);
 
-    if (HUF_isError(HUF_decompress(dst, litSize, ip+5, litCSize))) return ERROR(corruption_detected);
+    {   size_t const hufSize = HUF_decompress(dst, litSize, ip+5, litCSize);
+        if (HUF_isError(hufSize)) return ERROR(corruption_detected);
+        if (hufSize != litSize) return ERROR(corruption_detected);   /* defense in depth: same check as v01, decoded size must match the header */
+    }
 
     *maxDstSizePtr = litSize;
     return litCSize + 5;
