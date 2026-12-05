@@ -3702,8 +3702,12 @@ FIO_analyzeFrames(fileInfo_t* info, FILE* const srcFile)
                 } else {
                     info->decompressedSize += frameContentSize;
                 }
-                ERROR_IF(ZSTD_getFrameHeader(&header, headerBuffer, numBytesRead) != 0,
-                        info_frame_error, "Error: could not decode frame header");
+                /* a frame cut short by the end of the file is a truncated file, not a corrupted one */
+                {   size_t const fhStatus = ZSTD_getFrameHeader(&header, headerBuffer, numBytesRead);
+                    ERROR_IF(fhStatus != 0,
+                            (!ZSTD_isError(fhStatus) && feof(srcFile)) ? info_truncated_input : info_frame_error,
+                            "Error: could not decode frame header");
+                }
                 if (info->dictID != 0 && info->dictID != header.dictID) {
                     DISPLAY("WARNING: File contains multiple frames with different dictionary IDs. Showing dictID 0 instead");
                     info->dictID = 0;
@@ -3723,7 +3727,8 @@ FIO_analyzeFrames(fileInfo_t* info, FILE* const srcFile)
                     do {
                         BYTE blockHeaderBuffer[3];
                         ERROR_IF(fread(blockHeaderBuffer, 1, 3, srcFile) != 3,
-                                info_frame_error, "Error while reading block header");
+                                feof(srcFile) ? info_truncated_input : info_frame_error,
+                                "Error while reading block header");
                         {   U32 const blockHeader = MEM_readLE24(blockHeaderBuffer);
                             U32 const blockTypeID = (blockHeader >> 1) & 3;
                             U32 const isRLE = (blockTypeID == 1);
@@ -3743,7 +3748,8 @@ FIO_analyzeFrames(fileInfo_t* info, FILE* const srcFile)
                     if (contentChecksumFlag) {
                         info->usesCheck = 1;
                         ERROR_IF(fread(info->checksum, 1, 4, srcFile) != 4,
-                                info_frame_error, "Error: could not read checksum");
+                                feof(srcFile) ? info_truncated_input : info_frame_error,
+                                "Error: could not read checksum");
                 }   }
                 info->numActualFrames++;
             }
