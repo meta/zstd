@@ -1268,7 +1268,7 @@ FORCE_INLINE_TEMPLATE seq_t
 ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, const int isLastSeq)
 {
     seq_t seq;
-#if defined(__aarch64__)
+#if defined(__aarch64__) || (defined(__x86_64__) && !defined(__ILP32__)) || defined(_M_X64)
     size_t prevOffset0 = seqState->prevOffset[0];
     size_t prevOffset1 = seqState->prevOffset[1];
     size_t prevOffset2 = seqState->prevOffset[2];
@@ -1385,7 +1385,7 @@ ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, c
     seqState->prevOffset[0] = prevOffset0;
     seqState->prevOffset[1] = prevOffset1;
     seqState->prevOffset[2] = prevOffset2;
-#else   /* !defined(__aarch64__) */
+#else   /* Other targets retain the generic path and its 32-bit reloads. */
     const ZSTD_seqSymbol* const llDInfo = seqState->stateLL.statePtr;
     const ZSTD_seqSymbol* const mlDInfo = seqState->stateML.statePtr;
     const ZSTD_seqSymbol* const ofDInfo = seqState->stateOffb.statePtr;
@@ -1470,7 +1470,7 @@ ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, c
             BIT_reloadDStream(&seqState->DStream);
         }
     }
-#endif  /* defined(__aarch64__) */
+#endif  /* AArch64 or x86-64 */
 
     return seq;
 }
