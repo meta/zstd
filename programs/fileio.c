@@ -3705,7 +3705,7 @@ FIO_analyzeFrames(fileInfo_t* info, FILE* const srcFile)
                 ERROR_IF(ZSTD_getFrameHeader(&header, headerBuffer, numBytesRead) != 0,
                         info_frame_error, "Error: could not decode frame header");
                 if (info->dictID != 0 && info->dictID != header.dictID) {
-                    DISPLAY("WARNING: File contains multiple frames with different dictionary IDs. Showing dictID 0 instead");
+                    DISPLAYLEVEL(2, "WARNING: File contains multiple frames with different dictionary IDs. Showing dictID 0 instead");
                     info->dictID = 0;
                 } else {
                     info->dictID = header.dictID;
@@ -3910,6 +3910,7 @@ int FIO_listMultipleFiles(const FileNamesTable* filenames, int displayLevel)
 {
     unsigned const numFiles = (unsigned)filenames->tableSize;
     const char** const filenameTable = filenames->fileNames;
+    FIO_setNotificationLevel(displayLevel);
     /* ensure no specified input is stdin (needs fseek() capability) */
     {   unsigned u;
         for (u=0; u<numFiles;u++) {
