@@ -52,3 +52,24 @@ grep -Fxq 'source-identity: changed metadata-input' metadata-input.stderr
 [ "$(stat -c %a metadata-input)" = 600 ]
 [ "$(stat -c %a metadata-input.zst)" = 600 ]
 zstd -dcq metadata-input.zst | cmp metadata-input -
+
+# --rm does not remove a source replaced after it was processed.
+checkRemoval() {
+    name=$1; shift
+    printf 'replacement\n' > "$name.replacement"
+    cp "$name.replacement" "$name.sentinel"
+    LD_PRELOAD="$PWD/source-identity.so" \
+        ZSTD_TEST_RACE_TARGET="$name" \
+        ZSTD_TEST_RACE_REPLACEMENT="$name.replacement" \
+        ZSTD_TEST_RACE_ON_CLOSE=1 \
+        zstd -q --rm "$@" "$name" 2> "$name.stderr"
+    grep -Fxq "source-identity: changed $name" "$name.stderr"
+    grep -Fxq "zstd: $name changed while processing -- ignored for removal" "$name.stderr"
+    cmp "$name.sentinel" "$name"
+}
+printf 'processed input\n' > rm-input
+cp rm-input rm-original
+checkRemoval rm-input -o rm-input.zst
+zstd -dcq rm-input.zst | cmp rm-original -
+checkRemoval rm-input.zst -d -o rm-output
+cmp rm-original rm-output

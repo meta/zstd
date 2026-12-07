@@ -50,6 +50,32 @@ In newer versions, every Huffman decoder requires each stream to be exactly
 consumed.
 
 
+Huffman codes of 12 bits
+------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: Yes, up to v1.6.0, only when compressing with a dictionary made by the zstd v0.7 dictionary trainer, which can have a Huffman table with codes of 12 bits
+
+**Example Frame**: `28b5 2ffd 0000 6500 0042 0002 8bcb a987 6543 211f 00`
+
+The maximum code length of a Huffman table is 11 bits (RFC 8878, section 4.2.1:
+"This specification limits the maximum code length to 11 bits"). The example
+frame has a Huffman table with codes of 1 to 12 bits.
+
+The reference decompressor up to v1.6.0 accepted Huffman tables with codes of
+12 bits, and decoded them correctly.
+
+In newer versions, a Huffman table with codes of 12 bits in a frame is a
+corruption error.
+
+A dictionary can still have a Huffman table with codes of 12 bits, because the
+zstd v0.7 dictionary trainer made them. The decompressor explicitly accepts such
+a dictionary, and decodes frames that reuse its table, in any block. The
+compressor also accepts such a dictionary, but it does not reuse the table, so
+the frames that it makes are valid.
+
+
 Matches into a formatted dictionary header
 ------------------------------------------
 
