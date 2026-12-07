@@ -555,6 +555,25 @@ static void test_compressBound(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+static void test_hashLogUpperBounds(unsigned tnb)
+{
+    DISPLAYLEVEL(3, "test%3u : hash table sizes at the hashLog upper bounds fit in size_t : ", tnb);
+
+    /* The match state hash table holds U32 entries and the LDM hash table
+     * holds 8-byte entries (offset + checksum). At the largest accepted
+     * hashLog / ldmHashLog, their byte size must not overflow size_t,
+     * otherwise the workspace reserves a wrapped (too small) table. */
+    {   ZSTD_bounds const hBounds = ZSTD_cParam_getBounds(ZSTD_c_hashLog);
+        ZSTD_bounds const ldmBounds = ZSTD_cParam_getBounds(ZSTD_c_ldmHashLog);
+        CHECK(!ZSTD_isError(hBounds.error));
+        CHECK(!ZSTD_isError(ldmBounds.error));
+        CHECK(((size_t)1 << hBounds.upperBound) <= ((size_t)-1) / sizeof(U32));
+        CHECK(((size_t)1 << ldmBounds.upperBound) <= ((size_t)-1) / (2 * sizeof(U32)));
+    }
+
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_decompressBound(unsigned tnb)
 {
     DISPLAYLEVEL(3, "test%3u : decompressBound : ", tnb);
@@ -3781,6 +3800,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     }
 
     test_compressBound(testNb++);
+
+    test_hashLogUpperBounds(testNb++);
 
     test_decompressBound(testNb++);
 
