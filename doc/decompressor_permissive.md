@@ -18,6 +18,38 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+Huffman-coded streams that are not exactly consumed
+---------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 0000 bd01 0006 d40c 8121 0a00 0b00 0b00 ffff ffff ffff ffff ff01 ffff ffff ffff ffff ffff 01ff ffff ffff ffff ffff ff01 ffff ffff ffff ffff ffff 0100`
+
+A Huffman-coded stream must be entirely and exactly consumed: the decoder
+reaches the beginning of the stream with all its bits consumed (RFC 8878,
+section 4.2.2). The basic decoders check this, but two faster ones
+did not:
+
+- The fast decoder of 4 streams (used when each stream is 8 bytes or more, in C
+  or in assembly) only checked that each stream produced its number of literals.
+  A stream with more bits than needed, or fewer, was accepted, and the decoder
+  could read the bits that precede the stream. A last byte of zero, which has no
+  end mark, was accepted too. The example frame has a stream with the bits of 72
+  literals, from which 80 literals are decoded.
+- The decoder of two symbols at a time did not know the length of the first
+  symbol of its last table entry, which has the length of two symbols. For the
+  last literal of a stream, it set the number of consumed bits to its maximum
+  instead of checking it. A stream that was too short or too long for this
+  literal was accepted.
+
+The reference decompressor up to v1.6.0 accepts all these streams.
+
+In newer versions, every Huffman decoder requires each stream to be exactly
+consumed.
+
+
 Huffman codes of 12 bits
 ------------------------
 

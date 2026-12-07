@@ -3605,6 +3605,95 @@ static void FUZ_checkHufBoundaries(HUF_DTable* dtable, HUF_CElt const* ctable)
     }
 }
 
+/* Every Huffman decoder must reject a stream that is not exactly consumed
+ * (RFC 8878, section 4.2.2), so all of them must agree with the traditional
+ * decoder of one symbol at a time, on valid and on corrupted streams.
+ * See also tests/fuzz/huf_decompress.c. */
+static void test_huffmanStreamsAgree(unsigned tnb)
+{
+    static const BYTE header[] = { 0x81, 0x21 };   /* 3 symbols, with 1, 2 and 2 bits */
+    HUF_CREATE_STATIC_CTABLE(ctable, HUF_SYMBOLVALUE_MAX);
+#ifndef HUF_FORCE_DECOMPRESS_X2
+    HUF_CREATE_STATIC_DTABLEX1(dtable1, HUF_TABLELOG_MAX);
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+    HUF_CREATE_STATIC_DTABLEX2(dtable2, HUF_TABLELOG_MAX);
+#endif
+    U64 workspace[HUF_WORKSPACE_SIZE_U64];
+    BYTE src[200];
+    BYTE compressed[300];
+    BYTE decoded[2][sizeof(src)];
+    int const bmi2 = ZSTD_cpuSupportsBmi2() ? HUF_flags_bmi2 : 0;
+    /* The first decoder is the reference: the traditional X1 decoder, or the
+     * traditional X2 decoder when only X2 is compiled in. */
+    struct { const HUF_DTable* table; int flags; } const decoders[] = {
+#ifndef HUF_FORCE_DECOMPRESS_X2
+        { dtable1, bmi2 | HUF_flags_disableFast | HUF_flags_disableAsm },
+        { dtable1, bmi2 },
+        { dtable1, bmi2 | HUF_flags_disableAsm },
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+        { dtable2, bmi2 | HUF_flags_disableFast | HUF_flags_disableAsm },
+        { dtable2, bmi2 },
+        { dtable2, bmi2 | HUF_flags_disableAsm },
+#endif
+    };
+    unsigned maxSymbol = HUF_SYMBOLVALUE_MAX;
+    unsigned hasZero;
+    size_t srcSize, i;
+
+    DISPLAYLEVEL(3, "test%3u : Huffman decoders consume streams exactly : ", tnb);
+    CHECK_Z(HUF_readCTable(ctable, &maxSymbol, header, sizeof(header), &hasZero));
+#ifndef HUF_FORCE_DECOMPRESS_X2
+    CHECK_EQ(HUF_readDTableX1_wksp(dtable1, header, sizeof(header), workspace, sizeof(workspace), 0), sizeof(header));
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+    CHECK_EQ(HUF_readDTableX2_wksp(dtable2, header, sizeof(header), workspace, sizeof(workspace), 0), sizeof(header));
+#endif
+    for (i = 0; i < sizeof(src); ++i) src[i] = (BYTE)(((i * 7) ^ (i >> 2)) % 3);
+
+    for (srcSize = 188; srcSize < sizeof(src); ++srcSize) {
+        size_t const cSize = HUF_compress4X_usingCTable(compressed, sizeof(compressed), src, srcSize, ctable, 0);
+        unsigned variant;
+        CHECK_Z(cSize);
+        CHECK(cSize != 0);
+        for (variant = 0; variant < 15; ++variant) {
+            /* Variants 3 and up corrupt the last byte of stream (variant - 3) % 4 */
+            unsigned const stream = (variant - 3) % 4;
+            size_t lastByte = cSize - 1;
+            size_t dstSize = srcSize;
+            BYTE saved;
+            size_t reference = 0;
+            if (variant >= 3 && stream < 3) {
+                unsigned j;
+                for (lastByte = 5, j = 0; j <= stream; ++j) lastByte += MEM_readLE16(compressed + 2 * j);
+            }
+            saved = compressed[lastByte];
+            switch (variant < 3 ? variant : 3 + (variant - 3) / 4) {
+            case 1: dstSize = srcSize + 1; break;                           /* one symbol too few in the streams */
+            case 2: dstSize = srcSize - 1; break;                           /* one symbol too many in the streams */
+            case 3: compressed[lastByte] = 0; break;                        /* no end mark */
+            case 4: compressed[lastByte] = (BYTE)(compressed[lastByte] << 1 | 1); break;   /* an extra bit */
+            case 5: compressed[lastByte] >>= 1; break;                      /* a missing bit */
+            default: break;                                                 /* valid */
+            }
+            for (i = 0; i < COUNTOF(decoders); ++i) {
+                size_t const r = HUF_decompress4X_usingDTable(decoded[i != 0], dstSize, compressed, cSize, decoders[i].table, decoders[i].flags);
+                if (i == 0) {
+                    reference = r;
+                    if (variant == 0) CHECK_EQ(r, srcSize);
+                    if (variant == 0) CHECK(!memcmp(decoded[0], src, srcSize));
+                } else {
+                    CHECK_EQ(HUF_isError(r), HUF_isError(reference));
+                    if (!HUF_isError(r)) CHECK(!memcmp(decoded[0], decoded[1], dstSize));
+                }
+            }
+            compressed[lastByte] = saved;
+        }
+    }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_decoderPointerBoundaries(unsigned tnb)
 {
     static const BYTE emptyFrame[] = {
@@ -3895,6 +3984,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decompressHuffmanTable(testNb++);
 
     test_decompressDDictHeader(testNb++);
+
+    test_huffmanStreamsAgree(testNb++);
 
     test_decoderPointerBoundaries(testNb++);
 
