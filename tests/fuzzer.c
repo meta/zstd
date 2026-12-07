@@ -1879,6 +1879,43 @@ static unsigned test_blockSplitLimit(unsigned testNb)
     return testNb;
 }
 
+static unsigned test_trainLegacyGuardBandSamples(unsigned testNb)
+{
+    /* Samples made of the bytes the legacy trainer writes into its guard band
+     * used to let ZDICT_count() run past the end of the sample buffer. */
+    unsigned const nbSamples = 64;
+    size_t const sampleSize = 32;
+    unsigned char noise[32];
+    unsigned char* const samples = (unsigned char*)malloc(nbSamples * sampleSize);
+    size_t* const sampleSizes = (size_t*)malloc(nbSamples * sizeof(size_t));
+    size_t const dictCapacity = 16 KB;
+    void* const dict = malloc(dictCapacity);
+    ZDICT_legacy_params_t params;
+
+    DISPLAYLEVEL(3, "test%3u : ZDICT_trainFromBuffer_legacy with guard band bytes as samples : ", testNb++);
+    CHECK(samples != NULL && sampleSizes != NULL && dict != NULL);
+    {   unsigned acc = 2654435761U;   /* same generator as ZDICT_fillNoise() */
+        size_t p;
+        for (p = 0; p < sizeof(noise); p++) {
+            acc *= 2246822519U;
+            noise[p] = (unsigned char)(acc >> 21);
+    }   }
+    {   unsigned u;
+        for (u = 0; u < nbSamples; u++) {
+            memcpy(samples + u * sampleSize, noise, sampleSize);
+            sampleSizes[u] = sampleSize;
+    }   }
+    memset(&params, 0, sizeof(params));
+    /* The result does not matter: training must not read or write out of bounds. */
+    (void)ZDICT_trainFromBuffer_legacy(dict, dictCapacity, samples, sampleSizes, nbSamples, params);
+    DISPLAYLEVEL(3, "OK \n");
+
+    free(samples);
+    free(sampleSizes);
+    free(dict);
+    return testNb;
+}
+
 static unsigned test_get1BlockSummary(unsigned testNb)
 {
     static const ZSTD_Sequence nseqs[] = {
@@ -7643,6 +7680,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
     testNb = test_get1BlockSummary(testNb);
     testNb = test_blockSplitLimit(testNb);
+    testNb = test_trainLegacyGuardBandSamples(testNb);
 
     DISPLAYLEVEL(3, "test%3i : ZSTD_compressSequencesAndLiterals : ", testNb++);
     {

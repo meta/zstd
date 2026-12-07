@@ -131,22 +131,27 @@ size_t ZDICT_getDictHeaderSize(const void* dictBuffer, size_t dictSize)
 *  Dictionary training functions
 **********************************************************/
 /*! ZDICT_count() :
-    Count the nb of common bytes between 2 pointers.
-    Note : this function presumes end of buffer followed by noisy guard band.
+    Count the nb of common bytes between 2 pointers,
+    stopping at pEnd so that neither pointer reads past it.
+    The noisy guard band cannot be relied upon to end matches :
+    samples may contain the same bytes as the guard band.
 */
-static size_t ZDICT_count(const void* pIn, const void* pMatch)
+static size_t ZDICT_count(const void* pIn, const void* pMatch, const void* pEnd)
 {
-    const char* const pStart = (const char*)pIn;
-    for (;;) {
-        size_t const diff = MEM_readST(pMatch) ^ MEM_readST(pIn);
-        if (!diff) {
-            pIn = (const char*)pIn+sizeof(size_t);
-            pMatch = (const char*)pMatch+sizeof(size_t);
-            continue;
-        }
-        pIn = (const char*)pIn+ZSTD_NbCommonBytes(diff);
-        return (size_t)((const char*)pIn - pStart);
+    const BYTE* const pStart = (const BYTE*)pIn;
+    const BYTE* ip = (const BYTE*)pIn;
+    const BYTE* mp = (const BYTE*)pMatch;
+    const BYTE* const iEnd = (const BYTE*)pEnd;
+    size_t const room = (size_t)(iEnd - (ip > mp ? ip : mp));
+    const BYTE* const ipEnd = ip + room;
+    while ((size_t)(ipEnd - ip) >= sizeof(size_t)) {
+        size_t const diff = MEM_readST(mp) ^ MEM_readST(ip);
+        if (diff) return (size_t)(ip - pStart) + ZSTD_NbCommonBytes(diff);
+        ip += sizeof(size_t);
+        mp += sizeof(size_t);
     }
+    while ((ip < ipEnd) && (*ip == *mp)) { ip++; mp++; }
+    return (size_t)(ip - pStart);
 }
 
 
@@ -169,12 +174,13 @@ static void ZDICT_initDictItem(dictItem* d)
 static dictItem ZDICT_analyzePos(
                        BYTE* doneMarks,
                        const unsigned* suffix, U32 start,
-                       const void* buffer, U32 minRatio, U32 notificationLevel)
+                       const void* buffer, size_t bufferSize, U32 minRatio, U32 notificationLevel)
 {
     U32 lengthList[LLIMIT] = {0};
     U32 cumulLength[LLIMIT] = {0};
     U32 savings[LLIMIT] = {0};
     const BYTE* b = (const BYTE*)buffer;
+    const BYTE* const bEnd = b + bufferSize;
     size_t maxLength = LLIMIT;
     size_t pos = (size_t)suffix[start];
     U32 end = start;
@@ -202,14 +208,14 @@ static dictItem ZDICT_analyzePos(
     {   size_t length;
         do {
             end++;
-            length = ZDICT_count(b + pos, b + suffix[end]);
+            length = ZDICT_count(b + pos, b + suffix[end], bEnd);
         } while (length >= MINMATCHLENGTH);
     }
 
     /* look backward */
     {   size_t length;
         do {
-            length = ZDICT_count(b + pos, b + *(suffix+start-1));
+            length = ZDICT_count(b + pos, b + *(suffix+start-1), bEnd);
             if (length >=MINMATCHLENGTH) start--;
         } while(length >= MINMATCHLENGTH);
     }
@@ -234,10 +240,16 @@ static dictItem ZDICT_analyzePos(
         for (mml = MINMATCHLENGTH ; ; mml++) {
             BYTE currentChar = 0;
             U32 currentCount = 0;
-            U32 currentID = refinedStart;
+            U32 currentID;
             U32 id;
             U32 selectedCount = 0;
-            U32 selectedID = currentID;
+            U32 selectedID;
+            /* a suffix ending at the end of the samples cannot be extended;
+             * being the shortest of the range, it is sorted first */
+            while ((refinedStart < refinedEnd) && ((size_t)suffix[refinedStart] + mml >= bufferSize))
+                refinedStart++;
+            currentID = refinedStart;
+            selectedID = currentID;
             for (id =refinedStart; id < refinedEnd; id++) {
                 if (b[suffix[id] + mml] != currentChar) {
                     if (currentCount > selectedCount) {
@@ -271,7 +283,7 @@ static dictItem ZDICT_analyzePos(
         {   size_t length;
             do {
                 end++;
-                length = ZDICT_count(b + pos, b + suffix[end]);
+                length = ZDICT_count(b + pos, b + suffix[end], bEnd);
                 if (length >= LLIMIT) length = LLIMIT-1;
                 lengthList[length]++;
             } while (length >=MINMATCHLENGTH);
@@ -280,7 +292,7 @@ static dictItem ZDICT_analyzePos(
         /* look backward */
         {   size_t length = MINMATCHLENGTH;
             while ((length >= MINMATCHLENGTH) & (start > 0)) {
-                length = ZDICT_count(b + pos, b + suffix[start - 1]);
+                length = ZDICT_count(b + pos, b + suffix[start - 1], bEnd);
                 if (length >= LLIMIT) length = LLIMIT - 1;
                 lengthList[length]++;
                 if (length >= MINMATCHLENGTH) start--;
@@ -328,7 +340,7 @@ static dictItem ZDICT_analyzePos(
                 if (testedPos == pos)
                     length = solution.length;
                 else {
-                    length = (U32)ZDICT_count(b+pos, b+testedPos);
+                    length = (U32)ZDICT_count(b+pos, b+testedPos, bEnd);
                     if (length > solution.length) length = solution.length;
                 }
                 pEnd = (U32)(testedPos + length);
@@ -529,7 +541,7 @@ static size_t ZDICT_trainBuffer_legacy(dictItem* dictList, U32 dictListSize,
     {   U32 cursor; for (cursor=0; cursor < bufferSize; ) {
             dictItem solution;
             if (doneMarks[cursor]) { cursor++; continue; }
-            solution = ZDICT_analyzePos(doneMarks, suffix, reverseSuffix[cursor], buffer, minRatio, notificationLevel);
+            solution = ZDICT_analyzePos(doneMarks, suffix, reverseSuffix[cursor], buffer, bufferSize, minRatio, notificationLevel);
             if (solution.length==0) { cursor++; continue; }
             ZDICT_insertDictItem(dictList, dictListSize, solution, buffer);
             cursor += solution.length;
