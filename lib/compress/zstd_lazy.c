@@ -796,8 +796,8 @@ MEM_STATIC U32 ZSTD_VecMask_next(ZSTD_VecMask val) {
  * value to reflect the update. Essentially cycles backwards from [1, {entries per row})
  */
 FORCE_INLINE_TEMPLATE U32 ZSTD_row_nextIndex(BYTE* const tagRow, U32 const rowMask) {
-    U32 next = (*tagRow-1) & rowMask;
-    next += (next == 0) ? rowMask : 0; /* skip first position */
+    U32 const cur = *tagRow & rowMask;
+    U32 const next = (cur <= 1) ? rowMask : (cur - 1);
     *tagRow = (BYTE)next;
     return next;
 }
@@ -891,11 +891,12 @@ void ZSTD_row_update_internalImpl(ZSTD_MatchState_t* ms,
     BYTE* const tagTable = ms->tagTable;
     U32 const hashLog = ms->rowHashLog;
     const BYTE* const base = ms->window.base;
+    U64 const hashSalt = ms->hashSalt;
 
     DEBUGLOG(6, "ZSTD_row_update_internalImpl(): updateStartIdx=%u, updateEndIdx=%u", updateStartIdx, updateEndIdx);
     for (; updateStartIdx < updateEndIdx; ++updateStartIdx) {
-        U32 const hash = useCache ? ZSTD_row_nextCachedHash(ms->hashCache, hashTable, tagTable, base, updateStartIdx, hashLog, rowLog, mls, ms->hashSalt)
-                                  : (U32)ZSTD_hashPtrSalted(base + updateStartIdx, hashLog + ZSTD_ROW_HASH_TAG_BITS, mls, ms->hashSalt);
+        U32 const hash = useCache ? ZSTD_row_nextCachedHash(ms->hashCache, hashTable, tagTable, base, updateStartIdx, hashLog, rowLog, mls, hashSalt)
+                                  : (U32)ZSTD_hashPtrSalted(base + updateStartIdx, hashLog + ZSTD_ROW_HASH_TAG_BITS, mls, hashSalt);
         U32 const relRow = (hash >> ZSTD_ROW_HASH_TAG_BITS) << rowLog;
         U32* const row = hashTable + relRow;
         BYTE* tagRow = tagTable + relRow;
@@ -1187,7 +1188,8 @@ size_t ZSTD_RowFindBestMatch(
                         const BYTE* const ip, const BYTE* const iLimit,
                         size_t* offsetPtr,
                         const U32 mls, const ZSTD_dictMode_e dictMode,
-                        const U32 rowLog)
+                        const U32 rowLog,
+                        U32* const matchBuffer)
 {
     U32* const hashTable = ms->hashTable;
     BYTE* const tagTable = ms->tagTable;
@@ -1264,10 +1266,35 @@ size_t ZSTD_RowFindBestMatch(
         U32* const row = hashTable + relRow;
         BYTE* tagRow = (BYTE*)(tagTable + relRow);
         U32 const headGrouped = (*tagRow & rowMask) * groupWidth;
-        U32 matchBuffer[ZSTD_ROW_HASH_MAX_ENTRIES];
         size_t numMatches = 0;
         size_t currMatch = 0;
         ZSTD_VecMask matches = ZSTD_row_getMatchMask(tagRow, (BYTE)tag, headGrouped, rowEntries);
+
+        /* Fast path for 0 or 1 candidate in noDict mode: avoid prefetch loop & matchBuffer traffic */
+        if (dictMode == ZSTD_noDict && (matches & (matches - 1)) == 0) {
+            U32 singleMatch = 0;
+            int hasMatch = 0;
+            if (matches != 0) {
+                U32 const matchPos = ((headGrouped + ZSTD_VecMask_next(matches)) / groupWidth) & rowMask;
+                if (matchPos != 0) {
+                    singleMatch = row[matchPos];
+                    hasMatch = (singleMatch >= lowLimit);
+                }
+            }
+            {   U32 const pos = ZSTD_row_nextIndex(tagRow, rowMask);
+                tagRow[pos] = (BYTE)tag;
+                row[pos] = ms->nextToUpdate++;
+            }
+            if (hasMatch) {
+                const BYTE* const match = base + singleMatch;
+                if (MEM_read32(match) == MEM_read32(ip)) {
+                    size_t const currentMl = ZSTD_count(ip + 4, match + 4, iLimit) + 4;
+                    *offsetPtr = OFFSET_TO_OFFBASE(curr - singleMatch);
+                    return currentMl;
+                }
+            }
+            return ml;
+        }
 
         /* Cycle through the matches and prefetch */
         for (; (matches > 0) && (nbAttempts > 0); matches &= (matches - 1)) {
@@ -1295,30 +1322,50 @@ size_t ZSTD_RowFindBestMatch(
         }
 
         /* Return the longest match */
-        for (; currMatch < numMatches; ++currMatch) {
-            U32 const matchIndex = matchBuffer[currMatch];
-            size_t currentMl=0;
-            assert(matchIndex < curr);
-            assert(matchIndex >= lowLimit);
-
-            if ((dictMode != ZSTD_extDict) || matchIndex >= dictLimit) {
+        if (dictMode == ZSTD_noDict) {
+            U32 ipEnd4 = MEM_read32(ip);
+            for (; currMatch < numMatches; ++currMatch) {
+                U32 const matchIndex = matchBuffer[currMatch];
                 const BYTE* const match = base + matchIndex;
-                assert(matchIndex >= dictLimit);   /* ensures this is true if dictMode != ZSTD_extDict */
-                /* read 4B starting from (match + ml + 1 - sizeof(U32)) */
-                if (MEM_read32(match + ml - 3) == MEM_read32(ip + ml - 3))   /* potentially better */
-                    currentMl = ZSTD_count(ip, match, iLimit);
-            } else {
-                const BYTE* const match = dictBase + matchIndex;
-                assert(match+4 <= dictEnd);
-                if (MEM_read32(match) == MEM_read32(ip))   /* assumption : matchIndex <= dictLimit-4 (by table construction) */
-                    currentMl = ZSTD_count_2segments(ip+4, match+4, iLimit, dictEnd, prefixStart) + 4;
+                assert(matchIndex < curr);
+                assert(matchIndex >= lowLimit);
+                assert(matchIndex >= dictLimit);
+                if (MEM_read32(match + ml - 3) == ipEnd4) {
+                    size_t const currentMl = ZSTD_count(ip, match, iLimit);
+                    if (currentMl > ml) {
+                        ml = currentMl;
+                        *offsetPtr = OFFSET_TO_OFFBASE(curr - matchIndex);
+                        if (ip + currentMl == iLimit) break;
+                        ipEnd4 = MEM_read32(ip + ml - 3);
+                    }
+                }
             }
+        } else {
+            for (; currMatch < numMatches; ++currMatch) {
+                U32 const matchIndex = matchBuffer[currMatch];
+                size_t currentMl=0;
+                assert(matchIndex < curr);
+                assert(matchIndex >= lowLimit);
 
-            /* Save best solution */
-            if (currentMl > ml) {
-                ml = currentMl;
-                *offsetPtr = OFFSET_TO_OFFBASE(curr - matchIndex);
-                if (ip+currentMl == iLimit) break; /* best possible, avoids read overflow on next attempt */
+                if ((dictMode != ZSTD_extDict) || matchIndex >= dictLimit) {
+                    const BYTE* const match = base + matchIndex;
+                    assert(matchIndex >= dictLimit);   /* ensures this is true if dictMode != ZSTD_extDict */
+                    /* read 4B starting from (match + ml + 1 - sizeof(U32)) */
+                    if (MEM_read32(match + ml - 3) == MEM_read32(ip + ml - 3))   /* potentially better */
+                        currentMl = ZSTD_count(ip, match, iLimit);
+                } else {
+                    const BYTE* const match = dictBase + matchIndex;
+                    assert(match+4 <= dictEnd);
+                    if (MEM_read32(match) == MEM_read32(ip))   /* assumption : matchIndex <= dictLimit-4 (by table construction) */
+                        currentMl = ZSTD_count_2segments(ip+4, match+4, iLimit, dictEnd, prefixStart) + 4;
+                }
+
+                /* Save best solution */
+                if (currentMl > ml) {
+                    ml = currentMl;
+                    *offsetPtr = OFFSET_TO_OFFBASE(curr - matchIndex);
+                    if (ip+currentMl == iLimit) break; /* best possible, avoids read overflow on next attempt */
+                }
             }
         }
     }
@@ -1336,7 +1383,6 @@ size_t ZSTD_RowFindBestMatch(
         const U32 dmsIndexDelta        = dictLimit - dmsSize;
 
         {   U32 const headGrouped = (*dmsTagRow & rowMask) * groupWidth;
-            U32 matchBuffer[ZSTD_ROW_HASH_MAX_ENTRIES];
             size_t numMatches = 0;
             size_t currMatch = 0;
             ZSTD_VecMask matches = ZSTD_row_getMatchMask(dmsTagRow, (BYTE)dmsTag, headGrouped, rowEntries);
@@ -1426,16 +1472,16 @@ size_t ZSTD_RowFindBestMatch(
         return ZSTD_HcFindBestMatch(ms, ip, iLimit, offsetPtr, mls, ZSTD_##dictMode); \
     }                                                                                 \
 
-#define GEN_ZSTD_ROW_SEARCH_FN(dictMode, mls, rowLog)                                          \
-    ZSTD_SEARCH_FN_ATTRS size_t ZSTD_ROW_SEARCH_FN(dictMode, mls, rowLog)(                     \
-            ZSTD_MatchState_t* ms,                                                             \
-            const BYTE* ip, const BYTE* const iLimit,                                          \
-            size_t* offsetPtr)                                                                 \
-    {                                                                                          \
-        assert(MAX(4, MIN(6, ms->cParams.minMatch)) == mls);                                   \
-        assert(MAX(4, MIN(6, ms->cParams.searchLog)) == rowLog);                               \
-        return ZSTD_RowFindBestMatch(ms, ip, iLimit, offsetPtr, mls, ZSTD_##dictMode, rowLog); \
-    }                                                                                          \
+#define GEN_ZSTD_ROW_SEARCH_FN(dictMode, mls, rowLog)                                                       \
+    ZSTD_SEARCH_FN_ATTRS size_t ZSTD_ROW_SEARCH_FN(dictMode, mls, rowLog)(                                  \
+            ZSTD_MatchState_t* ms,                                                                          \
+            const BYTE* ip, const BYTE* const iLimit,                                                       \
+            size_t* offsetPtr, U32* const matchBuffer)                                                      \
+    {                                                                                                       \
+        assert(MAX(4, MIN(6, ms->cParams.minMatch)) == mls);                                                \
+        assert(MAX(4, MIN(6, ms->cParams.searchLog)) == rowLog);                                            \
+        return ZSTD_RowFindBestMatch(ms, ip, iLimit, offsetPtr, mls, ZSTD_##dictMode, rowLog, matchBuffer); \
+    }                                                                                                       \
 
 #define ZSTD_FOR_EACH_ROWLOG(X, dictMode, mls) \
     X(dictMode, mls, 4)                        \
@@ -1475,7 +1521,7 @@ typedef enum { search_hashChain=0, search_binaryTree=1, search_rowHash=2 } searc
         return ZSTD_HC_SEARCH_FN(dictMode, mls)(ms, ip, iend, offsetPtr);
 #define GEN_ZSTD_CALL_ROW_SEARCH_FN(dictMode, mls, rowLog)                         \
     case rowLog:                                                                   \
-        return ZSTD_ROW_SEARCH_FN(dictMode, mls, rowLog)(ms, ip, iend, offsetPtr);
+        return ZSTD_ROW_SEARCH_FN(dictMode, mls, rowLog)(ms, ip, iend, offsetPtr, matchBuffer);
 
 #define ZSTD_SWITCH_MLS(X, dictMode)   \
     switch (mls) {                     \
@@ -1536,8 +1582,10 @@ FORCE_INLINE_TEMPLATE size_t ZSTD_searchMax(
     U32 const mls,
     U32 const rowLog,
     searchMethod_e const searchMethod,
-    ZSTD_dictMode_e const dictMode)
+    ZSTD_dictMode_e const dictMode,
+    U32* const matchBuffer)
 {
+    (void)matchBuffer;
     if (dictMode == ZSTD_noDict) {
         ZSTD_SWITCH_SEARCH_METHOD(noDict)
     } else if (dictMode == ZSTD_extDict) {
@@ -1557,12 +1605,13 @@ FORCE_INLINE_TEMPLATE size_t ZSTD_searchMax(
 
 FORCE_INLINE_TEMPLATE
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_compressBlock_lazy_generic(
+size_t ZSTD_compressBlock_lazy_generic_ex(
                         ZSTD_MatchState_t* ms, SeqStore_t* seqStore,
                         U32 rep[ZSTD_REP_NUM],
                         const void* src, size_t srcSize,
                         const searchMethod_e searchMethod, const U32 depth,
-                        ZSTD_dictMode_e const dictMode)
+                        ZSTD_dictMode_e const dictMode,
+                        const U32 fixedMls, const U32 fixedRowLog)
 {
     const BYTE* const istart = (const BYTE*)src;
     const BYTE* ip = istart;
@@ -1572,8 +1621,9 @@ size_t ZSTD_compressBlock_lazy_generic(
     const BYTE* const base = ms->window.base;
     const U32 prefixLowestIndex = ms->window.dictLimit;
     const BYTE* const prefixLowest = base + prefixLowestIndex;
-    const U32 mls = BOUNDED(4, ms->cParams.minMatch, 6);
-    const U32 rowLog = BOUNDED(4, ms->cParams.searchLog, 6);
+    const U32 mls = fixedMls ? fixedMls : BOUNDED(4, ms->cParams.minMatch, 6);
+    const U32 rowLog = fixedRowLog ? fixedRowLog : BOUNDED(4, ms->cParams.searchLog, 6);
+    U32 matchBuffer[ZSTD_ROW_HASH_MAX_ENTRIES];
 
     U32 offset_1 = rep[0], offset_2 = rep[1];
     U32 offsetSaved1 = 0, offsetSaved2 = 0;
@@ -1649,7 +1699,9 @@ size_t ZSTD_compressBlock_lazy_generic(
 
         /* first search (depth 0) */
         {   size_t offbaseFound = 999999999;
-            size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &offbaseFound, mls, rowLog, searchMethod, dictMode);
+            size_t const ml2 = (fixedMls && searchMethod == search_rowHash && dictMode == ZSTD_noDict)
+                ? ZSTD_RowFindBestMatch(ms, ip, iend, &offbaseFound, fixedMls, ZSTD_noDict, fixedRowLog, matchBuffer)
+                : ZSTD_searchMax(ms, ip, iend, &offbaseFound, mls, rowLog, searchMethod, dictMode, matchBuffer);
             if (ml2 > matchLength)
                 matchLength = ml2, start = ip, offBase = offbaseFound;
         }
@@ -1697,7 +1749,9 @@ size_t ZSTD_compressBlock_lazy_generic(
                 }
             }
             {   size_t ofbCandidate=999999999;
-                size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, dictMode);
+                size_t const ml2 = (fixedMls && searchMethod == search_rowHash && dictMode == ZSTD_noDict)
+                    ? ZSTD_RowFindBestMatch(ms, ip, iend, &ofbCandidate, fixedMls, ZSTD_noDict, fixedRowLog, matchBuffer)
+                    : ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, dictMode, matchBuffer);
                 int const gain2 = (int)(ml2*4 - ZSTD_highbit32((U32)ofbCandidate));   /* raw approx */
                 int const gain1 = (int)(matchLength*4 - ZSTD_highbit32((U32)offBase) + 4);
                 if ((ml2 >= 4) && (gain2 > gain1)) {
@@ -1733,7 +1787,9 @@ size_t ZSTD_compressBlock_lazy_generic(
                     }
                 }
                 {   size_t ofbCandidate=999999999;
-                    size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, dictMode);
+                    size_t const ml2 = (fixedMls && searchMethod == search_rowHash && dictMode == ZSTD_noDict)
+                        ? ZSTD_RowFindBestMatch(ms, ip, iend, &ofbCandidate, fixedMls, ZSTD_noDict, fixedRowLog, matchBuffer)
+                        : ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, dictMode, matchBuffer);
                     int const gain2 = (int)(ml2*4 - ZSTD_highbit32((U32)ofbCandidate));   /* raw approx */
                     int const gain1 = (int)(matchLength*4 - ZSTD_highbit32((U32)offBase) + 7);
                     if ((ml2 >= 4) && (gain2 > gain1)) {
@@ -1821,6 +1877,33 @@ _storeSequence:
     /* Return the last literals size */
     return (size_t)(iend - anchor);
 }
+
+FORCE_INLINE_TEMPLATE
+size_t ZSTD_compressBlock_lazy_generic(
+                        ZSTD_MatchState_t* ms, SeqStore_t* seqStore,
+                        U32 rep[ZSTD_REP_NUM],
+                        const void* src, size_t srcSize,
+                        const searchMethod_e searchMethod, const U32 depth,
+                        ZSTD_dictMode_e const dictMode)
+{
+    return ZSTD_compressBlock_lazy_generic_ex(ms, seqStore, rep, src, srcSize, searchMethod, depth, dictMode, 0, 0);
+}
+
+FORCE_INLINE_TEMPLATE
+size_t ZSTD_compressBlock_lazy_row_noDict_dispatch(
+                        ZSTD_MatchState_t* ms, SeqStore_t* seqStore,
+                        U32 rep[ZSTD_REP_NUM],
+                        const void* src, size_t srcSize, const U32 depth)
+{
+    U32 const mls = BOUNDED(4, ms->cParams.minMatch, 6);
+    U32 const rowLog = BOUNDED(4, ms->cParams.searchLog, 6);
+    if (mls == 5 && rowLog == 4) return ZSTD_compressBlock_lazy_generic_ex(ms, seqStore, rep, src, srcSize, search_rowHash, depth, ZSTD_noDict, 5, 4);
+    if (mls == 5 && rowLog == 5) return ZSTD_compressBlock_lazy_generic_ex(ms, seqStore, rep, src, srcSize, search_rowHash, depth, ZSTD_noDict, 5, 5);
+    if (mls == 4 && rowLog == 4) return ZSTD_compressBlock_lazy_generic_ex(ms, seqStore, rep, src, srcSize, search_rowHash, depth, ZSTD_noDict, 4, 4);
+    if (mls == 4 && rowLog == 5) return ZSTD_compressBlock_lazy_generic_ex(ms, seqStore, rep, src, srcSize, search_rowHash, depth, ZSTD_noDict, 4, 5);
+    if (mls == 4 && rowLog == 6) return ZSTD_compressBlock_lazy_generic_ex(ms, seqStore, rep, src, srcSize, search_rowHash, depth, ZSTD_noDict, 4, 6);
+    return ZSTD_compressBlock_lazy_generic_ex(ms, seqStore, rep, src, srcSize, search_rowHash, depth, ZSTD_noDict, 0, 0);
+}
 #endif /* build exclusions */
 
 
@@ -1850,7 +1933,7 @@ size_t ZSTD_compressBlock_greedy_row(
         ZSTD_MatchState_t* ms, SeqStore_t* seqStore, U32 rep[ZSTD_REP_NUM],
         void const* src, size_t srcSize)
 {
-    return ZSTD_compressBlock_lazy_generic(ms, seqStore, rep, src, srcSize, search_rowHash, 0, ZSTD_noDict);
+    return ZSTD_compressBlock_lazy_row_noDict_dispatch(ms, seqStore, rep, src, srcSize, 0);
 }
 
 size_t ZSTD_compressBlock_greedy_dictMatchState_row(
@@ -1894,7 +1977,7 @@ size_t ZSTD_compressBlock_lazy_row(
         ZSTD_MatchState_t* ms, SeqStore_t* seqStore, U32 rep[ZSTD_REP_NUM],
         void const* src, size_t srcSize)
 {
-    return ZSTD_compressBlock_lazy_generic(ms, seqStore, rep, src, srcSize, search_rowHash, 1, ZSTD_noDict);
+    return ZSTD_compressBlock_lazy_row_noDict_dispatch(ms, seqStore, rep, src, srcSize, 1);
 }
 
 size_t ZSTD_compressBlock_lazy_dictMatchState_row(
@@ -1938,7 +2021,7 @@ size_t ZSTD_compressBlock_lazy2_row(
         ZSTD_MatchState_t* ms, SeqStore_t* seqStore, U32 rep[ZSTD_REP_NUM],
         void const* src, size_t srcSize)
 {
-    return ZSTD_compressBlock_lazy_generic(ms, seqStore, rep, src, srcSize, search_rowHash, 2, ZSTD_noDict);
+    return ZSTD_compressBlock_lazy_row_noDict_dispatch(ms, seqStore, rep, src, srcSize, 2);
 }
 
 size_t ZSTD_compressBlock_lazy2_dictMatchState_row(
@@ -1998,6 +2081,7 @@ size_t ZSTD_compressBlock_lazy_extDict_generic(
     const U32 windowLog = ms->cParams.windowLog;
     const U32 mls = BOUNDED(4, ms->cParams.minMatch, 6);
     const U32 rowLog = BOUNDED(4, ms->cParams.searchLog, 6);
+    U32 matchBuffer[ZSTD_ROW_HASH_MAX_ENTRIES];
 
     U32 offset_1 = rep[0], offset_2 = rep[1];
 
@@ -2041,7 +2125,7 @@ size_t ZSTD_compressBlock_lazy_extDict_generic(
 
         /* first search (depth 0) */
         {   size_t ofbCandidate = 999999999;
-            size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, ZSTD_extDict);
+            size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, ZSTD_extDict, matchBuffer);
             if (ml2 > matchLength)
                 matchLength = ml2, start = ip, offBase = ofbCandidate;
         }
@@ -2085,7 +2169,7 @@ size_t ZSTD_compressBlock_lazy_extDict_generic(
 
             /* search match, depth 1 */
             {   size_t ofbCandidate = 999999999;
-                size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, ZSTD_extDict);
+                size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, ZSTD_extDict, matchBuffer);
                 int const gain2 = (int)(ml2*4 - ZSTD_highbit32((U32)ofbCandidate));   /* raw approx */
                 int const gain1 = (int)(matchLength*4 - ZSTD_highbit32((U32)offBase) + 4);
                 if ((ml2 >= 4) && (gain2 > gain1)) {
@@ -2117,7 +2201,7 @@ size_t ZSTD_compressBlock_lazy_extDict_generic(
 
                 /* search match, depth 2 */
                 {   size_t ofbCandidate = 999999999;
-                    size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, ZSTD_extDict);
+                    size_t const ml2 = ZSTD_searchMax(ms, ip, iend, &ofbCandidate, mls, rowLog, searchMethod, ZSTD_extDict, matchBuffer);
                     int const gain2 = (int)(ml2*4 - ZSTD_highbit32((U32)ofbCandidate));   /* raw approx */
                     int const gain1 = (int)(matchLength*4 - ZSTD_highbit32((U32)offBase) + 7);
                     if ((ml2 >= 4) && (gain2 > gain1)) {
