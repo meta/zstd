@@ -5,10 +5,13 @@ Security bugs: do not open a public pull request, see SECURITY.md.
 
 **What and why**
 
-<!-- What does this change do, and why is it needed? Link the issue it addresses, if any. -->
+<!-- What does this change do, and why is it needed? Link the issue where this was discussed, if any (required for features, API changes, and non-trivial optimizations or refactors). -->
 
 **Checklist**
 
+- [ ] A human wrote the pull request description, and can explain and defend the code.
+- [ ] Features, API changes, and non-trivial optimizations or refactors: a maintainer agreed in a GitHub issue: <!-- link the issue -->.
+  Unsolicited PRs may be closed without review. See AI_POLICY.md.
 - [ ] I searched open pull requests and issues: this problem is not already being addressed.
 - [ ] Bug fix: it comes with a reproducer or a test that fails without the fix.
 - [ ] Performance change: numbers from repeated runs are included, with CPU, compiler, flags and data.
