@@ -741,6 +741,74 @@ void HUF_decompress4X1_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
     assert(MEM_isLittleEndian());
     assert(!MEM_32bits());
 
+#if defined(__aarch64__) || defined(__riscv)
+    {   U32 bc[4];
+        bc[0] = (U32)ZSTD_countTrailingZeros64(bits[0]);
+        bc[1] = (U32)ZSTD_countTrailingZeros64(bits[1]);
+        bc[2] = (U32)ZSTD_countTrailingZeros64(bits[2]);
+        bc[3] = (U32)ZSTD_countTrailingZeros64(bits[3]);
+
+        for (;;) {
+            BYTE* olimit;
+            int stream;
+
+            {   size_t const oiters = (size_t)(oend - op[3]) / 5;
+                size_t const iiters = (size_t)(ip[0] - ilowest) / 7;
+                size_t const iters = MIN(oiters, iiters);
+                size_t const symbols = iters * 5;
+                olimit = op[3] + symbols;
+                if (op[3] == olimit)
+                    break;
+                for (stream = 1; stream < 4; ++stream) {
+                    if (ip[stream] < ip[stream - 1])
+                        goto _out_bc;
+                }
+            }
+
+            do {
+                U32 s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+#define HUF_4X1_DEC_BC(_stream, _sum, _sym)                             \
+    do {                                                                \
+        U32 const entry = (U32)dtable[(size_t)(bits[(_stream)] >> 53)]; \
+        bits[(_stream)] <<= (entry & 0x3F);                             \
+        (_sum) += entry;                                                \
+        op[(_stream)][(_sym)] = (BYTE)(entry >> 8);                     \
+    } while (0)
+
+                HUF_4X1_DEC_BC(0, s0, 0); HUF_4X1_DEC_BC(1, s1, 0); HUF_4X1_DEC_BC(2, s2, 0); HUF_4X1_DEC_BC(3, s3, 0);
+                HUF_4X1_DEC_BC(0, s0, 1); HUF_4X1_DEC_BC(1, s1, 1); HUF_4X1_DEC_BC(2, s2, 1); HUF_4X1_DEC_BC(3, s3, 1);
+                HUF_4X1_DEC_BC(0, s0, 2); HUF_4X1_DEC_BC(1, s1, 2); HUF_4X1_DEC_BC(2, s2, 2); HUF_4X1_DEC_BC(3, s3, 2);
+                HUF_4X1_DEC_BC(0, s0, 3); HUF_4X1_DEC_BC(1, s1, 3); HUF_4X1_DEC_BC(2, s2, 3); HUF_4X1_DEC_BC(3, s3, 3);
+                HUF_4X1_DEC_BC(0, s0, 4); HUF_4X1_DEC_BC(1, s1, 4); HUF_4X1_DEC_BC(2, s2, 4); HUF_4X1_DEC_BC(3, s3, 4);
+#undef HUF_4X1_DEC_BC
+
+#define HUF_4X1_RELOAD_BC(_stream, _sum)                               \
+    do {                                                               \
+        U32 const tot = bc[(_stream)] + ((_sum) & 0xFF);               \
+        op[(_stream)] += 5;                                            \
+        ip[(_stream)] -= tot >> 3;                                     \
+        bc[(_stream)] = tot & 7;                                       \
+        bits[(_stream)] = MEM_read64(ip[(_stream)]) << bc[(_stream)];  \
+    } while (0)
+
+                HUF_4X1_RELOAD_BC(0, s0);
+                HUF_4X1_RELOAD_BC(1, s1);
+                HUF_4X1_RELOAD_BC(2, s2);
+                HUF_4X1_RELOAD_BC(3, s3);
+#undef HUF_4X1_RELOAD_BC
+            } while (op[3] < olimit);
+        }
+
+_out_bc:
+        bits[0] = (MEM_read64(ip[0]) | 1) << bc[0];
+        bits[1] = (MEM_read64(ip[1]) | 1) << bc[1];
+        bits[2] = (MEM_read64(ip[2]) | 1) << bc[2];
+        bits[3] = (MEM_read64(ip[3]) | 1) << bc[3];
+        ZSTD_memcpy(&args->bits, &bits, sizeof(bits));
+        ZSTD_memcpy((void*)(&args->ip), &ip, sizeof(ip));
+        ZSTD_memcpy(&args->op, &op, sizeof(op));
+    }
+#else
     for (;;) {
         BYTE* olimit;
         int stream;
@@ -834,6 +902,7 @@ _out:
     ZSTD_memcpy(&args->bits, &bits, sizeof(bits));
     ZSTD_memcpy((void*)(&args->ip), &ip, sizeof(ip));
     ZSTD_memcpy(&args->op, &op, sizeof(op));
+#endif
 }
 
 /**
@@ -954,7 +1023,13 @@ static size_t HUF_decompress4X1_DCtx_wksp(HUF_DTable* dctx, void* dst, size_t ds
 /* double-symbols decoding */
 /* *************************/
 
+#if !ZSTD_ENABLE_ASM_X86_64_BMI2 && (defined(__aarch64__) || defined(__riscv))
+#  define HUF_DELTX2_NBBITS_FIRST 1
+typedef struct { BYTE nbBits; BYTE length; U16 sequence; } HUF_DEltX2;  /* nbBits in byte 0: eliminates shift before lsl */
+#else
+#  define HUF_DELTX2_NBBITS_FIRST 0
 typedef struct { U16 sequence; BYTE nbBits; BYTE length; } HUF_DEltX2;  /* double-symbols decoding */
+#endif
 typedef struct { BYTE symbol; } sortedSymbol_t;
 typedef U32 rankValCol_t[HUF_TABLELOG_MAX + 1];
 typedef rankValCol_t rankVal_t[HUF_TABLELOG_MAX];
@@ -965,10 +1040,22 @@ typedef rankValCol_t rankVal_t[HUF_TABLELOG_MAX];
 static U32 HUF_buildDEltX2U32(U32 symbol, U32 nbBits, U32 baseSeq, int level)
 {
     U32 seq;
+    DEBUG_STATIC_ASSERT(sizeof(HUF_DEltX2) == sizeof(U32));
+#if HUF_DELTX2_NBBITS_FIRST
+    DEBUG_STATIC_ASSERT(offsetof(HUF_DEltX2, nbBits) == 0);
+    DEBUG_STATIC_ASSERT(offsetof(HUF_DEltX2, length) == 1);
+    DEBUG_STATIC_ASSERT(offsetof(HUF_DEltX2, sequence) == 2);
+    if (MEM_isLittleEndian()) {
+        seq = level == 1 ? symbol : (baseSeq + (symbol << 8));
+        return nbBits + ((U32)level << 8) + (seq << 16);
+    } else {
+        seq = level == 1 ? (symbol << 8) : ((baseSeq << 8) + symbol);
+        return (nbBits << 24) + ((U32)level << 16) + seq;
+    }
+#else
     DEBUG_STATIC_ASSERT(offsetof(HUF_DEltX2, sequence) == 0);
     DEBUG_STATIC_ASSERT(offsetof(HUF_DEltX2, nbBits) == 2);
     DEBUG_STATIC_ASSERT(offsetof(HUF_DEltX2, length) == 3);
-    DEBUG_STATIC_ASSERT(sizeof(HUF_DEltX2) == sizeof(U32));
     if (MEM_isLittleEndian()) {
         seq = level == 1 ? symbol : (baseSeq + (symbol << 8));
         return seq + (nbBits << 16) + ((U32)level << 24);
@@ -976,6 +1063,7 @@ static U32 HUF_buildDEltX2U32(U32 symbol, U32 nbBits, U32 baseSeq, int level)
         seq = level == 1 ? (symbol << 8) : ((baseSeq << 8) + symbol);
         return (seq << 16) + (nbBits << 8) + (U32)level;
     }
+#endif
 }
 
 /**
@@ -1551,6 +1639,74 @@ void HUF_decompress4X2_usingDTable_internal_fast_c_loop(HUF_DecompressFastArgs* 
     assert(MEM_isLittleEndian());
     assert(!MEM_32bits());
 
+#if HUF_DELTX2_NBBITS_FIRST && (defined(__aarch64__) || defined(__riscv))
+    {   U32 bc[4];
+        bc[0] = (U32)ZSTD_countTrailingZeros64(bits[0]);
+        bc[1] = (U32)ZSTD_countTrailingZeros64(bits[1]);
+        bc[2] = (U32)ZSTD_countTrailingZeros64(bits[2]);
+        bc[3] = (U32)ZSTD_countTrailingZeros64(bits[3]);
+
+        for (;;) {
+            BYTE* olimit;
+            int stream;
+            {   size_t iters = (size_t)(ip[0] - ilowest) / 7;
+                for (stream = 0; stream < 4; ++stream) {
+                    size_t const oiters = (size_t)(oend[stream] - op[stream]) / 10;
+                    iters = MIN(iters, oiters);
+                }
+                olimit = op[3] + (iters * 5);
+                if (op[3] == olimit)
+                    break;
+                for (stream = 1; stream < 4; ++stream) {
+                    if (ip[stream] < ip[stream - 1])
+                        goto _out_x2_bc;
+                }
+            }
+
+            do {
+                U32 s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+#define HUF_4X2_DEC_BC(_stream, _sum)                                   \
+    do {                                                                \
+        U32 const entry = MEM_readLE32(&dtable[(size_t)(bits[(_stream)] >> 53)]); \
+        bits[(_stream)] <<= (entry & 0x3F);                             \
+        (_sum) += entry;                                                \
+        MEM_write16(op[(_stream)], (U16)(entry >> 16));                 \
+        op[(_stream)] += (entry >> 8) & 0xFF;                           \
+    } while (0)
+
+                HUF_4X2_DEC_BC(0, s0); HUF_4X2_DEC_BC(1, s1); HUF_4X2_DEC_BC(2, s2); HUF_4X2_DEC_BC(3, s3);
+                HUF_4X2_DEC_BC(0, s0); HUF_4X2_DEC_BC(1, s1); HUF_4X2_DEC_BC(2, s2); HUF_4X2_DEC_BC(3, s3);
+                HUF_4X2_DEC_BC(0, s0); HUF_4X2_DEC_BC(1, s1); HUF_4X2_DEC_BC(2, s2); HUF_4X2_DEC_BC(3, s3);
+                HUF_4X2_DEC_BC(0, s0); HUF_4X2_DEC_BC(1, s1); HUF_4X2_DEC_BC(2, s2); HUF_4X2_DEC_BC(3, s3);
+                HUF_4X2_DEC_BC(0, s0); HUF_4X2_DEC_BC(1, s1); HUF_4X2_DEC_BC(2, s2); HUF_4X2_DEC_BC(3, s3);
+#undef HUF_4X2_DEC_BC
+
+#define HUF_4X2_RELOAD_BC(_stream, _sum)                               \
+    do {                                                               \
+        U32 const tot = bc[(_stream)] + ((_sum) & 0xFF);               \
+        ip[(_stream)] -= tot >> 3;                                     \
+        bc[(_stream)] = tot & 7;                                       \
+        bits[(_stream)] = MEM_read64(ip[(_stream)]) << bc[(_stream)];  \
+    } while (0)
+
+                HUF_4X2_RELOAD_BC(0, s0);
+                HUF_4X2_RELOAD_BC(1, s1);
+                HUF_4X2_RELOAD_BC(2, s2);
+                HUF_4X2_RELOAD_BC(3, s3);
+#undef HUF_4X2_RELOAD_BC
+            } while (op[3] < olimit);
+        }
+
+_out_x2_bc:
+        bits[0] = (MEM_read64(ip[0]) | 1) << bc[0];
+        bits[1] = (MEM_read64(ip[1]) | 1) << bc[1];
+        bits[2] = (MEM_read64(ip[2]) | 1) << bc[2];
+        bits[3] = (MEM_read64(ip[3]) | 1) << bc[3];
+        ZSTD_memcpy(&args->bits, &bits, sizeof(bits));
+        ZSTD_memcpy((void*)(&args->ip), &ip, sizeof(ip));
+        ZSTD_memcpy(&args->op, &op, sizeof(op));
+    }
+#else
     for (;;) {
         BYTE* olimit;
         int stream;
@@ -1676,6 +1832,7 @@ _out:
     ZSTD_memcpy(&args->bits, &bits, sizeof(bits));
     ZSTD_memcpy((void*)(&args->ip), &ip, sizeof(ip));
     ZSTD_memcpy(&args->op, &op, sizeof(op));
+#endif
 }
 
 
