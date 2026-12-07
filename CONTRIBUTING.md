@@ -11,7 +11,12 @@ As a consequence, all contributions must stage first through "dev"
 or their own feature branch.
 
 ## Pull Requests
-We actively welcome your pull requests.
+We welcome pull requests.
+Before opening one, read our [AI Tool Use and Pull Request Policy](AI_POLICY.md):
+a human must be involved in everything you submit,
+and features, API changes, and non-trivial optimizations or refactors
+should be discussed in an issue first.
+Pull requests that do not follow it may be closed without review.
 
 1. Fork the repo and create your branch from `dev`.
 2. If you've added code that should be tested, add tests.
@@ -23,7 +28,7 @@ We actively welcome your pull requests.
 8. Keep one fix, or one topic, per pull request.
 9. A bug fix must come with a reproducer, or a test that fails without the fix.
 10. If AI or other automated tools were used to find the problem or write the change, say so
-in the pull request description.
+in the pull request description. See the [AI Tool Use and Pull Request Policy](AI_POLICY.md).
 11. Do not open a public pull request for a security bug: see [SECURITY.md](SECURITY.md).
 
 ### Review bar
