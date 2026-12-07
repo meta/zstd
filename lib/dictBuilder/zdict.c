@@ -131,8 +131,7 @@ size_t ZDICT_getDictHeaderSize(const void* dictBuffer, size_t dictSize)
 *  Dictionary training functions
 **********************************************************/
 /*! ZDICT_count() :
-    Count the nb of common bytes between 2 pointers,
-    stopping at pEnd so that neither pointer reads past it.
+    Count the nb of common bytes between 2 pointers, both stopping at pEnd.
     The noisy guard band cannot be relied upon to end matches :
     samples may contain the same bytes as the guard band.
 */
@@ -141,17 +140,18 @@ static size_t ZDICT_count(const void* pIn, const void* pMatch, const void* pEnd)
     const BYTE* const pStart = (const BYTE*)pIn;
     const BYTE* ip = (const BYTE*)pIn;
     const BYTE* mp = (const BYTE*)pMatch;
-    const BYTE* const iEnd = (const BYTE*)pEnd;
-    size_t const room = (size_t)(iEnd - (ip > mp ? ip : mp));
-    const BYTE* const ipEnd = ip + room;
-    while ((size_t)(ipEnd - ip) >= sizeof(size_t)) {
-        size_t const diff = MEM_readST(mp) ^ MEM_readST(ip);
-        if (diff) return (size_t)(ip - pStart) + ZSTD_NbCommonBytes(diff);
-        ip += sizeof(size_t);
-        mp += sizeof(size_t);
-    }
-    while ((ip < ipEnd) && (*ip == *mp)) { ip++; mp++; }
-    return (size_t)(ip - pStart);
+    /* limit ip so that mp cannot pass pEnd either */
+    const BYTE* const ipEnd = ip + ((const BYTE*)pEnd - MAX(ip, mp));
+    /* check the limit once every 4 words : matches can be very long */
+    while ((size_t)(ipEnd - ip) >= 4 * sizeof(size_t)) {
+        int n;
+        for (n = 0; n < 4; n++) {
+            size_t const diff = MEM_readST(mp) ^ MEM_readST(ip);
+            if (diff) return (size_t)(ip - pStart) + ZSTD_NbCommonBytes(diff);
+            ip += sizeof(size_t);
+            mp += sizeof(size_t);
+    }   }
+    return (size_t)(ip - pStart) + ZSTD_count(ip, mp, ipEnd);
 }
 
 
