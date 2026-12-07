@@ -1879,6 +1879,59 @@ static unsigned test_blockSplitLimit(unsigned testNb)
     return testNb;
 }
 
+static unsigned test_validateSequencesOffsetOverflow(unsigned testNb)
+{
+    static const U32 badOffsets[] = { 0xFFFFFFFD, 0xFFFFFFFE, 0xFFFFFFFF };
+    BYTE src[100];
+    BYTE dst[1024];
+    BYTE decoded[sizeof(src)];
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    size_t o;
+    int delim, repSearch;
+
+    DISPLAYLEVEL(3, "test%3u : ZSTD_compressSequences rejects offsets that overflow offBase : ", testNb++);
+    CHECK(cctx != NULL);
+    memset(src, 'a', sizeof(src));
+    for (delim = 0; delim < 2; delim++) {
+        for (repSearch = 0; repSearch < 2; repSearch++) {
+            ZSTD_Sequence seqs[2];
+            /* Without block delimiters, the last literals are implicit */
+            size_t const nbSeqs = delim ? 2 : 1;
+            size_t cSize;
+            CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters,
+                    delim ? ZSTD_sf_explicitBlockDelimiters : ZSTD_sf_noBlockDelimiters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, 1));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_repcodeResolution,
+                    repSearch ? ZSTD_ps_enable : ZSTD_ps_disable));
+            /* A sequence after a non-empty literal run, then the last literals */
+            seqs[0].litLength = 10;
+            seqs[0].matchLength = 10;
+            seqs[0].rep = 0;
+            seqs[1].offset = 0;
+            seqs[1].litLength = 80;
+            seqs[1].matchLength = 0;
+            seqs[1].rep = 0;
+            for (o = 0; o < sizeof(badOffsets) / sizeof(badOffsets[0]); o++) {
+                seqs[0].offset = badOffsets[o];
+                cSize = ZSTD_compressSequences(cctx, dst, sizeof(dst), seqs, nbSeqs, src, sizeof(src));
+                CHECK(ZSTD_isError(cSize));
+                CHECK_EQ(ZSTD_getErrorCode(cSize), ZSTD_error_externalSequences_invalid);
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only));
+            }
+            /* A valid offset is still accepted */
+            seqs[0].offset = 1;
+            cSize = ZSTD_compressSequences(cctx, dst, sizeof(dst), seqs, nbSeqs, src, sizeof(src));
+            CHECK_Z(cSize);
+            CHECK_EQ(ZSTD_decompress(decoded, sizeof(decoded), dst, cSize), sizeof(src));
+            CHECK_EQ(memcmp(src, decoded, sizeof(src)), 0);
+        }
+    }
+    ZSTD_freeCCtx(cctx);
+    DISPLAYLEVEL(3, "OK \n");
+    return testNb;
+}
+
 static unsigned test_get1BlockSummary(unsigned testNb)
 {
     static const ZSTD_Sequence nseqs[] = {
@@ -7643,6 +7696,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
     testNb = test_get1BlockSummary(testNb);
     testNb = test_blockSplitLimit(testNb);
+    testNb = test_validateSequencesOffsetOverflow(testNb);
 
     DISPLAYLEVEL(3, "test%3i : ZSTD_compressSequencesAndLiterals : ", testNb++);
     {
