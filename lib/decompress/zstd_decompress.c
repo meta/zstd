@@ -1012,6 +1012,8 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
         ip += ZSTD_blockHeaderSize;
         remainingSrcSize -= ZSTD_blockHeaderSize;
         RETURN_ERROR_IF(cBlockSize > remainingSrcSize, srcSize_wrong, "");
+        /* An RLE block's compressed size is 1 byte, whatever size it regenerates */
+        RETURN_ERROR_IF(cBlockSize > dctx->fParams.blockSizeMax, corruption_detected, "Block Size Exceeds Maximum");
 
         if (ip >= op && ip < oBlockEnd) {
             /* We are decompressing in-place. Limit the output pointer so that we

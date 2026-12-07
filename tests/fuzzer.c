@@ -969,6 +969,74 @@ static void test_decompressSplitLitBuffer(unsigned tnb)
     free(src);
 }
 
+/* Decompresses one frame with ZSTD_decompressStream(), one input byte at a time.
+ * @return : the decompressed size, or an error (including an incomplete frame). */
+static size_t FUZ_decompressStreamBytewise(ZSTD_DCtx* dctx, void* dst, size_t dstCapacity,
+                                           const void* src, size_t srcSize)
+{
+    ZSTD_outBuffer out = { dst, dstCapacity, 0 };
+    ZSTD_inBuffer in = { src, 0, 0 };
+    size_t ret = 1;
+    CHECK_Z( ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only) );
+    while (in.size < srcSize) {
+        in.size++;
+        ret = ZSTD_decompressStream(dctx, &out, &in);
+        if (ZSTD_isError(ret)) return ret;
+    }
+    return ret == 0 ? out.pos : (size_t)-1;
+}
+
+static void test_decompressBlockMaximumSize(unsigned tnb)
+{
+    /* Magic number, then a header with only a Window_Descriptor: Window_Size = 1 KB */
+    static const BYTE window1KB[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00 };
+    /* A single segment header with Frame_Content_Size = 0: Window_Size = 0 */
+    static const BYTE window0[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x00 };
+    static const struct {
+        const BYTE* header;
+        BYTE block[4];        /* 3-byte block header and one byte of payload */
+        size_t decodedSize;   /* 0 if the frame must be rejected */
+        int valid;
+    } frames[] = {
+        /* RLE block that regenerates exactly Block_Maximum_Size */
+        { window1KB, { 0x03, 0x20, 0x00, 'a' }, 1024, 1 },
+        /* RLE block that regenerates more than Block_Maximum_Size */
+        { window1KB, { 0x0B, 0x20, 0x00, 'a' }, 0, 0 },
+        /* Block_Maximum_Size is 0, so a block with 1 byte of payload is too large */
+        { window0, { 0x03, 0x00, 0x00, 'a' }, 0, 0 },
+        /* The same block, in a frame where it is allowed */
+        { window1KB, { 0x03, 0x00, 0x00, 'a' }, 0, 1 },
+    };
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    BYTE dst[2 KB];
+    size_t i;
+    CHECK(dctx != NULL);
+
+    DISPLAYLEVEL(3, "test%3u : RLE block compressed size is limited by Block_Maximum_Size : ", tnb);
+    for (i = 0; i < COUNTOF(frames); i++) {
+        BYTE frame[sizeof(window1KB) + 4];
+        size_t const frameSize = sizeof(window1KB) + 4;
+        size_t results[3];
+        size_t j;
+        memcpy(frame, frames[i].header, sizeof(window1KB));
+        memcpy(frame + sizeof(window1KB), frames[i].block, 4);
+
+        results[0] = ZSTD_decompressDCtx(dctx, dst, sizeof(dst), frame, frameSize);
+        results[1] = FUZ_decompressStreamBytewise(dctx, dst, sizeof(dst), frame, frameSize);
+        results[2] = ZSTD_decompress(dst, sizeof(dst), frame, frameSize);
+        for (j = 0; j < COUNTOF(results); j++) {
+            if (frames[i].valid) {
+                CHECK_EQ(results[j], frames[i].decodedSize);
+            } else {
+                CHECK(ZSTD_isError(results[j]));
+            }
+        }
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
+    ZSTD_freeDCtx(dctx);
+}
+
 static void test_decompressContinueWithoutBegin(unsigned tnb)
 {
     char src[1000];
@@ -3992,6 +4060,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_huffmanCodeLength(testNb++);
 
     test_decompressSplitLitBuffer(testNb++);
+
+    test_decompressBlockMaximumSize(testNb++);
 
     test_decompressContinueWithoutBegin(testNb++);
 
