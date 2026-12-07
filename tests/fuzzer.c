@@ -1007,7 +1007,8 @@ typedef struct { U32 litLength; U32 matchLength; U32 offset; } FUZ_seq;
 #define kBndWindowLog 17
 #define kBndMaxSeqs 512
 
-/* The literals are random bytes from a small alphabet, which Huffman coding compresses. */
+/* The literals are random bytes from a small alphabet, which Huffman coding compresses.
+ * Compressed literals larger than ZSTD_LITBUFFER_SIZE are decoded into the end of dst. */
 static BYTE FUZ_bndLiteral(U32* seed) { return (BYTE)('A' + (FUZ_rand(seed) & 63)); }
 
 /* Writes what the sequences decode to at hist[dictSize..], where hist[0..dictSize) is the dictionary,
@@ -1111,6 +1112,117 @@ static void FUZ_bndCheck(const FUZ_seq* seqs, size_t nbSeqs, size_t lastLits, co
     ZSTD_freeDCtx(dctx);
     ZSTD_freeCCtx(cctx);
     free(hist);
+}
+
+/* Large literals are decoded into the end of dst, and the unread literals move to litBuffer once fewer than
+ * ZSTD_LITBUFFER_SIZE of them remain. The literals that are left when that happens sweep the threshold,
+ * both between sequences and inside of a long run of literals. */
+static void test_decompressLiteralTailTransition(unsigned tnb)
+{
+    U32 seed = 0xB0DE0001U;
+    int shape, t;
+    DISPLAYLEVEL(3, "test%3u : literal tail crossing ZSTD_LITBUFFER_SIZE : ", tnb);
+    for (shape = 0; shape < 2; ++shape) {
+        for (t = -30; t <= 230; ++t) {
+            FUZ_seq seqs[16];
+            size_t const litTotal = ZSTD_LITBUFFER_SIZE + 900;
+            size_t nbSeqs = 0, used = 0, pos = 0, i;
+            /* shape 0: the first sequence leaves ZSTD_LITBUFFER_SIZE + t literals.
+             * shape 1: a short sequence, then a long literal run, which leaves ZSTD_LITBUFFER_SIZE + t. */
+            if (shape == 1) {
+                seqs[nbSeqs].litLength = 100; seqs[nbSeqs].matchLength = 20; seqs[nbSeqs].offset = 1 + (U32)(FUZ_rand(&seed) % 100);
+                used += 100; pos += 120; ++nbSeqs;
+            }
+            seqs[nbSeqs].litLength = (U32)(litTotal - used - (size_t)((int)ZSTD_LITBUFFER_SIZE + t));
+            seqs[nbSeqs].matchLength = 10;
+            seqs[nbSeqs].offset = 1 + (U32)(FUZ_rand(&seed) % (pos + seqs[nbSeqs].litLength));
+            used += seqs[nbSeqs].litLength; pos += seqs[nbSeqs].litLength + 10; ++nbSeqs;
+            for (i = 0; i < 9; ++i) {
+                seqs[nbSeqs].litLength = (U32)(7 + 3 * i + (FUZ_rand(&seed) & 7));
+                seqs[nbSeqs].matchLength = (U32)(8 + 5 * i);
+                seqs[nbSeqs].offset = 1 + (U32)(FUZ_rand(&seed) % pos);
+                used += seqs[nbSeqs].litLength; pos += seqs[nbSeqs].litLength + seqs[nbSeqs].matchLength; ++nbSeqs;
+            }
+            CHECK(used < litTotal);
+            FUZ_bndCheck(seqs, nbSeqs, litTotal - used, NULL, 0, &seed);
+        }
+    }
+    /* A long run of literals, with more than ZSTD_LITBUFFER_SIZE unread before it, can end within a wildcopy of the end
+     * of the literals, because a short sequence and a few trailing literals follow it. The fast loop must not execute
+     * it, because copying it would read past the end of the literals, and nothing follows them in dst. */
+    for (t = 0; t <= 40; ++t) {
+        static const U32 lastSeqLits[] = { 1, 5, 12 };
+        size_t j;
+        for (j = 0; j < sizeof(lastSeqLits) / sizeof(lastSeqLits[0]); ++j) {
+            FUZ_seq seqs[4];
+            size_t const litTotal = 2 * ZSTD_LITBUFFER_SIZE + 300;
+            size_t const lastLits = (size_t)t;
+            size_t const smallLits = 40;
+            seqs[0].litLength = (U32)smallLits; seqs[0].matchLength = 12; seqs[0].offset = 1 + (U32)(FUZ_rand(&seed) % smallLits);
+            seqs[1].litLength = (U32)(litTotal - smallLits - lastSeqLits[j] - lastLits);
+            seqs[1].matchLength = 9;
+            seqs[1].offset = 1 + (U32)(FUZ_rand(&seed) % 200);
+            seqs[2].litLength = lastSeqLits[j]; seqs[2].matchLength = 15; seqs[2].offset = 1 + (U32)(FUZ_rand(&seed) % 200);
+            FUZ_bndCheck(seqs, 3, lastLits, NULL, 0, &seed);
+        }
+    }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
+/* The fast loop declines a sequence that would end within WILDCOPY_OVERLENGTH bytes of the unread in-dst literals,
+ * and the sequence is copied exactly. The literals are at the end of an exactly sized dst, so the gap between
+ * the output and them is the number of bytes that the matches regenerate. It sweeps through the limit. */
+static void test_decompressOutputNearLiterals(unsigned tnb)
+{
+    U32 seed = 0xB0DE0002U;
+    size_t matchTotal;
+    DISPLAYLEVEL(3, "test%3u : output close to the unread literals : ", tnb);
+    for (matchTotal = 3; matchTotal <= 260; ++matchTotal) {
+        FUZ_seq seqs[16];
+        size_t const nbSeqs = MAX(1, MIN(12, matchTotal / 3));
+        size_t const litTotal = ZSTD_LITBUFFER_SIZE + 1 + (matchTotal & 255);
+        size_t used = 0, pos = 0, i;
+        for (i = 0; i < nbSeqs; ++i) {
+            size_t const ml = matchTotal / nbSeqs + (i < matchTotal % nbSeqs);
+            size_t const ll = (litTotal - 8) / nbSeqs - (i & 1);
+            seqs[i].litLength = (U32)ll;
+            seqs[i].matchLength = (U32)ml;
+            seqs[i].offset = 1 + (U32)(FUZ_rand(&seed) % (pos + ll));
+            used += ll; pos += ll + ml;
+        }
+        CHECK(used < litTotal);
+        FUZ_bndCheck(seqs, nbSeqs, litTotal - used, NULL, 0, &seed);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
+/* Literal-heavy sequences with tiny matches in an exactly sized dst: the output reaches the limit that the unread
+ * literals impose every few sequences, and the limit moves forward by the literals that were consumed,
+ * so the fast loop restarts many times. */
+static void test_decompressFastLoopRestarts(unsigned tnb)
+{
+    static const size_t litRuns[] = { 120, 150, 300, 600 };
+    static const size_t lastLits[] = { 0, 1, 17, 300, 1000 };
+    U32 seed = 0xB0DE0003U;
+    size_t a, b, c;
+    DISPLAYLEVEL(3, "test%3u : fast loop restarts as the output limit moves : ", tnb);
+    for (a = 0; a < sizeof(litRuns) / sizeof(litRuns[0]); ++a) {
+        for (b = 0; b < sizeof(lastLits) / sizeof(lastLits[0]); ++b) {
+            for (c = 20; c <= 200; c += 45) {
+                FUZ_seq seqs[256];
+                size_t i, pos = 0;
+                for (i = 0; i < c; ++i) {
+                    seqs[i].litLength = (U32)(litRuns[a] + (i % 7) * 20);
+                    seqs[i].matchLength = (U32)(4 + (i % 3));
+                    seqs[i].offset = 1 + (U32)(FUZ_rand(&seed) % (pos + seqs[i].litLength));
+                    pos += seqs[i].litLength + seqs[i].matchLength;
+                }
+                if (pos + lastLits[b] > 120 KB) continue;
+                FUZ_bndCheck(seqs, c, lastLits[b], NULL, 0, &seed);
+            }
+        }
+    }
+    DISPLAYLEVEL(3, "OK \n");
 }
 
 /* The history can be a dictionary, which is the extDict, before the output. The fast loop copies a match
@@ -4401,6 +4513,12 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decompressBlockMaximumSize(testNb++);
 
     test_decompressStreamingOversizedBlock(testNb++);
+
+    test_decompressLiteralTailTransition(testNb++);
+
+    test_decompressOutputNearLiterals(testNb++);
+
+    test_decompressFastLoopRestarts(testNb++);
 
     test_decompressExtDictBoundaries(testNb++);
 

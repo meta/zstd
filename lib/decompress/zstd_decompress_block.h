@@ -36,10 +36,9 @@
 /* ZSTD_decompressBlock_internal() :
  * decompress block, starting at `src`,
  * into destination buffer `dst`.
- * All `dstCapacity` bytes of `dst` must be writable: the decoder may use the space
- * after the end of the block's output to store literals, so the caller must cap
- * `dstCapacity` if the memory after the block must be preserved (e.g. the extDict
- * of a ring buffer).
+ * The decoder may overwrite all `dstCapacity` bytes of `dst`: large literals are
+ * stored at the end of it. The caller must cap `dstCapacity` if the memory after
+ * the block must be preserved (e.g. the extDict of a ring buffer).
  * @return : decompressed block size,
  *           or an error code (which can be tested using ZSTD_isError())
  */

@@ -107,9 +107,14 @@ typedef struct {
     size_t ddictPtrCount;
 } ZSTD_DDictHashSet;
 
+/* Literals up to this size are stored in dctx->litBuffer. Larger literals are stored in dst. */
+#ifndef ZSTD_LITBUFFER_SIZE
+#  define ZSTD_LITBUFFER_SIZE (4 * 1024)
+#endif
+
 typedef enum {
     ZSTD_not_in_dst = 0,  /* Stored in litBuffer, or referenced directly in the compressed input */
-    ZSTD_in_dst = 1       /* Stored in dst (in memory after the current block's output) */
+    ZSTD_in_dst = 1       /* Stored at the end of the dstCapacity given to the block decoder */
 } ZSTD_litLocation_e;
 
 struct ZSTD_DCtx_s
@@ -187,7 +192,7 @@ struct ZSTD_DCtx_s
 
     /* workspace */
     ZSTD_litLocation_e litBufferLocation;
-    BYTE litBuffer[ZSTD_BLOCKSIZE_MAX + WILDCOPY_OVERLENGTH]; /* scratch buffer for literals that are not stored in dst */
+    BYTE litBuffer[ZSTD_LITBUFFER_SIZE + WILDCOPY_OVERLENGTH]; /* scratch buffer for small literals, and the end of large ones */
     BYTE headerBuffer[ZSTD_FRAMEHEADERSIZE_MAX];
 
     size_t oversizedDuration;

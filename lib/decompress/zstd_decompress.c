@@ -928,7 +928,7 @@ size_t ZSTD_insertBlock(ZSTD_DCtx* dctx, const void* blockStart, size_t blockSiz
  * @return : The number of bytes, starting at the beginning of a block's output,
  *           that the decoder is allowed to write while decompressing that block.
  *           This is blockSizeMax bytes of output plus slack for the decoder
- *           to write past the end of the block.
+ *           to write past the end of the block. Large literals are stored at its end.
  *           ZSTD_decompressContinue() never lets the decoder write outside of this
  *           space, so it also bounds the memory that is overwritten when decoding
  *           into a ring buffer, and is used to size that buffer.
@@ -1049,9 +1049,8 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
              *
              * This is important to set, even when the pointers are far enough
              * apart, because ZSTD_decompressBlock_internal() can decide to store
-             * literals in the output buffer, after the block it is decompressing.
-             * Since we don't want anything to overwrite our input, we have to tell
-             * ZSTD_decompressBlock_internal to never write past ip.
+             * literals at the end of the output space it is given. Since we don't
+             * want anything to overwrite our input, that space must end at ip.
              *
              * See ZSTD_allocateLiteralsBuffer() for reference.
              */
@@ -1435,8 +1434,7 @@ size_t ZSTD_decompressContinue(ZSTD_DCtx* dctx, void* dst, size_t dstCapacity, c
                 assert(dctx->isFrameDecompression == 1);
                 {   /* dst may be followed by the extDict of the window (e.g. in a ring buffer),
                      * which must not be overwritten. Don't let the decoder write more than
-                     * ZSTD_blockOutputSpace() bytes, which keeps it from storing literals
-                     * after the block.
+                     * ZSTD_blockOutputSpace() bytes, which is also where it stores large literals.
                      * See ZSTD_decodingBufferSize_internal() for the space that is available. */
                     size_t const blockSizeMax = dctx->fParams.blockSizeMax;
                     rSize = ZSTD_decompressBlock_internal(dctx, dst, MIN(dstCapacity, ZSTD_blockOutputSpace(blockSizeMax)), src, srcSize);
