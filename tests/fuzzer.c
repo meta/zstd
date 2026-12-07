@@ -2730,6 +2730,62 @@ static void test_decompressDDictHeader(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+static void test_decompressTinyDictionary(unsigned tnb)
+{
+    /* Raw content dictionaries have no minimum size, and one smaller than
+     * 8 bytes is always raw content, even if it starts with the magic number.
+     * Each frame is a single match that refers to the dictionary. */
+    static const BYTE frame1[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x20, 6, 0x35, 0, 0, 0, 1, 0, 0x0C, 0x0E, 0x08 };
+    static const BYTE frame7[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x20, 9, 0x35, 0, 0, 0, 1, 0, 0x17, 0x0E, 0x08 };
+    static const struct {
+        const char* dict; size_t dictSize;
+        const BYTE* frame; size_t frameSize;
+        const char* expected;
+    } tests[] = {
+        { "c", 1, frame1, sizeof(frame1), "cccccc" },
+        { "\x37\xA4\x30\xEC" "dfc", 7, frame7, sizeof(frame7), "\xEC" "dfc\xEC" "dfc\xEC" },
+    };
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    size_t n;
+    CHECK(dctx != NULL);
+
+    DISPLAYLEVEL(3, "test%3u : dictionaries smaller than 8 bytes are raw content : ", tnb);
+    for (n = 0; n < COUNTOF(tests); ++n) {
+        char dst[16];
+        size_t const dictSize = tests[n].dictSize;
+        size_t const expectedSize = strlen(tests[n].expected);
+        ZSTD_DDict* const ddict = ZSTD_createDDict(tests[n].dict, dictSize);
+        ZSTD_inBuffer in = { tests[n].frame, tests[n].frameSize, 0 };
+        ZSTD_outBuffer out = { dst, sizeof(dst), 0 };
+        CHECK(ddict != NULL);
+
+#define CHECK_DECODED(size) do { CHECK_EQ((size), expectedSize); CHECK_EQ(memcmp(dst, tests[n].expected, expectedSize), 0); } while (0)
+        /* The frame refers to the dictionary */
+        CHECK(ZSTD_isError(ZSTD_decompress(dst, sizeof(dst), tests[n].frame, tests[n].frameSize)));
+
+        /* Single-pass */
+        CHECK_DECODED(ZSTD_decompress_usingDict(dctx, dst, sizeof(dst), tests[n].frame, tests[n].frameSize, tests[n].dict, dictSize));
+        CHECK_DECODED(ZSTD_decompress_usingDDict(dctx, dst, sizeof(dst), tests[n].frame, tests[n].frameSize, ddict));
+
+        /* Streaming, which silently dropped the dictionary until v1.4.4 */
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_DCtx_loadDictionary(dctx, tests[n].dict, dictSize));
+        CHECK_EQ(ZSTD_decompressStream(dctx, &out, &in), 0);
+        CHECK_DECODED(out.pos);
+
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_DCtx_refPrefix(dctx, tests[n].dict, dictSize));
+        in.pos = out.pos = 0;
+        CHECK_EQ(ZSTD_decompressStream(dctx, &out, &in), 0);
+        CHECK_DECODED(out.pos);
+#undef CHECK_DECODED
+        ZSTD_freeDDict(ddict);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
+    ZSTD_freeDCtx(dctx);
+}
+
 static void FUZ_mdict_testOneShot(void)
 {
     ZSTD_DDict* const a = FUZ_mdict_createDict(1111, 'A');
@@ -4133,6 +4189,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decompressDDictHeader(testNb++);
 
     test_huffmanStreamsAgree(testNb++);
+
+    test_decompressTinyDictionary(testNb++);
 
     test_decoderPointerBoundaries(testNb++);
 

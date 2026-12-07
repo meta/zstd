@@ -1130,7 +1130,7 @@ ZSTDLIB_API size_t ZSTD_compress_usingDict(ZSTD_CCtx* ctx,
  *  Dictionary must be identical to the one used during compression.
  *  Note : This function loads the dictionary, resulting in significant startup delay.
  *         It's intended for a dictionary used only once.
- *  Note : When `dict == NULL || dictSize < 8` no dictionary is used.
+ *  Note : When `dict == NULL || dictSize == 0` no dictionary is used.
  *  Note : The streaming session of @dctx is reset first, as with
  *         ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only).
  *  Note : like ZSTD_decompress(), the whole `dst` buffer may be used as workspace. */
@@ -2977,7 +2977,7 @@ ZSTDLIB_STATIC_API size_t ZSTD_toFlushNow(ZSTD_CCtx* cctx);
  *     ZSTD_DCtx_reset(zds, ZSTD_reset_session_only);
  *     ZSTD_DCtx_loadDictionary(zds, dict, dictSize);
  *
- * note: no dictionary will be used if dict == NULL or dictSize < 8
+ * note: no dictionary will be used if dict == NULL or dictSize == 0
  */
 ZSTD_DEPRECATED("use ZSTD_DCtx_reset + ZSTD_DCtx_loadDictionary, see zstd.h for detailed instructions")
 ZSTDLIB_STATIC_API size_t ZSTD_initDStream_usingDict(ZSTD_DStream* zds, const void* dict, size_t dictSize);

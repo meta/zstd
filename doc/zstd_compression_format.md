@@ -16,7 +16,7 @@ Distribution of this document is unlimited.
 
 ### Version
 
-0.4.6 (2026-12-02)
+0.4.7 (2026-12-02)
 
 
 Introduction
@@ -1480,7 +1480,7 @@ Dictionary Format
 -----------------
 
 Zstandard is compatible with "raw content" dictionaries,
-free of any format restriction, except that they must be at least 8 bytes.
+free of any format restriction.
 These dictionaries function as if they were just the `Content` part
 of a formatted dictionary.
 
@@ -1749,6 +1749,7 @@ or at least provide a meaningful error code explaining for which reason it canno
 
 Version changes
 ---------------
+- 0.4.7 : raw content dictionaries have no minimum size, a dictionary smaller than 8 bytes is always raw content
 - 0.4.6 : clarifications for Window_Size: offsets equal to Window_Size are allowed, and the dictionary is dropped once Window_Size bytes have been decoded
 - 0.4.5 : minor clarification regarding Block_Maximum_Size
 - 0.4.4 : minor clarification for block size
