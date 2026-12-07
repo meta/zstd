@@ -137,7 +137,7 @@ void ZSTD_ldm_adjustParameters(ldmParams_t* params,
     if (params->hashRateLog == 0) {
         if (params->hashLog > 0) {
             /* if params->hashLog is set, derive hashRateLog from it */
-            assert(params->hashLog <= ZSTD_HASHLOG_MAX);
+            assert(params->hashLog <= ZSTD_LDM_HASHLOG_MAX);
             if (params->windowLog > params->hashLog) {
                 params->hashRateLog = params->windowLog - params->hashLog;
             }
@@ -151,7 +151,7 @@ void ZSTD_ldm_adjustParameters(ldmParams_t* params,
         if (params->windowLog <= params->hashRateLog) {
             params->hashLog = ZSTD_HASHLOG_MIN;
         } else {
-            params->hashLog = BOUNDED(ZSTD_HASHLOG_MIN, params->windowLog - params->hashRateLog, ZSTD_HASHLOG_MAX);
+            params->hashLog = BOUNDED(ZSTD_HASHLOG_MIN, params->windowLog - params->hashRateLog, ZSTD_LDM_HASHLOG_MAX);
         }
     }
     if (params->minMatchLength == 0) {
