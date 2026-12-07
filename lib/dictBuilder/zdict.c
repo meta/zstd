@@ -872,6 +872,7 @@ size_t ZDICT_finalizeDictionary(void* dictBuffer, size_t dictBufferCapacity,
     /* The final dictionary content must be at least as large as the largest repcode */
     size_t const minContentSize = (size_t)ZDICT_maxRep(repStartValue);
     size_t paddingSize;
+    const BYTE* dictContent = (const BYTE*)customDictContent;
 
     /* check conditions */
     DEBUGLOG(4, "ZDICT_finalizeDictionary");
@@ -901,7 +902,9 @@ size_t ZDICT_finalizeDictionary(void* dictBuffer, size_t dictBufferCapacity,
 
     /* Shrink the content size if it doesn't fit in the buffer */
     if (hSize + dictContentSize > dictBufferCapacity) {
-        dictContentSize = dictBufferCapacity - hSize;
+        size_t const newContentSize = dictBufferCapacity - hSize;
+        dictContent += dictContentSize - newContentSize;
+        dictContentSize = newContentSize;
     }
 
     /* Pad the dictionary content with zeros if it is too small */
@@ -932,7 +935,7 @@ size_t ZDICT_finalizeDictionary(void* dictBuffer, size_t dictBufferCapacity,
          * do this before any other writes into the output buffer.
          * Then copy the header & padding into the output buffer.
          */
-        memmove(outDictContent, customDictContent, dictContentSize);
+        memmove(outDictContent, dictContent, dictContentSize);
         memcpy(outDictHeader, header, hSize);
         memset(outDictPadding, 0, paddingSize);
 

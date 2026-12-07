@@ -445,10 +445,13 @@ static size_t ZSTD_frameHeaderSize_internal(const void* src, size_t srcSize, ZST
 
 /** ZSTD_frameHeaderSize() :
  *  srcSize must be >= ZSTD_frameHeaderSize_prefix.
- * @return : size of the Frame Header,
+ * @return : size of the Frame Header (ZSTD_SKIPPABLEHEADERSIZE for a skippable frame),
  *           or an error code (if srcSize is too small) */
 size_t ZSTD_frameHeaderSize(const void* src, size_t srcSize)
 {
+    RETURN_ERROR_IF(srcSize < ZSTD_FRAMEHEADERSIZE_PREFIX(ZSTD_f_zstd1), srcSize_wrong, "");
+    if (ZSTD_isSkippableFrame(src, srcSize))
+        return ZSTD_SKIPPABLEHEADERSIZE;  /* magic number + frame size */
     return ZSTD_frameHeaderSize_internal(src, srcSize, ZSTD_f_zstd1);
 }
 
@@ -1009,6 +1012,8 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
         ip += ZSTD_blockHeaderSize;
         remainingSrcSize -= ZSTD_blockHeaderSize;
         RETURN_ERROR_IF(cBlockSize > remainingSrcSize, srcSize_wrong, "");
+        /* An RLE block's compressed size is 1 byte, whatever size it regenerates */
+        RETURN_ERROR_IF(cBlockSize > dctx->fParams.blockSizeMax, corruption_detected, "Block Size Exceeds Maximum");
 
         if (ip >= op && ip < oBlockEnd) {
             /* We are decompressing in-place. Limit the output pointer so that we
@@ -1527,11 +1532,11 @@ ZSTD_loadDEntropy(ZSTD_entropyDTables_t* entropy,
         /* in minimal huffman, we always use X1 variants */
         size_t const hSize = HUF_readDTableX1_wksp(entropy->hufTable,
                                                 dictPtr, dictEnd - dictPtr,
-                                                workspace, workspaceSize, /* flags */ 0);
+                                                workspace, workspaceSize, HUF_flags_allowLongCodes);
 #else
         size_t const hSize = HUF_readDTableX2_wksp(entropy->hufTable,
                                                 dictPtr, (size_t)(dictEnd - dictPtr),
-                                                workspace, workspaceSize, /* flags */ 0);
+                                                workspace, workspaceSize, HUF_flags_allowLongCodes);
 #endif
         RETURN_ERROR_IF(HUF_isError(hSize), dictionary_corrupted, "");
         dictPtr += hSize;

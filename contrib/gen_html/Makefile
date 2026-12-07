@@ -13,6 +13,7 @@ CXXFLAGS += $(MOREFLAGS)
 FLAGS   = $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS)
 
 ZSTDAPI = ../../lib/zstd.h
+ZSTDERRORS = ../../lib/zstd_errors.h
 ZSTDMANUAL = ../../doc/zstd_manual.html
 LIBVER_MAJOR_SCRIPT:=`sed -n '/define ZSTD_VERSION_MAJOR/s/.*[[:blank:]]\([0-9][0-9]*\).*/\1/p' < $(ZSTDAPI)`
 LIBVER_MINOR_SCRIPT:=`sed -n '/define ZSTD_VERSION_MINOR/s/.*[[:blank:]]\([0-9][0-9]*\).*/\1/p' < $(ZSTDAPI)`
@@ -38,9 +39,9 @@ all: manual
 gen_html: gen_html.cpp
 	$(CXX) $(FLAGS) $^ -o $@$(EXT)
 
-$(ZSTDMANUAL): gen_html $(ZSTDAPI)
+$(ZSTDMANUAL): gen_html $(ZSTDAPI) $(ZSTDERRORS)
 	echo "Update zstd manual in /doc"
-	./gen_html$(EXT) $(LIBVER) $(ZSTDAPI) $(ZSTDMANUAL)
+	./gen_html$(EXT) $(LIBVER) $(ZSTDAPI) $(ZSTDMANUAL) $(ZSTDERRORS)
 
 .PHONY: manual
 manual: gen_html $(ZSTDMANUAL)

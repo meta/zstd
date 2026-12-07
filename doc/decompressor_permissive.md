@@ -45,6 +45,87 @@ corruption error. A formatted dictionary containing one is rejected when it is
 loaded for decompression or compression.
 
 
+RLE block larger than `Block_Maximum_Size` when `Window_Size` is 0
+-------------------------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 2000 0300 0061`
+
+`Block_Maximum_Size` applies to both the decompressed size and the compressed
+size of a block. The compressed size of an RLE block is 1 byte, whatever size
+it regenerates. A single-segment frame with a `Frame_Content_Size` of 0 has a
+`Window_Size` and a `Block_Maximum_Size` of 0, so it can only hold blocks
+without content. The example frame has an RLE block that regenerates 0 bytes,
+but whose 1 byte of content is larger than `Block_Maximum_Size`.
+
+The one-shot decompressor up to v1.6.0 only compared the regenerated size of
+each block to `Block_Maximum_Size`, and accepted this frame. The streaming
+decompressor rejected it when it received the input in small pieces, because it
+also compared the compressed size.
+
+In newer versions, all decompression APIs compare both sizes.
+
+Huffman-coded streams that are not exactly consumed
+---------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 0000 bd01 0006 d40c 8121 0a00 0b00 0b00 ffff ffff ffff ffff ff01 ffff ffff ffff ffff ffff 01ff ffff ffff ffff ffff ff01 ffff ffff ffff ffff ffff 0100`
+
+A Huffman-coded stream must be entirely and exactly consumed: the decoder
+reaches the beginning of the stream with all its bits consumed (RFC 8878,
+section 4.2.2). The basic decoders check this, but two faster ones
+did not:
+
+- The fast decoder of 4 streams (used when each stream is 8 bytes or more, in C
+  or in assembly) only checked that each stream produced its number of literals.
+  A stream with more bits than needed, or fewer, was accepted, and the decoder
+  could read the bits that precede the stream. A last byte of zero, which has no
+  end mark, was accepted too. The example frame has a stream with the bits of 72
+  literals, from which 80 literals are decoded.
+- The decoder of two symbols at a time did not know the length of the first
+  symbol of its last table entry, which has the length of two symbols. For the
+  last literal of a stream, it set the number of consumed bits to its maximum
+  instead of checking it. A stream that was too short or too long for this
+  literal was accepted.
+
+The reference decompressor up to v1.6.0 accepts all these streams.
+
+In newer versions, every Huffman decoder requires each stream to be exactly
+consumed.
+
+
+Huffman codes of 12 bits
+------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: Yes, up to v1.6.0, only when compressing with a dictionary made by the zstd v0.7 dictionary trainer, which can have a Huffman table with codes of 12 bits
+
+**Example Frame**: `28b5 2ffd 0000 6500 0042 0002 8bcb a987 6543 211f 00`
+
+The maximum code length of a Huffman table is 11 bits (RFC 8878, section 4.2.1:
+"This specification limits the maximum code length to 11 bits"). The example
+frame has a Huffman table with codes of 1 to 12 bits.
+
+The reference decompressor up to v1.6.0 accepted Huffman tables with codes of
+12 bits, and decoded them correctly.
+
+In newer versions, a Huffman table with codes of 12 bits in a frame is a
+corruption error.
+
+A dictionary can still have a Huffman table with codes of 12 bits, because the
+zstd v0.7 dictionary trainer made them. The decompressor explicitly accepts such
+a dictionary, and decodes frames that reuse its table, in any block. The
+compressor also accepts such a dictionary, but it does not reuse the table, so
+the frames that it makes are valid.
+
+
 Matches into a formatted dictionary header
 ------------------------------------------
 

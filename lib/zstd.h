@@ -8,6 +8,14 @@
  * You may select, at your option, one of the above-listed licenses.
  */
 
+/* The clang module libzstd (lib/module.modulemap, used by the Swift package)
+ * always exposes the static-only API: a module map can't define macros. */
+#if defined(__building_module)
+#  if __building_module(libzstd) && !defined(ZSTD_STATIC_LINKING_ONLY)
+#    define ZSTD_STATIC_LINKING_ONLY
+#  endif
+#endif
+
 #ifndef ZSTD_H_235446
 #define ZSTD_H_235446
 
@@ -1712,7 +1720,7 @@ ZSTDLIB_STATIC_API unsigned long long ZSTD_decompressBound(const void* src, size
 
 /*! ZSTD_frameHeaderSize() :
  *  srcSize must be large enough, aka >= ZSTD_FRAMEHEADERSIZE_PREFIX.
- * @return : size of the Frame Header,
+ * @return : size of the Frame Header (ZSTD_SKIPPABLEHEADERSIZE for a skippable frame),
  *           or an error code (if srcSize is too small) */
 ZSTDLIB_STATIC_API size_t ZSTD_frameHeaderSize(const void* src, size_t srcSize);
 
@@ -3355,7 +3363,7 @@ ZSTDLIB_STATIC_API ZSTD_nextInputType_e ZSTD_nextInputType(ZSTD_DCtx* dctx);
  * This is mainly used for Zstd's determinism test suite, which is only
  * run when this function returns 1.
  */
-ZSTDLIB_API int ZSTD_isDeterministicBuild(void);
+ZSTDLIB_STATIC_API int ZSTD_isDeterministicBuild(void);
 
 
 /* ========================================= */
