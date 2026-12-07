@@ -738,7 +738,7 @@ static void test_decompressHuffmanTable(unsigned tnb)
                     + dictionaryContentSize];
     unsigned counts[HUF_SYMBOLVALUE_MAX + 1] = { 0 };
     HUF_CREATE_STATIC_CTABLE(ctable, HUF_SYMBOLVALUE_MAX);
-    HUF_CREATE_STATIC_DTABLEX2(dtable, HUF_TABLELOG_MAX);
+    HUF_CREATE_STATIC_DTABLEX2(dtable, HUF_TABLELOG_ABSOLUTEMAX);
     U64 workspace[HUF_WORKSPACE_SIZE_U64];
     ZSTD_DCtx* const dctx = ZSTD_createDCtx();
     ZSTD_DDict* ddict;
@@ -2082,7 +2082,9 @@ static size_t FUZ_writeNCount(BYTE* dst, size_t capacity,
  * uninitialized. An absent symbol at the maximum table log costs tableLog+1,
  * which is not below the frequency scale, and a Huffman table deeper than 11
  * bits is likewise too deep for the scale. Both tripped an assert and, in
- * release builds, made an invalid shift (#4681).
+ * release builds, made an invalid shift (#4681). The compressor no longer
+ * reuses a Huffman table deeper than 11 bits, so the Huffman table here is the
+ * deepest it can build.
  *
  * The dictionary is hand-built to follow the format, rather than trained, so
  * the test does not depend on dictionary training. The only observable
@@ -2104,7 +2106,7 @@ static void test_optimalParserDictEntropy(unsigned tnb)
     DISPLAYLEVEL(3, "test%3u : optimal parser with sparse dictionary entropy tables : ", tnb);
     CHECK(cctx != NULL && dctx != NULL);
 
-    /* Dictionary: magic, ID, skewed 12-bit Huffman table with every literal
+    /* Dictionary: magic, ID, skewed 11-bit Huffman table with every literal
      * present, FSE tables at the maximum table log with symbol 1 absent
      * (offset: symbols 0-MaxOff, ML & LL: symbols 0-2 only), repcodes, and
      * content. */
@@ -2116,9 +2118,9 @@ static void test_optimalParserDictEntropy(unsigned tnb)
         size_t n;
         for (i = 0; i <= MaxLit; ++i)
             counts[i] = i < 16 ? 1U << (16 - i) : 1;
-        CHECK_Z(HUF_buildCTable_wksp(hufTable, counts, MaxLit, 12, workspace, sizeof(workspace)));
+        CHECK_Z(HUF_buildCTable_wksp(hufTable, counts, MaxLit, LitHufLog, workspace, sizeof(workspace)));
         CHECK_VAR(n, HUF_writeCTable_wksp(dict + pos, sizeof(dict) - pos,
-                    hufTable, MaxLit, 12, workspace, sizeof(workspace)));
+                    hufTable, MaxLit, LitHufLog, workspace, sizeof(workspace)));
         pos += n;
     }
     pos += FUZ_writeNCount(dict + pos, sizeof(dict) - pos, MaxOff, OffFSELog);
@@ -2287,6 +2289,30 @@ static void test_dictionaryRepcodesAfterOverflow(BYTE* dict, size_t headerSize)
     free(compressed);
 }
 #endif
+
+static void test_finalizeDictionaryTruncationKeepsSuffix(void)
+{
+    unsigned char content[101], samples[8 * 1024], dst[256];
+    size_t samplesSizes[8];
+    size_t i, j, result, headerSize, kept;
+    ZDICT_params_t params = { 0, 0, 32768 };
+
+    for (i = 0; i < sizeof(content); ++i)
+        content[i] = (unsigned char)(i * 37 + 11);
+    for (i = 0; i < 8; ++i) {
+        samplesSizes[i] = 1024;
+        for (j = 0; j < 1024; ++j)
+            samples[i * 1024 + j] = (unsigned char)(32 + ((j * 7 + i * 13) % 95));
+    }
+    result = ZDICT_finalizeDictionary(dst, sizeof(dst), content, sizeof(content),
+                                      samples, samplesSizes, 8, params);
+    CHECK(!ZDICT_isError(result));
+    headerSize = ZDICT_getDictHeaderSize(dst, result);
+    CHECK(!ZDICT_isError(headerSize) && headerSize <= result);
+    kept = result - headerSize;
+    CHECK(kept > 0 && kept < sizeof(content));
+    CHECK(memcmp(dst + headerSize, content + sizeof(content) - kept, kept) == 0);
+}
 
 static void test_largeDictionaryRepcodes(const void* dict, size_t dictSize)
 {
@@ -3647,6 +3673,95 @@ static void FUZ_checkHufBoundaries(HUF_DTable* dtable, HUF_CElt const* ctable)
     }
 }
 
+/* Every Huffman decoder must reject a stream that is not exactly consumed
+ * (RFC 8878, section 4.2.2), so all of them must agree with the traditional
+ * decoder of one symbol at a time, on valid and on corrupted streams.
+ * See also tests/fuzz/huf_decompress.c. */
+static void test_huffmanStreamsAgree(unsigned tnb)
+{
+    static const BYTE header[] = { 0x81, 0x21 };   /* 3 symbols, with 1, 2 and 2 bits */
+    HUF_CREATE_STATIC_CTABLE(ctable, HUF_SYMBOLVALUE_MAX);
+#ifndef HUF_FORCE_DECOMPRESS_X2
+    HUF_CREATE_STATIC_DTABLEX1(dtable1, HUF_TABLELOG_MAX);
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+    HUF_CREATE_STATIC_DTABLEX2(dtable2, HUF_TABLELOG_MAX);
+#endif
+    U64 workspace[HUF_WORKSPACE_SIZE_U64];
+    BYTE src[200];
+    BYTE compressed[300];
+    BYTE decoded[2][sizeof(src)];
+    int const bmi2 = ZSTD_cpuSupportsBmi2() ? HUF_flags_bmi2 : 0;
+    /* The first decoder is the reference: the traditional X1 decoder, or the
+     * traditional X2 decoder when only X2 is compiled in. */
+    struct { const HUF_DTable* table; int flags; } const decoders[] = {
+#ifndef HUF_FORCE_DECOMPRESS_X2
+        { dtable1, bmi2 | HUF_flags_disableFast | HUF_flags_disableAsm },
+        { dtable1, bmi2 },
+        { dtable1, bmi2 | HUF_flags_disableAsm },
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+        { dtable2, bmi2 | HUF_flags_disableFast | HUF_flags_disableAsm },
+        { dtable2, bmi2 },
+        { dtable2, bmi2 | HUF_flags_disableAsm },
+#endif
+    };
+    unsigned maxSymbol = HUF_SYMBOLVALUE_MAX;
+    unsigned hasZero;
+    size_t srcSize, i;
+
+    DISPLAYLEVEL(3, "test%3u : Huffman decoders consume streams exactly : ", tnb);
+    CHECK_Z(HUF_readCTable(ctable, &maxSymbol, header, sizeof(header), &hasZero));
+#ifndef HUF_FORCE_DECOMPRESS_X2
+    CHECK_EQ(HUF_readDTableX1_wksp(dtable1, header, sizeof(header), workspace, sizeof(workspace), 0), sizeof(header));
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+    CHECK_EQ(HUF_readDTableX2_wksp(dtable2, header, sizeof(header), workspace, sizeof(workspace), 0), sizeof(header));
+#endif
+    for (i = 0; i < sizeof(src); ++i) src[i] = (BYTE)(((i * 7) ^ (i >> 2)) % 3);
+
+    for (srcSize = 188; srcSize < sizeof(src); ++srcSize) {
+        size_t const cSize = HUF_compress4X_usingCTable(compressed, sizeof(compressed), src, srcSize, ctable, 0);
+        unsigned variant;
+        CHECK_Z(cSize);
+        CHECK(cSize != 0);
+        for (variant = 0; variant < 15; ++variant) {
+            /* Variants 3 and up corrupt the last byte of stream (variant - 3) % 4 */
+            unsigned const stream = (variant - 3) % 4;
+            size_t lastByte = cSize - 1;
+            size_t dstSize = srcSize;
+            BYTE saved;
+            size_t reference = 0;
+            if (variant >= 3 && stream < 3) {
+                unsigned j;
+                for (lastByte = 5, j = 0; j <= stream; ++j) lastByte += MEM_readLE16(compressed + 2 * j);
+            }
+            saved = compressed[lastByte];
+            switch (variant < 3 ? variant : 3 + (variant - 3) / 4) {
+            case 1: dstSize = srcSize + 1; break;                           /* one symbol too few in the streams */
+            case 2: dstSize = srcSize - 1; break;                           /* one symbol too many in the streams */
+            case 3: compressed[lastByte] = 0; break;                        /* no end mark */
+            case 4: compressed[lastByte] = (BYTE)(compressed[lastByte] << 1 | 1); break;   /* an extra bit */
+            case 5: compressed[lastByte] >>= 1; break;                      /* a missing bit */
+            default: break;                                                 /* valid */
+            }
+            for (i = 0; i < COUNTOF(decoders); ++i) {
+                size_t const r = HUF_decompress4X_usingDTable(decoded[i != 0], dstSize, compressed, cSize, decoders[i].table, decoders[i].flags);
+                if (i == 0) {
+                    reference = r;
+                    if (variant == 0) CHECK_EQ(r, srcSize);
+                    if (variant == 0) CHECK(!memcmp(decoded[0], src, srcSize));
+                } else {
+                    CHECK_EQ(HUF_isError(r), HUF_isError(reference));
+                    if (!HUF_isError(r)) CHECK(!memcmp(decoded[0], decoded[1], dstSize));
+                }
+            }
+            compressed[lastByte] = saved;
+        }
+    }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_decoderPointerBoundaries(unsigned tnb)
 {
     static const BYTE emptyFrame[] = {
@@ -3734,18 +3849,122 @@ static void test_decoderPointerBoundaries(unsigned tnb)
         unsigned hasZeroWeights = 0;
         CHECK_EQ(HUF_readCTable(ctable, &maxSymbolValue, header, sizeof(header), &hasZeroWeights), sizeof(header));
 #ifndef HUF_FORCE_DECOMPRESS_X2
-        {   HUF_CREATE_STATIC_DTABLEX1(dtable, HUF_TABLELOG_MAX);
+        {   HUF_CREATE_STATIC_DTABLEX1(dtable, HUF_TABLELOG_ABSOLUTEMAX);
             CHECK_EQ(HUF_readDTableX1_wksp(dtable, header, sizeof(header), workspace, sizeof(workspace), 0), sizeof(header));
             FUZ_checkHufBoundaries(dtable, ctable);
         }
 #endif
 #ifndef HUF_FORCE_DECOMPRESS_X1
-        {   HUF_CREATE_STATIC_DTABLEX2(dtable, HUF_TABLELOG_MAX);
+        {   HUF_CREATE_STATIC_DTABLEX2(dtable, HUF_TABLELOG_ABSOLUTEMAX);
             CHECK_EQ(HUF_readDTableX2_wksp(dtable, header, sizeof(header), workspace, sizeof(workspace), 0), sizeof(header));
             FUZ_checkHufBoundaries(dtable, ctable);
         }
 #endif
     }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
+/* RFC 8878, section 4.2.1: "This specification limits the maximum code length to 11 bits." */
+static void test_huffmanCodeLength(unsigned tnb)
+{
+    /* Tree descriptions with 4-bit weights 11, 10, ..., 1 and 12, 11, ..., 1, followed
+     * by an implicit last weight of 1: codes of 1 to 11 bits, and of 1 to 12 bits. */
+    static const BYTE trees[2][7] = {
+        { 0x8a, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10 },
+        { 0x8b, 0xcb, 0xa9, 0x87, 0x65, 0x43, 0x21 } };
+    /* Frame: a last compressed block with 4 literals in one stream (the tree, then the
+     * bits 1111: the symbol 0, which has a code of 1 bit, 4 times) and no sequences. */
+    static const BYTE frameHeader[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00, 0x65, 0x00, 0x00, 0x42, 0x00, 0x02 };
+    static const BYTE frameFooter[] = { 0x1f, 0x00 };
+    /* Frame: two blocks, each with 4 literals in one stream and no sequences, that
+     * reuse the Huffman tree of the dictionary (no tree description): 8 times symbol 0. */
+    static const BYTE reuseFrame[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00,
+                                       0x2C, 0x00, 0x00, 0x43, 0x40, 0x00, 0x1f, 0x00,
+                                       0x2D, 0x00, 0x00, 0x43, 0x40, 0x00, 0x1f, 0x00 };
+    /* Dictionary: the tree, valid FSE tables, repcodes, and 16 bytes of content. */
+    static const BYTE dictHeader[] = { 0x37, 0xA4, 0x30, 0xEC, 0x00, 0x00, 0x00, 0x00 };   /* no dictionary ID */
+    static const BYTE dictFooter[] = { 0x10, 0x3f, 0x10, 0x3f, 0x10, 0x3f,
+                                       1, 0, 0, 0, 4, 0, 0, 0, 8, 0, 0, 0,
+                                       'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A' };
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    int tree;
+
+    CHECK(cctx != NULL && dctx != NULL);
+    DISPLAYLEVEL(3, "test%3u : Huffman codes are at most 11 bits in frames : ", tnb);
+    for (tree = 0; tree < 2; ++tree) {
+        int const valid = (tree == 0);
+        BYTE frame[sizeof(frameHeader) + sizeof(trees[0]) + sizeof(frameFooter)];
+        BYTE dict[sizeof(dictHeader) + sizeof(trees[0]) + sizeof(dictFooter)];
+        BYTE dst[8];
+        size_t dSize;
+        ZSTD_DDict* ddict;
+        ZSTD_CDict* cdict;
+
+        /* In a frame */
+        memcpy(frame, frameHeader, sizeof(frameHeader));
+        memcpy(frame + sizeof(frameHeader), trees[tree], sizeof(trees[0]));
+        memcpy(frame + sizeof(frameHeader) + sizeof(trees[0]), frameFooter, sizeof(frameFooter));
+        dSize = ZSTD_decompress(dst, sizeof(dst), frame, sizeof(frame));
+        if (valid) {
+            CHECK_EQ(dSize, 4);
+            CHECK_EQ(memcmp(dst, "\0\0\0\0", 4), 0);
+        } else {
+            CHECK_EQ(ZSTD_getErrorCode(dSize), ZSTD_error_corruption_detected);
+        }
+
+        /* In a dictionary, which can have a 12-bit tree, for decompression and for
+         * compression. Frames can reuse the tree in several blocks, but the compressor
+         * must not do it, or they could not be decoded without the dictionary. */
+        memcpy(dict, dictHeader, sizeof(dictHeader));
+        memcpy(dict + sizeof(dictHeader), trees[tree], sizeof(trees[0]));
+        memcpy(dict + sizeof(dictHeader) + sizeof(trees[0]), dictFooter, sizeof(dictFooter));
+        ddict = ZSTD_createDDict(dict, sizeof(dict));
+        cdict = ZSTD_createCDict(dict, sizeof(dict), 1);
+        CHECK(ddict != NULL && cdict != NULL);
+        ZSTD_freeDDict(ddict);
+        CHECK_EQ(ZSTD_decompress_usingDict(dctx, dst, sizeof(dst), reuseFrame, sizeof(reuseFrame), dict, sizeof(dict)), 8);
+        CHECK_EQ(memcmp(dst, "\0\0\0\0\0\0\0\0", 8), 0);
+        if (!valid) {
+            BYTE src[3000];
+            BYTE compressed[ZSTD_COMPRESSBOUND(sizeof(src))];
+            BYTE decoded[sizeof(src)];
+            size_t cSize;
+            unsigned seed = 1;
+            size_t i;
+            for (i = 0; i < sizeof(src); ++i) {   /* only the 13 symbols of the tree */
+                seed = seed * 1103515245u + 12345u;
+                src[i] = (BYTE)((seed >> 16) % 13);
+            }
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_maxBlockSize, 1024));   /* 3 blocks */
+            CHECK_Z(ZSTD_CCtx_refCDict(cctx, cdict));
+            CHECK_VAR(cSize, ZSTD_compress2(cctx, compressed, sizeof(compressed), src, sizeof(src)));
+            CHECK_EQ(ZSTD_decompress(decoded, sizeof(decoded), compressed, cSize), sizeof(src));
+            CHECK_EQ(memcmp(decoded, src, sizeof(src)), 0);
+        }
+        ZSTD_freeCDict(cdict);
+
+        /* In a decoding table, which can have 12 bits: only reading the tree is limited. */
+        {   U32 workspace[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];
+            int allowLongCodes;
+            for (allowLongCodes = 0; allowLongCodes < 2; ++allowLongCodes) {
+                int const flags = allowLongCodes ? HUF_flags_allowLongCodes : 0;
+                int const expectError = !valid && !allowLongCodes;
+#ifndef HUF_FORCE_DECOMPRESS_X2
+                {   HUF_CREATE_STATIC_DTABLEX1(dtableX1, HUF_TABLELOG_ABSOLUTEMAX);
+                    CHECK_EQ(HUF_isError(HUF_readDTableX1_wksp(dtableX1, trees[tree], sizeof(trees[0]), workspace, sizeof(workspace), flags)) != 0, expectError);
+                }
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+                {   HUF_CREATE_STATIC_DTABLEX2(dtableX2, HUF_TABLELOG_ABSOLUTEMAX);
+                    CHECK_EQ(HUF_isError(HUF_readDTableX2_wksp(dtableX2, trees[tree], sizeof(trees[0]), workspace, sizeof(workspace), flags)) != 0, expectError);
+                }
+#endif
+            }
+        }
+    }
+    ZSTD_freeCCtx(cctx);
+    ZSTD_freeDCtx(dctx);
     DISPLAYLEVEL(3, "OK \n");
 }
 
@@ -3834,7 +4053,11 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
     test_decompressDDictHeader(testNb++);
 
+    test_huffmanStreamsAgree(testNb++);
+
     test_decoderPointerBoundaries(testNb++);
+
+    test_huffmanCodeLength(testNb++);
 
     test_decompressSplitLitBuffer(testNb++);
 
@@ -6087,7 +6310,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
         {   size_t const dictCapacity = 16 KB;
             void* const coverDict = malloc(dictCapacity);
             unsigned const dValues[2] = { 8, 16 };  /* COVER_cmp8() and COVER_cmp() */
-            XXH64_hash_t const expectedHash[2] = { 0x77EB0C1D595FF7A3ULL, 0xE02EC0FD3A5BBF6DULL };
+            XXH64_hash_t const expectedHash[2] = { 0xEB65A69F477627E9ULL, 0xDEE361B685E0019BULL };
             unsigned dIdx;
             if (coverDict==NULL) goto _output_error;
             RDG_genBuffer(decodedBuffer, totalSampleSize, 0.5, 0.05, 1);  /* low-entropy: many repeated dmers */
@@ -6178,6 +6401,10 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
         DISPLAYLEVEL(3, "test%3i : Dictionary creation errors : ", testNb++);
         test_dictionaryLoadErrors(dictBuffer, dictSize);
+        DISPLAYLEVEL(3, "OK \n");
+
+        DISPLAYLEVEL(3, "test%3i : ZDICT_finalizeDictionary keeps content suffix when truncated : ", testNb++);
+        test_finalizeDictionaryTruncationKeepsSuffix();
         DISPLAYLEVEL(3, "OK \n");
 
         DISPLAYLEVEL(3, "test%3i : Large dictionary repcodes : ", testNb++);
@@ -7960,6 +8187,11 @@ static int basicUnitTests(U32 const seed, double compressibility)
             assert(skippableFrameSize >= ZSTD_SKIPPABLEHEADERSIZE);
             CHECK(zfh.frameContentSize == skippableFrameSize - ZSTD_SKIPPABLEHEADERSIZE);
         }
+        DISPLAYLEVEL(3, "OK \n");
+
+        DISPLAYLEVEL(3, "test%3i : ZSTD_frameHeaderSize on skippable frame : ", testNb++);
+        CHECK_EQ(ZSTD_frameHeaderSize(skippableFrame, skippableFrameSize), ZSTD_SKIPPABLEHEADERSIZE);
+        CHECK_EQ(ZSTD_frameHeaderSize(skippableFrame, ZSTD_FRAMEHEADERSIZE_PREFIX(ZSTD_f_zstd1)), ZSTD_SKIPPABLEHEADERSIZE);
         DISPLAYLEVEL(3, "OK \n");
     }
 

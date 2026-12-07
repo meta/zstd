@@ -34,11 +34,11 @@ const char* HUF_getErrorName(size_t code);  /**< provides error code string (use
 #define HUF_WORKSPACE_SIZE_U64 (HUF_WORKSPACE_SIZE / sizeof(U64))
 
 /* *** Constants *** */
-#define HUF_TABLELOG_MAX      12      /* max runtime value of tableLog (due to static allocation); can be modified up to HUF_TABLELOG_ABSOLUTEMAX */
+#define HUF_TABLELOG_MAX      11      /* max length of a Huffman code, and thus max tableLog of a Huffman tree description in a frame (RFC 8878, section 4.2.1) */
 #define HUF_TABLELOG_DEFAULT  11      /* default tableLog value when none specified */
 #define HUF_SYMBOLVALUE_MAX  255
 
-#define HUF_TABLELOG_ABSOLUTEMAX  12  /* absolute limit of HUF_MAX_TABLELOG. Beyond that value, code does not work */
+#define HUF_TABLELOG_ABSOLUTEMAX  12  /* max tableLog of a decoding table (due to static allocation), and of a tree description in a dictionary (see HUF_flags_allowLongCodes) */
 #if (HUF_TABLELOG_MAX > HUF_TABLELOG_ABSOLUTEMAX)
 #  error "HUF_TABLELOG_MAX is too large !"
 #endif
@@ -107,7 +107,13 @@ typedef enum {
      * If set: Don't use the fast decoding loop, always use the fallback decoding loop.
      * If unset: Use the fast decoding loop when possible.
      */
-    HUF_flags_disableFast = (1 << 5)
+    HUF_flags_disableFast = (1 << 5),
+    /**
+     * If set: When reading a tree description, accept codes of up to HUF_TABLELOG_ABSOLUTEMAX bits.
+     * If unset: Limit codes to HUF_TABLELOG_MAX bits, as the format requires.
+     * Used to read dictionaries, since the zstd v0.7 dictionary trainer made some with 12 bit codes.
+     */
+    HUF_flags_allowLongCodes = (1 << 6)
 } HUF_flags_e;
 
 
@@ -178,7 +184,7 @@ size_t HUF_readStats(BYTE* huffWeight, size_t hwSize,
  * 4-byte aligned and its size must be >= HUF_READ_STATS_WORKSPACE_SIZE.
  * If the CPU has BMI2 support, pass bmi2=1, otherwise pass bmi2=0.
  */
-#define HUF_READ_STATS_WORKSPACE_SIZE_U32 FSE_DECOMPRESS_WKSP_SIZE_U32(6, HUF_TABLELOG_MAX-1)
+#define HUF_READ_STATS_WORKSPACE_SIZE_U32 FSE_DECOMPRESS_WKSP_SIZE_U32(6, HUF_TABLELOG_ABSOLUTEMAX-1)
 #define HUF_READ_STATS_WORKSPACE_SIZE (HUF_READ_STATS_WORKSPACE_SIZE_U32 * sizeof(unsigned))
 size_t HUF_readStats_wksp(BYTE* huffWeight, size_t hwSize,
                           U32* rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
@@ -226,8 +232,8 @@ U32 HUF_selectDecoder (size_t dstSize, size_t cSrcSize);
  *  The minimum workspace size for the `workSpace` used in
  *  HUF_readDTableX1_wksp() and HUF_readDTableX2_wksp().
  *
- *  The space used depends on HUF_TABLELOG_MAX, ranging from ~1500 bytes when
- *  HUF_TABLE_LOG_MAX=12 to ~1850 bytes when HUF_TABLE_LOG_MAX=15.
+ *  The space used depends on HUF_TABLELOG_ABSOLUTEMAX, ranging from ~1500 bytes when
+ *  HUF_TABLELOG_ABSOLUTEMAX=12 to ~1850 bytes when HUF_TABLELOG_ABSOLUTEMAX=15.
  *  Buffer overflow errors may potentially occur if code modifications result in
  *  a required workspace size greater than that specified in the following
  *  macro.

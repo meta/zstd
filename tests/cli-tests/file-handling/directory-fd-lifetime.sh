@@ -50,3 +50,96 @@ for source in reject-in/file*; do
     cmp payload "$source"
     [ "$(cat "reject-out/$name.zst")" = 'existing output' ] || die 'rejected output was modified'
 done
+
+# A source-open failure must also release the already-opened output parent.
+# After more failures than the descriptor limit, a valid input must still work.
+mkdir missing-src missing-cmp missing-dec
+cp payload missing-src/z-good
+set --
+i=1
+while [ "$i" -le 64 ]; do
+    name=$(printf 'file%03d' "$i")
+    set -- "$@" "missing-src/$name"
+    i=$((i + 1))
+done
+status=0
+zstd -q --rm --output-dir-flat missing-cmp "$@" missing-src/z-good 2> missing-cmp.stderr || status=$?
+[ "$status" -eq 1 ] || die 'missing compression inputs should have been rejected'
+zstd -dcq missing-cmp/z-good.zst | cmp payload -
+[ ! -e missing-src/z-good ] || die 'valid compression source remained'
+
+set --
+i=1
+while [ "$i" -le 64 ]; do
+    name=$(printf 'file%03d' "$i")
+    set -- "$@" "missing-src/$name.zst"
+    [ ! -e "missing-cmp/$name.zst" ] || die 'missing source created a compressed output'
+    i=$((i + 1))
+done
+status=0
+zstd -qd --rm --output-dir-flat missing-dec "$@" missing-cmp/z-good.zst 2> missing-dec.stderr || status=$?
+[ "$status" -eq 1 ] || die 'missing decompression inputs should have been rejected'
+cmp payload missing-dec/z-good
+[ ! -e missing-cmp/z-good.zst ] || die 'valid decompression source remained'
+for source in "$@"; do
+    name=${source##*/}
+    [ ! -e "missing-dec/${name%.zst}" ] || die 'missing source created a decompressed output'
+done
+
+# Deriving a destination from "dir/.zst" yields "dir/", which has no final
+# filename. Its parent-open failure must release the source directory too.
+mkdir rejected-parent
+zstd -q payload -o rejected-parent/input.zst
+set --
+i=1
+while [ "$i" -le 64 ]; do
+    name=$(printf 'dir%03d' "$i")
+    mkdir "rejected-parent/$name"
+    cp rejected-parent/input.zst "rejected-parent/$name/.zst"
+    set -- "$@" "rejected-parent/$name/.zst"
+    i=$((i + 1))
+done
+cp rejected-parent/input.zst rejected-parent/z-good.zst
+status=0
+zstd -qd --rm "$@" rejected-parent/z-good.zst 2> rejected-parent.stderr || status=$?
+[ "$status" -eq 1 ] || die 'invalid destination names should have been rejected'
+cmp payload rejected-parent/z-good
+[ ! -e rejected-parent/z-good.zst ] || die 'valid decompression source remained'
+for source in "$@"; do
+    cmp rejected-parent/input.zst "$source"
+done
+
+# Recursive expansion must not retain one descriptor per input directory.
+# Long directory names also cross several filename-buffer growth thresholds.
+mkdir recursive
+i=1
+while [ "$i" -le 256 ]; do
+    name=$(printf 'dir%03d-%0160d' "$i" 0)
+    mkdir "recursive/$name"
+    cp payload "recursive/$name/job"
+    i=$((i + 1))
+done
+zstd -qr --rm recursive
+zstd -qtr recursive
+zstd -qlr recursive > recursive.list
+zstd -dqr --rm recursive
+for source in recursive/*/job; do
+    cmp payload "$source"
+    [ ! -e "$source.zst" ] || die 'recursive source remained after decompression'
+done
+
+# An unreadable directory is skipped without discarding readable inputs.
+(
+    mkdir -p recursive-perms/closed recursive-perms/open
+    cp payload recursive-perms/open/job
+    trap 'chmod 700 recursive-perms/closed' 0
+    chmod 000 recursive-perms/closed
+    if [ ! -r recursive-perms/closed ]; then
+        zstd -qrc recursive-perms/closed recursive-perms/open > perms.zst 2> perms.stderr
+        grep -Fq "Cannot open directory 'recursive-perms/closed'" perms.stderr
+        zstd -dcq perms.zst | cmp payload -
+        zstd -qrc recursive-perms > perms.zst 2> perms.stderr
+        grep -Fq "Cannot open directory 'recursive-perms/closed'" perms.stderr
+        zstd -dcq perms.zst | cmp payload -
+    fi
+)
