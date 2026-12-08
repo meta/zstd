@@ -836,6 +836,28 @@ rm -f tmpOutDirDecomp/*
 zstd tmpOutDir -r -d --output-dir-flat=tmpOutDirDecomp
 test -f tmpOutDirDecomp/tmp2
 test -f tmpOutDirDecomp/tmp1
+if [ "$isWindows" = true ] ; then
+    println "test : --output-dir-flat refuses names that differ only in case, or that use / as separator"
+    mkdir tmpFlatIn1 tmpFlatIn2 tmpFlatOut
+    println first > tmpFlatIn1/tmpa
+    println second > tmpFlatIn2/tmpA
+    zstd -f --rm --output-dir-flat tmpFlatOut 'tmpFlatIn1\tmpa' 'tmpFlatIn2\tmpA' && die "should have refused : output names differ only in case"
+    test -f tmpFlatIn1/tmpa
+    test -f tmpFlatIn2/tmpA
+    println first > tmpFlatIn1/tmpb
+    println second > tmpFlatIn2/tmpb
+    zstd -f --rm --output-dir-flat tmpFlatOut tmpFlatIn1/tmpb tmpFlatIn2/tmpb && die "should have refused : same output name after /"
+    test -f tmpFlatIn1/tmpb
+    test -f tmpFlatIn2/tmpb
+    test ! -e tmpFlatOut/tmpa.zst
+    test ! -e tmpFlatOut/tmpb.zst
+    zstd -q tmpFlatIn1/tmpa -o tmpFlatIn1/tmpc.zst
+    zstd -q tmpFlatIn2/tmpA -o tmpFlatIn2/tmpC.zst
+    zstd -d -f --rm --output-dir-flat tmpFlatOut 'tmpFlatIn1\tmpc.zst' 'tmpFlatIn2\tmpC.zst' && die "should have refused : decompressed names differ only in case"
+    test -f tmpFlatIn1/tmpc.zst
+    test -f tmpFlatIn2/tmpC.zst
+    test ! -e tmpFlatOut/tmpc
+fi
 rm -rf tmp*
 
 if [ "$isWindows" = false ] ; then
