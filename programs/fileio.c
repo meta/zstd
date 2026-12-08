@@ -1256,6 +1256,22 @@ static void FIO_initDict(FIO_Dict_t* dict, const char* fileName, FIO_prefs_t* co
 }
 
 
+#if defined(_MSC_VER) || defined(__MINGW32__) || defined (__MSVCRT__) /* windows support */
+/* Windows file systems compare names case-insensitively by default */
+static int FIO_compareOutputNames(const void* p1, const void* p2)
+{
+    const unsigned char* s1 = *(const unsigned char* const*)p1;
+    const unsigned char* s2 = *(const unsigned char* const*)p2;
+    for (;; s1++, s2++) {
+        int const c1 = (*s1 >= 'A' && *s1 <= 'Z') ? *s1 - 'A' + 'a' : *s1;
+        int const c2 = (*s2 >= 'A' && *s2 <= 'Z') ? *s2 - 'A' + 'a' : *s2;
+        if (c1 != c2 || c1 == 0) return c1 - c2;
+    }
+}
+#else
+#define FIO_compareOutputNames UTIL_compareStr
+#endif
+
 /* FIO_checkFilenameCollisions() :
  * Checks for files that would have the same output path.
  * NULL entries in filenameTable are ignored.
@@ -1275,17 +1291,20 @@ int FIO_checkFilenameCollisions(const char* const* filenameTable, unsigned nbFil
     for (u = 0; u < nbFiles; ++u) {
         if (filenameTable[u] == NULL) continue;
         filename = strrchr(filenameTable[u], PATH_SEP);
-        if (filename == NULL) {
-            filenameTableSorted[nbNames++] = filenameTable[u];
-        } else {
-            filenameTableSorted[nbNames++] = filename+1;
+        filename = (filename == NULL) ? filenameTable[u] : filename+1;
+#if defined(_MSC_VER) || defined(__MINGW32__) || defined (__MSVCRT__) /* windows support */
+        {   /* '/' is a separator on Windows too, see FIO_createFilename_fromOutDir() */
+            const char* const slash = strrchr(filename, '/');
+            if (slash != NULL) filename = slash+1;
         }
+#endif
+        filenameTableSorted[nbNames++] = filename;
     }
 
-    qsort((void*)filenameTableSorted, nbNames, sizeof(char*), UTIL_compareStr);
+    qsort((void*)filenameTableSorted, nbNames, sizeof(char*), FIO_compareOutputNames);
     for (u = 1; u < nbNames; ++u) {
         const char* const prevElem = filenameTableSorted[u-1];
-        if (strcmp(prevElem, filenameTableSorted[u]) == 0) {
+        if (FIO_compareOutputNames(&prevElem, &filenameTableSorted[u]) == 0) {
             DISPLAYLEVEL(1, "zstd: %s: multiple input files map to the same output file name\n", prevElem);
             collision = 1;
         }
