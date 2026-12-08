@@ -159,15 +159,20 @@ class PartialPreprocessor(object):
         else:
             state = REMOVE_ONE
 
-        line = self._inlines[idx]
-        is_if = self._if.match(line) is not None
-        assert is_if or self._elif.match(line) is not None
+        start_line = self._inlines[idx]
+        is_if = self._if.match(start_line) is not None
+        elif_match = self._elif.match(start_line)
+        assert is_if or elif_match is not None
         depth = 0
 
         start_idx = idx
 
         idx += 1
-        replace = prepend
+        if is_true and not is_if:
+            # A true #elif becomes the fallback #else for the preceding #if.
+            replace = [start_line[:elif_match.start('elif')] + "else\n"] + list(prepend)
+        else:
+            replace = list(prepend)
         finished = False
         while idx < len(self._inlines):
             line = self._inlines[idx]
@@ -200,10 +205,11 @@ class PartialPreprocessor(object):
                 continue
 
             if state == KEEP_ONE:
-                m = self._elif.match(line)
                 if self._endif.match(line):
                     replace += self._inlines[start_idx + 1:idx]
-                    idx += 1
+                    if is_if:
+                        # Remove the endif because we took the first if
+                        idx += 1
                     finished = True
                     break
                 if self._elif.match(line) or self._else.match(line):
@@ -227,10 +233,20 @@ class PartialPreprocessor(object):
                 if m is not None:
                     if is_if:
                         idx += 1
-                        while self._endif.match(self._inlines[idx]) is None:
-                            replace.append(self._inlines[idx])
+                        else_depth = 0
+                        while idx < len(self._inlines):
+                            else_line = self._inlines[idx]
+                            if self._if.match(else_line):
+                                else_depth += 1
+                            elif self._endif.match(else_line):
+                                if else_depth == 0:
+                                    idx += 1
+                                    break
+                                else_depth -= 1
+                            replace.append(else_line)
                             idx += 1
-                        idx += 1
+                        else:
+                            raise RuntimeError("Unterminated else block!")
                     finished = True
                     break
                 if self._endif.match(line):
@@ -244,7 +260,8 @@ class PartialPreprocessor(object):
         if not finished:
             raise RuntimeError("Unterminated if block!")
 
-        replace = self._fixup_indentation(macro, replace)
+        if is_if:
+            replace = self._fixup_indentation(macro, replace)
 
         self._log(f"\tHardwiring {macro}")
         if start_idx > 0:
