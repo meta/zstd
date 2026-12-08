@@ -6406,6 +6406,20 @@ static int basicUnitTests(U32 const seed, double compressibility)
         }
         DISPLAYLEVEL(3, "OK, created dictionary of size %u \n", (unsigned)dictSize);
 
+        /* This input makes the legacy trainer merge segments in ways which move entries
+         * of its segment table, exercising the assert()s in ZDICT_insertDictItem() */
+        DISPLAYLEVEL(3, "test%3i : ZDICT_trainFromBuffer_legacy : ", testNb++);
+        { U32 u; for (u=0; u<nbSamples; u++) samplesSizes[u] = sampleUnitSize; }
+        {   ZDICT_legacy_params_t legacyParams;
+            size_t legacyDictSize;
+            memset(&legacyParams, 0, sizeof(legacyParams));
+            legacyDictSize = ZDICT_trainFromBuffer_legacy(dictBuffer, dictBufferCapacity,
+                                                          CNBuffer, samplesSizes, nbSamples,
+                                                          legacyParams);
+            if (ZDICT_isError(legacyDictSize)) goto _output_error;
+            DISPLAYLEVEL(3, "OK, created dictionary of size %u \n", (unsigned)legacyDictSize);
+        }
+
         DISPLAYLEVEL(3, "test%3i : Multithreaded FASTCOVER dictBuilder : ", testNb++);
         { U32 u; for (u=0; u<nbSamples; u++) samplesSizes[u] = sampleUnitSize; }
         {   ZDICT_fastCover_params_t fastCoverParams;
