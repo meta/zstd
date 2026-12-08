@@ -1179,6 +1179,9 @@ ZSTD_row_getMatchMask(const BYTE* const tagRow, const BYTE tag, const U32 headGr
  *   generate a bitfield that we can cycle through to check the collisions in the hash table.
  * - Pick the longest match.
  * - Insert the tag into the equivalent row and position in the tagTable.
+ *
+ * ms, ip and offsetPtr are restrict : offsetPtr must not point into ms or its tables,
+ * and the input must not be modified during the search.
  */
 FORCE_INLINE_TEMPLATE
 ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
