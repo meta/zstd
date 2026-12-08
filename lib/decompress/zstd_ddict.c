@@ -67,7 +67,7 @@ void ZSTD_copyDDictParameters(ZSTD_DCtx* dctx, const ZSTD_DDict* ddict)
             : ddict->dictContent;
     dctx->dictID = ddict->dictID;
     dctx->prefixStart = content;
-    dctx->virtualStart = content;
+    dctx->extDictSize = 0;   /* no extDict */
     /* An empty DDict may have NULL content. */
     dctx->dictEnd = ddict->dictSize != 0
             ? (const BYTE*)ddict->dictContent + ddict->dictSize

@@ -952,7 +952,7 @@ static void test_decompressContinueWithoutBegin(unsigned tnb)
 
 typedef struct {
     const void* prefixStart;
-    const void* virtualStart;
+    size_t extDictSize;
     const void* dictEnd;
     const void* previousDstEnd;
 } FUZ_DCtxHistory;
@@ -961,7 +961,7 @@ static FUZ_DCtxHistory FUZ_getDCtxHistory(const ZSTD_DCtx* dctx)
 {
     FUZ_DCtxHistory history;
     history.prefixStart = dctx->prefixStart;
-    history.virtualStart = dctx->virtualStart;
+    history.extDictSize = dctx->extDictSize;
     history.dictEnd = dctx->dictEnd;
     history.previousDstEnd = dctx->previousDstEnd;
     return history;
@@ -970,7 +970,7 @@ static FUZ_DCtxHistory FUZ_getDCtxHistory(const ZSTD_DCtx* dctx)
 static void FUZ_checkDCtxHistory(const ZSTD_DCtx* dctx, FUZ_DCtxHistory history)
 {
     CHECK_EQ(dctx->prefixStart, history.prefixStart);
-    CHECK_EQ(dctx->virtualStart, history.virtualStart);
+    CHECK_EQ(dctx->extDictSize, history.extDictSize);
     CHECK_EQ(dctx->dictEnd, history.dictEnd);
     CHECK_EQ(dctx->previousDstEnd, history.previousDstEnd);
 }
@@ -3676,7 +3676,7 @@ static void FUZ_checkEmptyDDict(const ZSTD_DDict* ddict)
     CHECK(ZSTD_DDict_dictContent(ddict) == NULL);
     CHECK_EQ(ZSTD_DDict_dictSize(ddict), 0);
     CHECK_Z(ZSTD_decompressBegin_usingDDict(dctx, ddict));
-    CHECK(dctx->prefixStart == NULL && dctx->virtualStart == NULL);
+    CHECK(dctx->prefixStart == NULL && dctx->extDictSize == 0);
     CHECK(dctx->dictEnd == NULL && dctx->previousDstEnd == NULL);
     ZSTD_copyDDictParameters(dctx, ddict);
     CHECK(dctx->dictEnd == NULL && dctx->previousDstEnd == NULL);
