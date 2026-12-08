@@ -212,6 +212,10 @@ static void DiB_shuffle(const char** fileNamesTable, unsigned nbFiles) {
 /*-********************************************************
 *  Dictionary training functions
 **********************************************************/
+/* DiB_findMaxMem() :
+ * probe available memory, trying allocations from a rounded-up `requiredMem` (capped at g_maxMemory)
+ * down in 8 MB steps. Fails if no allocation succeeds.
+ * @return : one step below the largest allocation which succeeded */
 static size_t DiB_findMaxMem(unsigned long long requiredMem)
 {
     size_t const step = 8 MB;
@@ -221,10 +225,13 @@ static size_t DiB_findMaxMem(unsigned long long requiredMem)
     requiredMem += step;
     if (requiredMem > g_maxMemory) requiredMem = g_maxMemory;
 
-    while (!testmem) {
+    while (!testmem && requiredMem > step) {
         testmem = malloc((size_t)requiredMem);
         requiredMem -= step;
     }
+
+    if (!testmem)
+        EXM_THROW(31, "not enough memory for training data buffer");
 
     free(testmem);
     return (size_t)requiredMem;
