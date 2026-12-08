@@ -2,7 +2,7 @@
 
 MTIME="stat -c %Y"
 case "$UNAME" in
-    Darwin | FreeBSD | OpenBSD | NetBSD) MTIME="stat -f %m" ;;
+    Darwin | FreeBSD | OpenBSD | NetBSD | MidnightBSD) MTIME="stat -f %m" ;;
 esac
 
 assertSameMTime() {
