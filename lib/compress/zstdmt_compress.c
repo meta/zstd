@@ -23,6 +23,7 @@
 #include "../common/threading.h"   /* mutex */
 #include "zstd_compress_internal.h" /* MIN, ERROR, ZSTD_*, ZSTD_highbit32 */
 #include "zstd_ldm.h"
+#include "zstd_ldm_geartab.h"      /* ZSTD_ldm_gearTab */
 #include "zstdmt_compress.h"
 
 /* Guards code to support resizing the SeqPool.
@@ -845,7 +846,31 @@ typedef struct {
 
 static const RoundBuff_t kNullRoundBuff = {NULL, 0, 0};
 
-#define RSYNC_LENGTH 32
+/* Rsyncable mode finds synchronization points with the gear rolling hash also used by LDM.
+ * Each byte shifts the hash left by one bit, so a byte stops influencing the 64-bit hash
+ * after RSYNC_LENGTH (64) bytes : the hash only depends on the last RSYNC_LENGTH bytes,
+ * and rolling it doesn't need the byte leaving the window. */
+#define RSYNC_LENGTH 64
+
+static U64 ZSTDMT_rsyncHash_rotate(U64 hash, BYTE toAdd)
+{
+    return (hash << 1) + ZSTD_ldm_gearTab[toAdd];
+}
+
+static U64 ZSTDMT_rsyncHash_append(U64 hash, void const* buf, size_t size)
+{
+    BYTE const* const istart = (BYTE const*)buf;
+    size_t pos;
+    for (pos = 0; pos < size; ++pos)
+        hash = ZSTDMT_rsyncHash_rotate(hash, istart[pos]);
+    return hash;
+}
+
+static U64 ZSTDMT_rsyncHash_compute(void const* buf, size_t size)
+{
+    return ZSTDMT_rsyncHash_append(0, buf, size);
+}
+
 /* Don't create chunks smaller than the zstd block size.
  * This stops us from regressing compression ratio too much,
  * and ensures our output fits in ZSTD_compressBound().
@@ -859,7 +884,6 @@ static const RoundBuff_t kNullRoundBuff = {NULL, 0, 0};
 typedef struct {
   U64 hash;
   U64 hitMask;
-  U64 primePower;
 } RSyncState_t;
 
 struct ZSTDMT_CCtx_s {
@@ -1309,10 +1333,12 @@ size_t ZSTDMT_initCStream_internal(
         /* We refuse to create jobs < RSYNC_MIN_BLOCK_SIZE bytes, so make sure our
          * expected job size is at least 4x larger. */
         assert(rsyncBits >= RSYNC_MIN_BLOCK_LOG + 2);
+        assert(rsyncBits < RSYNC_LENGTH);
         DEBUGLOG(4, "rsyncLog = %u", rsyncBits);
         mtctx->rsync.hash = 0;
-        mtctx->rsync.hitMask = (1ULL << rsyncBits) - 1;
-        mtctx->rsync.primePower = ZSTD_rollingHash_primePower(RSYNC_LENGTH);
+        /* Bit k of the gear hash only depends on the last k+1 bytes :
+         * use the top bits, so that synchronization points depend on all RSYNC_LENGTH bytes. */
+        mtctx->rsync.hitMask = ((1ULL << rsyncBits) - 1) << (RSYNC_LENGTH - rsyncBits);
     }
     if (mtctx->targetSectionSize < mtctx->targetPrefixSize) mtctx->targetSectionSize = mtctx->targetPrefixSize;  /* job size must be >= overlap size */
     DEBUGLOG(4, "Job Size : %u KB (note : set to %u)", (U32)(mtctx->targetSectionSize>>10), (U32)params.jobSize);
@@ -1762,7 +1788,6 @@ static SyncPoint
 findSynchronizationPoint(ZSTDMT_CCtx const* mtctx, ZSTD_inBuffer const input)
 {
     BYTE const* const istart = (BYTE const*)input.src + input.pos;
-    U64 const primePower = mtctx->rsync.primePower;
     U64 const hitMask = mtctx->rsync.hitMask;
 
     SyncPoint syncPoint;
@@ -1798,12 +1823,12 @@ findSynchronizationPoint(ZSTDMT_CCtx const* mtctx, ZSTD_inBuffer const input)
         pos = RSYNC_MIN_BLOCK_SIZE - mtctx->inBuff.filled;
         if (pos >= RSYNC_LENGTH) {
             prev = istart + pos - RSYNC_LENGTH;
-            hash = ZSTD_rollingHash_compute(prev, RSYNC_LENGTH);
+            hash = ZSTDMT_rsyncHash_compute(prev, RSYNC_LENGTH);
         } else {
             assert(mtctx->inBuff.filled >= RSYNC_LENGTH);
             prev = (BYTE const*)mtctx->inBuff.buffer.start + mtctx->inBuff.filled - RSYNC_LENGTH;
-            hash = ZSTD_rollingHash_compute(prev + pos, (RSYNC_LENGTH - pos));
-            hash = ZSTD_rollingHash_append(hash, istart, pos);
+            hash = ZSTDMT_rsyncHash_compute(prev + pos, (RSYNC_LENGTH - pos));
+            hash = ZSTDMT_rsyncHash_append(hash, istart, pos);
         }
     } else {
         /* We have enough bytes buffered to initialize the hash,
@@ -1814,7 +1839,7 @@ findSynchronizationPoint(ZSTDMT_CCtx const* mtctx, ZSTD_inBuffer const input)
         assert(RSYNC_MIN_BLOCK_SIZE >= RSYNC_LENGTH);
         pos = 0;
         prev = (BYTE const*)mtctx->inBuff.buffer.start + mtctx->inBuff.filled - RSYNC_LENGTH;
-        hash = ZSTD_rollingHash_compute(prev, RSYNC_LENGTH);
+        hash = ZSTDMT_rsyncHash_compute(prev, RSYNC_LENGTH);
         if ((hash & hitMask) == hitMask) {
             /* We're already at a sync point so don't load any more until
              * we're able to flush this sync point.
@@ -1834,15 +1859,14 @@ findSynchronizationPoint(ZSTDMT_CCtx const* mtctx, ZSTD_inBuffer const input)
      * then a block will be emitted anyways, but this is okay, since if we
      * are already synchronized we will remain synchronized.
      */
-    assert(pos < RSYNC_LENGTH || ZSTD_rollingHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
+    assert(pos < RSYNC_LENGTH || ZSTDMT_rsyncHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
     for (; pos < syncPoint.toLoad; ++pos) {
-        BYTE const toRemove = pos < RSYNC_LENGTH ? prev[pos] : istart[pos - RSYNC_LENGTH];
         /* This assert is very expensive, and Debian compiles with asserts enabled.
          * So disable it for now. We can get similar coverage by checking it at the
          * beginning & end of the loop.
-         * assert(pos < RSYNC_LENGTH || ZSTD_rollingHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
+         * assert(pos < RSYNC_LENGTH || ZSTDMT_rsyncHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
          */
-        hash = ZSTD_rollingHash_rotate(hash, toRemove, istart[pos], primePower);
+        hash = ZSTDMT_rsyncHash_rotate(hash, istart[pos]);
         assert(mtctx->inBuff.filled + pos >= RSYNC_MIN_BLOCK_SIZE);
         if ((hash & hitMask) == hitMask) {
             syncPoint.toLoad = pos + 1;
@@ -1851,7 +1875,7 @@ findSynchronizationPoint(ZSTDMT_CCtx const* mtctx, ZSTD_inBuffer const input)
             break;
         }
     }
-    assert(pos < RSYNC_LENGTH || ZSTD_rollingHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
+    assert(pos < RSYNC_LENGTH || ZSTDMT_rsyncHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
     return syncPoint;
 }
 
