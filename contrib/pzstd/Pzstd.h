@@ -48,7 +48,7 @@ class SharedState {
             auto zcs = ZSTD_createCStream();
             if (zcs) {
               auto err = ZSTD_initCStream_advanced(
-                  zcs, nullptr, 0, parameters, 0);
+                  zcs, nullptr, 0, parameters, ZSTD_CONTENTSIZE_UNKNOWN);
               if (ZSTD_isError(err)) {
                 ZSTD_freeCStream(zcs);
                 return nullptr;
@@ -102,6 +102,7 @@ class SharedState {
  * @param executor     The thread pool to run compression jobs in
  * @param fd           The input file descriptor
  * @param size         The size of the input file if known, 0 otherwise
+ * @param pledgedSize  The declared size of streaming input, or unknown
  * @param numThreads   The number of threads in the thread pool
  * @param parameters   The zstd parameters to use for compression
  * @returns            The number of bytes read from the file
@@ -112,6 +113,7 @@ std::uint64_t asyncCompressChunks(
     ThreadPool& executor,
     FILE* fd,
     std::uintmax_t size,
+    std::uint64_t pledgedSize,
     std::size_t numThreads,
     ZSTD_parameters parameters);
 
