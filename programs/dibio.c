@@ -27,6 +27,7 @@
 #include <string.h>         /* memset */
 #include <stdio.h>          /* fprintf, fopen, ftello64 */
 #include <errno.h>          /* errno */
+#include <limits.h>         /* INT_MAX */
 
 #include "timefn.h"         /* UTIL_time_t, UTIL_clockSpanMicro, UTIL_getTime */
 #include "../lib/common/debug.h" /* assert */
@@ -211,6 +212,10 @@ static void DiB_shuffle(const char** fileNamesTable, unsigned nbFiles) {
 /*-********************************************************
 *  Dictionary training functions
 **********************************************************/
+/* DiB_findMaxMem() :
+ * probe available memory, trying allocations from a rounded-up `requiredMem` (capped at g_maxMemory)
+ * down in 8 MB steps. Fails if no allocation succeeds.
+ * @return : one step below the largest allocation which succeeded */
 static size_t DiB_findMaxMem(unsigned long long requiredMem)
 {
     size_t const step = 8 MB;
@@ -220,10 +225,13 @@ static size_t DiB_findMaxMem(unsigned long long requiredMem)
     requiredMem += step;
     if (requiredMem > g_maxMemory) requiredMem = g_maxMemory;
 
-    while (!testmem) {
+    while (!testmem && requiredMem > step) {
         testmem = malloc((size_t)requiredMem);
         requiredMem -= step;
     }
+
+    if (!testmem)
+        EXM_THROW(31, "not enough memory for training data buffer");
 
     free(testmem);
     return (size_t)requiredMem;
@@ -270,6 +278,7 @@ typedef struct {
  */
 static fileStats DiB_fileStats(const char** fileNamesTable, int nbFiles, size_t chunkSize, int displayLevel)
 {
+    size_t const maxNbSamples = MIN((size_t)INT_MAX, (size_t)-1 / sizeof(size_t));
     fileStats fs;
     int n;
     memset(&fs, 0, sizeof(fs));
@@ -279,6 +288,7 @@ static fileStats DiB_fileStats(const char** fileNamesTable, int nbFiles, size_t 
 
     for (n=0; n<nbFiles; n++) {
       S64 const fileSize = DiB_getFileSize(fileNamesTable[n]);
+      U64 fileNbSamples;
       /* TODO: is there a minimum sample size? What if the file is 1-byte? */
       /* Skip empty or invalid files */
       if (fileSize <= 0) {
@@ -292,10 +302,16 @@ static fileStats DiB_fileStats(const char** fileNamesTable, int nbFiles, size_t 
         continue;
       }
 
+      /* Count the final partial chunk without overflowing the numerator.
+       * Both the int sample count and the sampleSizes allocation must fit. */
+      fileNbSamples = chunkSize ? (U64)(fileSize - 1) / chunkSize + 1 : 1;
+      if (fileNbSamples > maxNbSamples - (size_t)fs.nbSamples)
+        EXM_THROW(14, "too many samples for dictionary training");
+      fs.nbSamples += (int)fileNbSamples;
+
       /* the case where we are breaking up files in sample chunks */
       if (chunkSize > 0) {
         /* TODO: is there a minimum sample size? Can we have a 1-byte sample? */
-        fs.nbSamples += (int)((fileSize + chunkSize-1) / chunkSize);
         fs.totalSizeToLoad += fileSize;
       }
       else {
@@ -308,7 +324,6 @@ static fileStats DiB_fileStats(const char** fileNamesTable, int nbFiles, size_t 
           DISPLAYLEVEL(3, "Sample file '%s' is too large, limiting to %d KB\n",
               fileNamesTable[n], SAMPLESIZE_MAX / (1 KB));
         }
-        fs.nbSamples += 1;
         fs.totalSizeToLoad += MIN(fileSize, SAMPLESIZE_MAX);
       }
     }
@@ -319,7 +334,8 @@ static fileStats DiB_fileStats(const char** fileNamesTable, int nbFiles, size_t 
 int DiB_trainFromFiles(const char* dictFileName, size_t maxDictSize,
                        const char** fileNamesTable, int nbFiles, size_t chunkSize,
                        ZDICT_legacy_params_t* params, ZDICT_cover_params_t* coverParams,
-                       ZDICT_fastCover_params_t* fastCoverParams, int optimize, unsigned memLimit)
+                       ZDICT_fastCover_params_t* fastCoverParams, int optimize, unsigned memLimit,
+                       int rawDict)
 {
     fileStats fs;
     size_t* sampleSizes; /* vector of sample sizes. Each sample can be up to SAMPLESIZE_MAX */
@@ -357,7 +373,7 @@ int DiB_trainFromFiles(const char* dictFileName, size_t maxDictSize,
             loadedSize = (size_t)MIN(loadedSize, memLimit);
         }
         srcBuffer = malloc(loadedSize+NOISELENGTH);
-        sampleSizes = (size_t*)malloc(fs.nbSamples * sizeof(size_t));
+        sampleSizes = (size_t*)malloc((size_t)fs.nbSamples * sizeof(*sampleSizes));
     }
 
     /* Checks */
@@ -434,8 +450,20 @@ int DiB_trainFromFiles(const char* dictFileName, size_t maxDictSize,
             goto _cleanup;
         }
         /* save dict */
-        DISPLAYLEVEL(2, "Save dictionary of size %u into file %s \n", (unsigned)dictSize, dictFileName);
-        DiB_saveDict(dictFileName, dictBuffer, dictSize);
+        if (rawDict) {
+            /* raw content dictionary: drop the header (magic number, dictID, entropy tables) */
+            size_t const headerSize = ZDICT_getDictHeaderSize(dictBuffer, dictSize);
+            if (ZDICT_isError(headerSize)) {
+                DISPLAYLEVEL(1, "cannot extract dictionary content : %s \n", ZDICT_getErrorName(headerSize));   /* should not happen */
+                result = 1;
+                goto _cleanup;
+            }
+            DISPLAYLEVEL(2, "Save raw dictionary of size %u into file %s \n", (unsigned)(dictSize - headerSize), dictFileName);
+            DiB_saveDict(dictFileName, (const char*)dictBuffer + headerSize, dictSize - headerSize);
+        } else {
+            DISPLAYLEVEL(2, "Save dictionary of size %u into file %s \n", (unsigned)dictSize, dictFileName);
+            DiB_saveDict(dictFileName, dictBuffer, dictSize);
+        }
     }
 
     /* clean up */

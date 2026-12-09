@@ -58,6 +58,12 @@ whose name is derived from the source _file_ name:
 It is possible to concatenate multiple `.zst` files. `zstd` will decompress
 such agglomerated file as if it was a single `.zst` file.
 
+### Symbolic Links
+A symbolic link named on the command line is followed when the output is
+standard output (`-c`, `--stdout`), and with `-t` and `-l`. Otherwise, or when
+`-r` is used, symbolic links are skipped with a warning. `-f` overrides this
+and follows all symbolic links.
+
 OPTIONS
 -------
 
@@ -121,12 +127,17 @@ the last one takes effect.
 * `--fast[=#]`:
     switch to ultra-fast compression levels.
     If `=#` is not present, it defaults to `1`.
+    `#` must be a positive integer. Values above the maximum supported by the
+    linked library (`-ZSTD_minCLevel()`, currently 131072) are clamped to that
+    maximum.
     The higher the value, the faster the compression speed,
     at the cost of some compression ratio.
+    Start with `--fast=1` or `--fast=4` and benchmark on your own data before
+    choosing a higher value; the speed and ratio trade-off depends on the input.
     This setting overwrites compression level if one was set previously.
     Similarly, if a compression level is set after `--fast`, it overrides it.
 * `-T#`, `--threads=#`:
-    Compress using `#` working threads (default: between 1 and 4 depending on physical CPU cores; see `ZSTD_NBTHREADS` below).
+    Compress using `#` working threads (default: between 1 and 4 depending on the number of logical CPU cores; see `ZSTD_NBTHREADS` below).
     If `#` is 0, attempt to detect and use the number of physical CPU cores.
     In all cases, the nb of threads is capped to `ZSTDMT_NBWORKERS_MAX`,
     which is either 64 in 32-bit mode, or 256 for 64-bit environments.
@@ -164,8 +175,8 @@ the last one takes effect.
     This setting is designed to improve the compression ratio for files with
     long matches at a large distance.
 
-    Note: If `windowLog` is set to larger than 27, `--long=windowLog` or
-    `--memory=windowSize` needs to be passed to the decompressor.
+    Note: If `windowLog` is set to larger than 27, `--long=windowLog`,
+    `--max`, or `--memory=windowSize` needs to be passed to the decompressor.
 * `-D DICT`:
     use `DICT` as Dictionary to compress or decompress FILE(s)
 * `--patch-from FILE`:
@@ -210,7 +221,7 @@ the last one takes effect.
     Set a memory usage limit. By default, `zstd` uses 128 MiB for decompression
     as the maximum amount of memory the decompressor is allowed to use, but you can
     override this manually if need be in either direction (i.e. you can increase or
-    decrease it).
+    decrease it). This limit also applies when decompressing `.xz` and `.lzma` files.
 
     This is also used during compression when using with `--patch-from=`. In this case,
     this parameter overrides that maximum size allowed for a dictionary. (128 MiB).
@@ -282,10 +293,8 @@ the last one takes effect.
 * `--output-dir-flat DIR`:
     resulting files are stored into target `DIR` directory,
     instead of same directory as origin file.
-    Be aware that this command can introduce name collision issues,
-    if multiple files, from different directories, end up having the same name.
-    Collision resolution ensures first file with a given name will be present in `DIR`,
-    while in combination with `-f`, the last file will be present instead.
+    If multiple files, from different directories, would end up having the same name,
+    `zstd` reports an error and doesn't process any file.
 * `--output-dir-mirror DIR`:
     similar to `--output-dir-flat`,
     the output files are stored underneath target `DIR` directory,
@@ -294,8 +303,6 @@ the last one takes effect.
     If input directory contains "..", the files in this directory will be ignored.
     If input directory is an absolute directory (i.e. "/var/tmp/abc"),
     it will be stored into the "output-dir/var/tmp/abc".
-    If there are multiple input files or directories,
-    name collision resolution will follow the same rules as `--output-dir-flat`.
 * `--format=FORMAT`:
     compress and decompress in other formats. If compiled with
     support, zstd can compress to or decompress from other compression algorithm
@@ -314,15 +321,19 @@ the last one takes effect.
 * `-q`, `--quiet`:
     suppress warnings, interactivity, and notifications.
     specify twice to suppress errors too.
-* `--no-progress`:
-    do not display the progress bar, but keep all other messages.
+* `--[no-]progress`:
+    `--progress` displays the progress bar even where it is hidden by default:
+    when `stderr` is not a console (pipe, file), when the output is `stdout`, or with `-q`.
+    Each update starts with a carriage return (`\r`).
+    `--no-progress` does not display the progress bar, but keeps all other messages.
 * `--show-default-cparams`:
     shows the default compression parameters that will be used for a particular input file, based on the provided compression level and the input size.
     If the provided file is not a regular file (e.g. a pipe), this flag will output the parameters used for inputs of unknown size.
 * `--exclude-compressed`:
     only compress files that are not already compressed.
 * `--`:
-    All arguments after `--` are treated as files
+    All arguments after `--` are treated as files.
+    `-` still means standard input: a file named `-` can be given as `./-`.
 
 
 ### gzip Operation Modifiers
@@ -339,8 +350,8 @@ options that intend to mimic the `gzip` behavior:
 ### Environment Variables
 Employing environment variables to set parameters has security implications.
 Therefore, this avenue is intentionally limited.
-Only `ZSTD_CLEVEL` and `ZSTD_NBTHREADS` are currently supported.
-They set the default compression level and number of threads to use during compression, respectively.
+Only `ZSTD_CLEVEL`, `ZSTD_NBTHREADS` and `ZSTD_MEMORY` are currently supported.
+They set the default compression level, the number of threads to use during compression, and the memory limit, respectively.
 
 `ZSTD_CLEVEL` can be used to set the level between 1 and 19 (the "normal" range).
 If the value of `ZSTD_CLEVEL` is not a valid integer, it will be ignored with a warning message.
@@ -348,11 +359,18 @@ If the value of `ZSTD_CLEVEL` is not a valid integer, it will be ignored with a 
 
 `ZSTD_NBTHREADS` can be used to set the number of threads `zstd` will attempt to use during compression.
 If the value of `ZSTD_NBTHREADS` is not a valid unsigned integer, it will be ignored with a warning message.
-`ZSTD_NBTHREADS` has a default value of `max(1, min(4, nbCores/4))`, and is capped at ZSTDMT_NBWORKERS_MAX==200.
+`ZSTD_NBTHREADS` has a default value of `max(1, min(4, nbLogicalCores/4))`, and is capped at `ZSTDMT_NBWORKERS_MAX`,
+which is either 64 in 32-bit mode, or 256 for 64-bit environments.
 `zstd` must be compiled with multithread support for this variable to have any effect.
 
-They can both be overridden by corresponding command line arguments:
-`-#` for compression level and `-T#` for number of compression threads.
+`ZSTD_MEMORY` can be used to set the memory limit, with the same syntax as `--memory=#` (for example `ZSTD_MEMORY=2GiB`).
+If the value of `ZSTD_MEMORY` is not a valid size, it will be ignored with a warning message.
+`ZSTD_MEMORY` just replaces the default memory limit of decompression and `--patch-from` (128 MiB), see `--memory=#`.
+It does not change the limit for dictionary training.
+
+They can be overridden by corresponding command line arguments:
+`-#` for compression level, `-T#` for number of compression threads,
+and `-M#`, `--memory=#` or `--long=#` for the memory limit.
 
 
 ADVANCED COMPRESSION OPTIONS
@@ -385,8 +403,8 @@ The list of available _options_:
     The minimum _wlog_ is 10 (1 KiB) and the maximum is 30 (1 GiB) on 32-bit
     platforms and 31 (2 GiB) on 64-bit platforms.
 
-    Note: If `windowLog` is set to larger than 27, `--long=windowLog` or
-    `--memory=windowSize` needs to be passed to the decompressor.
+    Note: If `windowLog` is set to larger than 27, `--long=windowLog`,
+    `--max`, or `--memory=windowSize` needs to be passed to the decompressor.
 
 - `hashLog`=_hlog_, `hlog`=_hlog_:
     Specify the maximum number of bits for a hash table.
@@ -544,6 +562,8 @@ Compression of small files similar to the sample set will be greatly improved.
     The slower cover dictionary builder can be accessed with `--train-cover`.
     Default `--train` is equivalent to `--train-fastcover=d=8,steps=4`.
 
+    The dictionary is saved in the zstd dictionary format, see `--raw-dict` for a raw dictionary.
+
 * `-o FILE`:
     Dictionary saved into `FILE` (default name: dictionary).
 * `--maxdict=#`:
@@ -590,6 +610,15 @@ Compression of small files similar to the sample set will be greatly improved.
     This compares favorably to 4 bytes default.
 
     Note that RFC8878 reserves IDs less than 32768 and greater than or equal to 2\^31, so they should not be used in public.
+
+* `--raw-dict`:
+    Save a raw dictionary: only its content, without the zstd header
+    (magic number, dictionary ID and entropy tables).
+    Some formats require a raw dictionary, such as the `dcz` content encoding
+    of HTTP Compression Dictionary Transport (RFC 9842).
+    `zstd -D` accepts raw dictionaries too,
+    but the full dictionary usually compresses better, thanks to its entropy tables.
+    `--dictID` has no effect with `--raw-dict`.
 
 * `--train-cover[=k#,d=#,steps=#,split=#,shrink[=#]]`:
     Select parameters for the default dictionary builder algorithm named cover.
@@ -674,7 +703,7 @@ Note that results are very dependent on the content being compressed.
 It's possible to pass multiple files to the benchmark, and even a directory with `-r DIRECTORY`.
 When no `FILE` is provided, the benchmark will use a procedurally generated `lorem ipsum` text.
 
-Benchmarking will employ `max(1, min(4, nbCores/4))` worker threads by default in order to match the behavior of the normal CLI I/O.
+Benchmarking will employ 1 worker thread by default. Use `-T#` to benchmark with more worker threads.
 
 * `-b#`:
     benchmark file(s) using compression level #

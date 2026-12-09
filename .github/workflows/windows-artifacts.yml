@@ -3,6 +3,11 @@ name: windows-artifacts
 on:
   push:
     branches: [ test_artifacts, win_artifacts, release ]
+  pull_request:
+    paths:
+      - 'lib/dll/example/**'
+      - 'build/cmake/**'
+      - '.github/workflows/windows-artifacts.yml'
   release:
     types:
       - published
@@ -13,9 +18,6 @@ jobs:
   windows-artifacts:
     permissions:
       contents: write # to fetch code and upload artifacts
-    env:
-      ZSTD_REF_NAME: ${{ github.ref_name }}
-      ZSTD_ZIP_ARCH: ${{ matrix.ziparch }}
     # For msys2, see https://ariya.io/2020/07/on-github-actions-with-msys2
     runs-on: ${{ matrix.shell == 'cmake' && 'windows-11-arm' || 'windows-latest' }}
     strategy:
@@ -26,15 +28,18 @@ jobs:
           - { msystem: mingw32, env: i686, ziparch: win32, shell: msys2 }
           - { msystem: null, env: arm64, ziparch: win-arm64, shell: cmake }
 
+    env:
+      PKG_NAME: zstd-${{ github.event_name == 'pull_request' && format('pr{0}', github.event.number) || github.ref_name }}-${{ matrix.ziparch }}
+
     defaults:
       run:
         shell: ${{ matrix.shell == 'cmake' && 'pwsh' || 'msys2 {0}' }}
 
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # tag=v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
 
       # MSYS2 setup
-      - uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # tag=v2.31.1
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # tag=v2.34.0
         if: matrix.shell == 'msys2'
         with:
           msystem: ${{ matrix.msystem }}
@@ -79,43 +84,67 @@ jobs:
           cd build\cmake
           mkdir build
           cd build
-          cmake.exe -G "Visual Studio 17 2022" -A ARM64 -DCMAKE_BUILD_TYPE=Release -DZSTD_BUILD_PROGRAMS=ON -DZSTD_BUILD_SHARED=ON -DZSTD_BUILD_STATIC=ON ..
+          cmake.exe -G "Visual Studio 18 2026" -A ARM64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_SHARED_LIBRARY_PREFIX_C=lib -DZSTD_BUILD_PROGRAMS=ON -DZSTD_BUILD_SHARED=ON -DZSTD_BUILD_STATIC=ON ..
           cmake.exe --build . --config Release --parallel
 
       - name: Create artifacts (MSYS2)
         if: matrix.shell == 'msys2'
         run: |
           ./lib/dll/example/build_package.bat || exit 1
-          artifact_dir="zstd-${ZSTD_REF_NAME}-${ZSTD_ZIP_ARCH}"
-          mv bin/ "${artifact_dir}/"
+          mv bin/ "${PKG_NAME}/"
+
+      - name: Check packaged DLL import library (MSYS2)
+        if: matrix.shell == 'msys2'
+        run: test -f "${PKG_NAME}/dll/libzstd.lib"
+
+      - name: Add MSBuild to PATH
+        if: matrix.shell == 'msys2'
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # tag=v3.0.0
+
+      - name: Build packaged Visual Studio example (MSYS2)
+        if: matrix.shell == 'msys2'
+        shell: pwsh
+        run: |
+          # Build a copy outside the checkout: keeps the artifact clean and repo headers out of reach.
+          Copy-Item -Recurse -LiteralPath $env:PKG_NAME -Destination (Join-Path $env:RUNNER_TEMP pkg)
+          msbuild $env:RUNNER_TEMP\pkg\example\fullbench-dll.sln /p:Configuration=Release /p:Platform=${{ matrix.env == 'i686' && 'Win32' || 'x64' }} /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0
 
       - name: Create artifacts (CMake)
         if: matrix.shell == 'cmake'
         run: |
           .\lib\dll\example\build_package.bat
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $artifactDir = "zstd-{0}-{1}" -f $env:ZSTD_REF_NAME, $env:ZSTD_ZIP_ARCH
-          Move-Item -Path bin -Destination $artifactDir
+          Move-Item -LiteralPath bin -Destination $env:PKG_NAME
+
+      - name: Check packaged DLL and import library (CMake)
+        if: matrix.shell == 'cmake'
+        run: |
+          foreach ($f in "dll/libzstd.dll", "dll/libzstd.lib") {
+            if (-not (Test-Path (Join-Path $env:PKG_NAME $f))) { throw "Missing $f in packaged artifact" }
+          }
+          # The import library records the DLL name it loads: it must be libzstd.dll, not zstd.dll.
+          if (-not (Select-String -LiteralPath (Join-Path $env:PKG_NAME "dll/libzstd.lib") -Pattern "libzstd.dll" -SimpleMatch -Quiet)) {
+            throw "dll/libzstd.lib does not import from libzstd.dll"
+          }
 
       - name: Publish zstd-$VERSION-${{matrix.ziparch}}.zip for manual inspection
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # tag=v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2
         with:
           compression-level: 9  # maximum compression
           if-no-files-found: error # defaults to `warn`
-          path: ${{ github.workspace }}/zstd-${{ github.ref_name }}-${{matrix.ziparch}}/
-          name: zstd-${{ github.ref_name }}-${{matrix.ziparch}}
+          path: ${{ github.workspace }}/${{ env.PKG_NAME }}/
+          name: ${{ env.PKG_NAME }}
 
       - name: Package artifact for upload (MSYS2)
         if: matrix.shell == 'msys2'
         run: |
-          artifact_base="${GITHUB_WORKSPACE}/zstd-${ZSTD_REF_NAME}-${ZSTD_ZIP_ARCH}"
+          artifact_base="${GITHUB_WORKSPACE}/${PKG_NAME}"
           7z a -tzip -mx9 "$(cygpath -u "${artifact_base}.zip")" "$(cygpath -u "${artifact_base}")"
 
       - name: Package artifact for upload (CMake)
         if: matrix.shell == 'cmake'
         run: |
-          $artifactName = "zstd-{0}-{1}" -f $env:ZSTD_REF_NAME, $env:ZSTD_ZIP_ARCH
-          Compress-Archive -Path $artifactName -DestinationPath "$artifactName.zip" -CompressionLevel Optimal
+          Compress-Archive -LiteralPath $env:PKG_NAME -DestinationPath "$env:PKG_NAME.zip" -CompressionLevel Optimal
 
       - name: Upload release asset
         if: github.event_name == 'release'
@@ -123,5 +152,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $artifactZip = Join-Path $env:GITHUB_WORKSPACE ("zstd-{0}-{1}.zip" -f $env:ZSTD_REF_NAME, $env:ZSTD_ZIP_ARCH)
-          gh release upload $env:ZSTD_REF_NAME $artifactZip --clobber
+          $artifactZip = Join-Path $env:GITHUB_WORKSPACE "$env:PKG_NAME.zip"
+          gh release upload $env:GITHUB_REF_NAME $artifactZip --clobber

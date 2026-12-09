@@ -8,6 +8,12 @@
  * You may select, at your option, one of the above-listed licenses.
  */
 
+/* Linux's O_PATH opens a directory without requiring read permission.
+ * Its feature-test macro must precede every system header. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE
+#endif
+
 /*-****************************************
 *  Dependencies
 ******************************************/
@@ -15,14 +21,24 @@
 #include <stdlib.h>     /* malloc, realloc, free */
 #include <stdio.h>      /* fprintf */
 #include <time.h>       /* clock_t, clock, CLOCKS_PER_SEC, nanosleep */
+#include <fcntl.h>      /* open, O_RDONLY, AT_FDCWD */
 #include <errno.h>
 #include <assert.h>
+
+#ifndef UTIL_HAVE_OPENAT
+#  if !defined(_WIN32) && (PLATFORM_POSIX_VERSION >= 200809L) && defined(st_mtime)
+#    define UTIL_HAVE_OPENAT 1
+#  else
+#    define UTIL_HAVE_OPENAT 0
+#  endif
+#endif
 
 #if defined(__FreeBSD__)
 #include <sys/param.h> /* __FreeBSD_version */
 #endif /* #ifdef __FreeBSD__ */
 
 #if defined(_WIN32)
+#  include <windows.h>    /* CreateFileA, GetFileInformationByHandle */
 #  include <sys/utime.h>  /* utime */
 #  include <io.h>         /* _chmod */
 #  define ZSTD_USE_UTIMENSAT 0
@@ -35,9 +51,7 @@
 #  else
 #    define ZSTD_USE_UTIMENSAT 0
 #  endif
-#  if ZSTD_USE_UTIMENSAT
-#    include <fcntl.h>    /* AT_FDCWD */
-#  else
+#  if !ZSTD_USE_UTIMENSAT
 #    include <utime.h>    /* utime */
 #  endif
 #endif
@@ -50,6 +64,15 @@
 #  include <dirent.h>       /* opendir, readdir */
 #  include <string.h>       /* strerror, memcpy */
 #endif /* #ifdef _WIN32 */
+
+/* Recent glibc versions expose _Generic-based string macros under
+ * _GNU_SOURCE. Use the ordinary C90 functions in pre-C11 builds. */
+#if defined(__GLIBC__) && !defined(__cplusplus) \
+    && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 201112L)
+#  undef strchr
+#  undef strrchr
+#  undef strstr
+#endif
 
 /*-****************************************
 *  Internal Macros
@@ -92,17 +115,6 @@ int g_traceFileStat = 0;
             UTIL_DISPLAY("Trace:FileStat: %*s< %d\n", g_traceDepth, "", (ret)); \
         }                                                                      \
     }
-
-/* A modified version of realloc().
- * If UTIL_realloc() fails the original block is freed.
- */
-UTIL_STATIC void* UTIL_realloc(void *ptr, size_t size)
-{
-    void *newptr = realloc(ptr, size);
-    if (newptr) return newptr;
-    free(ptr);
-    return NULL;
-}
 
 #if defined(_MSC_VER)
     #define chmod _chmod
@@ -267,6 +279,16 @@ int UTIL_fchmod(const int fd, char const* filename, const stat_t* statbuf, mode_
     }
 }
 
+#if ZSTD_USE_UTIMENSAT
+static int UTIL_utimensat(int dirfd, const char* filename,
+                         const stat_t* statbuf, int flags)
+{
+    struct timespec timebuf[2] = { {0, UTIME_NOW} };  /* (atime, mtime) */
+    timebuf[1] = statbuf->st_mtim;
+    return utimensat(dirfd, filename, timebuf, flags);
+}
+#endif
+
 /* set access and modification times */
 int UTIL_utime(const char* filename, const stat_t *statbuf)
 {
@@ -282,12 +304,7 @@ int UTIL_utime(const char* filename, const stat_t *statbuf)
      * See https://docs.freebsd.org/en/books/porters-handbook/versions/.
      */
 #if ZSTD_USE_UTIMENSAT
-    {
-        /* (atime, mtime) */
-        struct timespec timebuf[2] = { {0, UTIME_NOW} };
-        timebuf[1] = statbuf->st_mtim;
-        ret = utimensat(AT_FDCWD, filename, timebuf, 0);
-    }
+    ret = UTIL_utimensat(AT_FDCWD, filename, statbuf, 0);
 #else
     {
         struct utimbuf timebuf;
@@ -299,6 +316,161 @@ int UTIL_utime(const char* filename, const stat_t *statbuf)
     errno = 0;
     UTIL_TRACE_RET(ret);
     return ret;
+}
+
+#if UTIL_HAVE_OPENAT && !ZSTD_USE_UTIMENSAT
+#  error "UTIL_HAVE_OPENAT requires utimensat()"
+#endif
+
+#if UTIL_HAVE_OPENAT
+static const char* UTIL_baseName(const char* filename)
+{
+    const char* const sep = strrchr(filename, '/');
+    return sep == NULL ? filename : sep + 1;
+}
+#endif
+
+int UTIL_openParentDir(int* dirfd, const char* filename, int refDir, const char* refName)
+{
+#if UTIL_HAVE_OPENAT
+    /* The directory is only used to resolve names : O_SEARCH (or Linux O_PATH)
+     * doesn't require read permission on it. On platforms without either,
+     * opening a directory without read permission can still fail. */
+#  if defined(O_PATH)
+    int const flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
+#  elif defined(O_SEARCH)
+    int const flags = O_SEARCH | O_DIRECTORY | O_CLOEXEC;
+#  else
+    int const flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+#  endif
+    const char* const base = UTIL_baseName(filename);
+    size_t const prefixLen = (size_t)(base - filename);
+    char* dirName;
+    int fd;
+    int openError;
+    *dirfd = -1;
+    if (*base == '\0') { errno = EINVAL; return 1; }
+    if (refDir >= 0 && refName != NULL
+     && (size_t)(UTIL_baseName(refName) - refName) == prefixLen
+     && !memcmp(refName, filename, prefixLen)) {
+        *dirfd = refDir;
+        return 0;
+    }
+    if (prefixLen == 0) {
+        *dirfd = open(".", flags);
+        return *dirfd < 0;
+    }
+    dirName = (char*)malloc(prefixLen + 1);
+    if (dirName == NULL) { errno = ENOMEM; return 1; }
+    memcpy(dirName, filename, prefixLen);
+    dirName[prefixLen] = '\0';
+    fd = open(dirName, flags);
+    openError = errno;
+    free(dirName);
+    errno = openError;
+    *dirfd = fd;
+    return fd < 0;
+#else
+    (void)filename; (void)refDir; (void)refName;
+    *dirfd = -1;
+    return 0;
+#endif
+}
+
+void UTIL_closeParentDir(int dirfd, int refDir)
+{
+#if UTIL_HAVE_OPENAT
+    if (dirfd >= 0 && dirfd != refDir) close(dirfd);
+#else
+    (void)dirfd; (void)refDir;
+#endif
+}
+
+int UTIL_openInDir(int dirfd, const char* filename, int flags, mode_t mode)
+{
+#if UTIL_HAVE_OPENAT
+    if (dirfd >= 0) return openat(dirfd, UTIL_baseName(filename), flags, mode);
+#endif
+    (void)dirfd;
+#if defined(_WIN32)
+    return _open(filename, flags, mode);
+#else
+    return open(filename, flags, mode);
+#endif
+}
+
+FILE* UTIL_fopenReadInDir(int dirfd, const char* filename)
+{
+#if UTIL_HAVE_OPENAT
+    if (dirfd >= 0) {
+        int const fd = UTIL_openInDir(dirfd, filename, O_RDONLY, 0);
+        FILE* const f = fd < 0 ? NULL : fdopen(fd, "rb");
+        if (fd >= 0 && f == NULL) { int const e = errno; close(fd); errno = e; }
+        return f;
+    }
+#endif
+    (void)dirfd;
+    return fopen(filename, "rb");
+}
+
+int UTIL_removeInDir(int dirfd, const char* filename)
+{
+#if UTIL_HAVE_OPENAT
+    if (dirfd >= 0) return unlinkat(dirfd, UTIL_baseName(filename), 0);
+#endif
+    (void)dirfd;
+    return remove(filename);
+}
+
+int UTIL_statInDir(int dirfd, const char* filename, stat_t* statbuf)
+{
+#if UTIL_HAVE_OPENAT
+    if (dirfd >= 0) {
+        int ret;
+        filename = UTIL_baseName(filename);
+        UTIL_TRACE_CALL("UTIL_statInDir(%d, %s)", dirfd, filename);
+        ret = !fstatat(dirfd, filename, statbuf, 0);
+        UTIL_TRACE_RET(ret);
+        return ret;
+    }
+#endif
+    (void)dirfd;
+    return UTIL_stat(filename, statbuf);
+}
+
+int UTIL_isLinkInDir(int dirfd, const char* filename)
+{
+#if UTIL_HAVE_OPENAT
+    if (dirfd >= 0) {
+        stat_t statbuf;
+        int ret;
+        filename = UTIL_baseName(filename);
+        UTIL_TRACE_CALL("UTIL_isLinkInDir(%d, %s)", dirfd, filename);
+        ret = !fstatat(dirfd, filename, &statbuf, AT_SYMLINK_NOFOLLOW)
+            && S_ISLNK(statbuf.st_mode);
+        UTIL_TRACE_RET(ret);
+        return ret;
+    }
+#endif
+    (void)dirfd;
+    return UTIL_isLink(filename);
+}
+
+int UTIL_utimeInDir(int dirfd, const char* filename, const stat_t* statbuf)
+{
+#if UTIL_HAVE_OPENAT
+    if (dirfd >= 0) {
+        int ret;
+        filename = UTIL_baseName(filename);
+        UTIL_TRACE_CALL("UTIL_utimeInDir(%d, %s)", dirfd, filename);
+        ret = UTIL_utimensat(dirfd, filename, statbuf, AT_SYMLINK_NOFOLLOW);
+        errno = 0;
+        UTIL_TRACE_RET(ret);
+        return ret;
+    }
+#endif
+    (void)dirfd;
+    return UTIL_utime(filename, statbuf);
 }
 
 int UTIL_setFileStat(const char *filename, const stat_t *statbuf)
@@ -381,17 +553,100 @@ int UTIL_compareStr(const void *p1, const void *p2) {
     return strcmp(* (char * const *) p1, * (char * const *) p2);
 }
 
+static UTIL_fileIdentity_t UTIL_fileIdentity(const stat_t* statbuf)
+{
+    UTIL_fileIdentity_t identity = { 0, 0, 0 };
+#if !defined(_WIN32)
+    if (statbuf != NULL) {
+        identity.device = (U64)statbuf->st_dev;
+        identity.inode = (U64)statbuf->st_ino;
+        identity.valid = 1;
+    }
+#else
+    (void)statbuf;
+#endif
+    return identity;
+}
+
+int UTIL_isSameFileIdentity(const UTIL_fileIdentity_t* expected,
+                            const UTIL_fileIdentity_t* actual)
+{
+    return expected == NULL || !expected->valid
+        || (actual->valid && expected->device == actual->device
+                          && expected->inode == actual->inode);
+}
+
+#if defined(_WIN32)
+/* note : Windows has no inode numbers, but a file's identity is given by
+ *        its volume serial number and file index, which stay the same
+ *        however the path to the file is spelled */
+static UTIL_fileIdentity_t UTIL_fileIdentityHandle(HANDLE handle)
+{
+    UTIL_fileIdentity_t identity = { 0, 0, 0 };
+    BY_HANDLE_FILE_INFORMATION info;
+    if (handle != INVALID_HANDLE_VALUE && GetFileInformationByHandle(handle, &info)) {
+        identity.device = info.dwVolumeSerialNumber;
+        identity.inode = ((U64)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+        identity.valid = 1;
+    }
+    return identity;
+}
+
+static UTIL_fileIdentity_t UTIL_fileIdentityWin32(const char* fName)
+{
+    HANDLE const handle = CreateFileA(fName, FILE_READ_ATTRIBUTES,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    UTIL_fileIdentity_t const identity = UTIL_fileIdentityHandle(handle);
+    if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    return identity;
+}
+
+static int UTIL_isSameFileWin32(const char* fName1, const char* fName2)
+{
+    UTIL_fileIdentity_t identity1;
+    UTIL_fileIdentity_t identity2;
+
+    if (!strcmp(fName1, fName2)) return 1;
+
+    identity1 = UTIL_fileIdentityWin32(fName1);
+    if (!identity1.valid) return 0;
+    identity2 = UTIL_fileIdentityWin32(fName2);
+    return identity2.valid && UTIL_isSameFileIdentity(&identity1, &identity2);
+}
+#endif
+
+UTIL_fileIdentity_t UTIL_getFileIdentity(const char* fileName, const stat_t* statbuf)
+{
+#if defined(_WIN32)
+    /* stat_t carries no file identity on Windows : read it from the file.
+     * Only regular files are opened : opening a pipe would connect to it. */
+    return UTIL_isRegularFileStat(statbuf) ? UTIL_fileIdentityWin32(fileName)
+                                           : UTIL_fileIdentity(NULL);
+#else
+    (void)fileName;
+    return UTIL_fileIdentity(statbuf);
+#endif
+}
+
+UTIL_fileIdentity_t UTIL_getOpenedFileIdentity(int fd, const stat_t* fdStat)
+{
+#if defined(_WIN32)
+    (void)fdStat;
+    return UTIL_fileIdentityHandle((HANDLE)_get_osfhandle(fd));
+#else
+    (void)fd;
+    return UTIL_fileIdentity(fdStat);
+#endif
+}
+
 int UTIL_isSameFile(const char* fName1, const char* fName2)
 {
     int ret;
     assert(fName1 != NULL); assert(fName2 != NULL);
     UTIL_TRACE_CALL("UTIL_isSameFile(%s, %s)", fName1, fName2);
 #if defined(_MSC_VER) || defined(_WIN32)
-    /* note : Visual does not support file identification by inode.
-     *        inode does not work on Windows, even with a posix layer, like msys2.
-     *        The following work-around is limited to detecting exact name repetition only,
-     *        aka `filename` is considered different from `subdir/../filename` */
-    ret = !strcmp(fName1, fName2);
+    ret = UTIL_isSameFileWin32(fName1, fName2);
 #else
     {   stat_t file1Stat;
         stat_t file2Stat;
@@ -412,17 +667,16 @@ int UTIL_isSameFileStat(
     assert(fName1 != NULL); assert(fName2 != NULL);
     UTIL_TRACE_CALL("UTIL_isSameFileStat(%s, %s)", fName1, fName2);
 #if defined(_MSC_VER) || defined(_WIN32)
-    /* note : Visual does not support file identification by inode.
-     *        inode does not work on Windows, even with a posix layer, like msys2.
-     *        The following work-around is limited to detecting exact name repetition only,
-     *        aka `filename` is considered different from `subdir/../filename` */
+    /* note : stat_t does not carry a usable file identity on Windows,
+     *        so compare the files themselves */
     (void)file1Stat;
     (void)file2Stat;
-    ret = !strcmp(fName1, fName2);
+    ret = UTIL_isSameFileWin32(fName1, fName2);
 #else
     {
-        ret =  (file1Stat->st_dev == file2Stat->st_dev)
-            && (file1Stat->st_ino == file2Stat->st_ino);
+        UTIL_fileIdentity_t const identity1 = UTIL_fileIdentity(file1Stat);
+        UTIL_fileIdentity_t const identity2 = UTIL_fileIdentity(file2Stat);
+        ret = UTIL_isSameFileIdentity(&identity1, &identity2);
     }
 #endif
     UTIL_TRACE_RET(ret);
@@ -490,6 +744,17 @@ int UTIL_isBlockDevStat(const stat_t* statbuf)
     return 0;
 }
 
+#if defined(_WIN32)
+/* Symbolic links and junctions are "name surrogate" reparse points.
+ * Other reparse points (OneDrive placeholders, deduplicated files, ...)
+ * are regular files and directories : they must not be treated as links. */
+static int UTIL_isNameSurrogate(DWORD attributes, DWORD reparseTag)
+{
+    return (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        && IsReparseTagNameSurrogate(reparseTag);
+}
+#endif
+
 int UTIL_isLink(const char* infilename)
 {
     UTIL_TRACE_CALL("UTIL_isLink(%s)", infilename);
@@ -501,6 +766,24 @@ int UTIL_isLink(const char* infilename)
         if (!r && S_ISLNK(statbuf.st_mode)) {
             UTIL_TRACE_RET(1);
             return 1;
+        }
+    }
+#elif defined(_WIN32)
+    {
+        DWORD const attributes = GetFileAttributesA(infilename);
+        if ( attributes != INVALID_FILE_ATTRIBUTES
+          && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) ) {
+            /* GetFileAttributes() does not report the reparse tag, FindFirstFile() does */
+            WIN32_FIND_DATAA findData;
+            HANDLE const hFind = FindFirstFileA(infilename, &findData);
+            if (hFind != INVALID_HANDLE_VALUE) {
+                int const isLink = UTIL_isNameSurrogate(findData.dwFileAttributes, findData.dwReserved0);
+                FindClose(hFind);
+                if (isLink) {
+                    UTIL_TRACE_RET(1);
+                    return 1;
+                }
+            }
         }
     }
 #endif
@@ -730,6 +1013,13 @@ static const char** UTIL_createLinePointers(char* buffer, size_t numLines, size_
             len++;
         }
 
+#if defined(_WIN32)
+        /* note: read in binary mode, so the CRT no longer folds CRLF; CR is legal in a filename elsewhere */
+        if (len > 0 && buffer[pos + len - 1] == '\r') {
+            buffer[pos + len - 1] = '\0';
+        }
+#endif
+
         /* Move past this string and its null terminator */
         pos += len;
         if (pos < bufferSize) pos++;  /* Skip the null terminator if we're not at buffer end */
@@ -802,6 +1092,7 @@ UTIL_assembleFileNamesTable2(const char** filenames, size_t tableSize, size_t ta
     FileNamesTable* const table = (FileNamesTable*) malloc(sizeof(*table));
     CONTROL(table != NULL);
     table->fileNames = filenames;
+    table->fileIdentities = NULL;
     table->buf = buf;
     table->tableSize = tableSize;
     table->tableCapacity = tableCapacity;
@@ -818,6 +1109,7 @@ void UTIL_freeFileNamesTable(FileNamesTable* table)
 {
     if (table==NULL) return;
     free((void*)table->fileNames);
+    free(table->fileIdentities);
     free(table->buf);
     free(table);
 }
@@ -846,6 +1138,8 @@ void UTIL_refFilename(FileNamesTable* fnt, const char* filename)
 {
     assert(fnt->tableSize < fnt->tableCapacity);
     fnt->fileNames[fnt->tableSize] = filename;
+    if (fnt->fileIdentities != NULL)
+        fnt->fileIdentities[fnt->tableSize] = UTIL_fileIdentity(NULL);
     fnt->tableSize++;
 }
 
@@ -876,8 +1170,13 @@ UTIL_mergeFileNamesTable(FileNamesTable* table1, FileNamesTable* table2)
 
     newTable->buf = buf;
     newTable->tableSize = table1->tableSize + table2->tableSize;
+    newTable->tableCapacity = newTable->tableSize;
     newTable->fileNames = (const char **) calloc(newTable->tableSize, sizeof(*(newTable->fileNames)));
     CONTROL ( newTable->fileNames != NULL );
+    if (table1->fileIdentities != NULL || table2->fileIdentities != NULL) {
+        newTable->fileIdentities = (UTIL_fileIdentity_t*) calloc(newTable->tableSize, sizeof(*newTable->fileIdentities));
+        CONTROL(newTable->fileIdentities != NULL);
+    }
 
     {   unsigned idx1;
         for( idx1=0 ; (idx1 < table1->tableSize) && table1->fileNames[idx1] && (pos < newTotalTableSize); ++idx1, ++newTableIdx) {
@@ -885,6 +1184,8 @@ UTIL_mergeFileNamesTable(FileNamesTable* table1, FileNamesTable* table2)
             memcpy(buf+pos, table1->fileNames[idx1], curLen);
             assert(newTableIdx <= newTable->tableSize);
             newTable->fileNames[newTableIdx] = buf+pos;
+            if (table1->fileIdentities != NULL)
+                newTable->fileIdentities[newTableIdx] = table1->fileIdentities[idx1];
             pos += curLen+1;
     }   }
 
@@ -894,6 +1195,8 @@ UTIL_mergeFileNamesTable(FileNamesTable* table1, FileNamesTable* table2)
             memcpy(buf+pos, table2->fileNames[idx2], curLen);
             assert(newTableIdx < newTable->tableSize);
             newTable->fileNames[newTableIdx] = buf+pos;
+            if (table2->fileIdentities != NULL)
+                newTable->fileIdentities[newTableIdx] = table2->fileIdentities[idx2];
             pos += curLen+1;
     }   }
     assert(pos <= newTotalTableSize);
@@ -905,20 +1208,89 @@ UTIL_mergeFileNamesTable(FileNamesTable* table1, FileNamesTable* table2)
     return newTable;
 }
 
+/* (device, inode) ancestor chain threaded through UTIL_prepareFileList() recursion,
+ * used to detect directory cycles when symlinks are followed (#4081). */
+typedef struct UTIL_dirCycleGuard_s UTIL_dirCycleGuard;
+
+/* Pointers into the string buffer are assembled only after it can no longer
+ * be reallocated. All paths use the same append and growth logic.
+ * Optional identity records follow the same order. */
+typedef struct {
+    char* buf;
+    size_t used;
+    size_t capacity;
+    UTIL_fileIdentity_t* identities;
+    size_t nbFiles;
+    size_t identityCapacity;
+    size_t nbIgnored;   /* entries found by recursion and skipped : non-regular, or stat() failed */
+} UTIL_fileList_t;
+
+/* Append one filename, with its optional identity.
+ * Return 0 on success, non-zero on error. */
+static int UTIL_fileListAdd(UTIL_fileList_t* list, const char* path,
+                            size_t length, const UTIL_fileIdentity_t* identity)
+{
+    size_t needed;
+    if (length >= (size_t)-1 - list->used) return 1;
+    needed = list->used + length + 1;
+    if (needed > list->capacity) {
+        size_t capacity = list->capacity ? list->capacity : LIST_SIZE_INCREASE;
+        char* buf;
+        while (capacity < needed) {
+            if (capacity > (size_t)-1 / 2) {
+                capacity = needed;
+                break;
+            }
+            capacity *= 2;
+        }
+        buf = (char*)realloc(list->buf, capacity);
+        if (buf == NULL) return 1;
+        list->buf = buf;
+        list->capacity = capacity;
+    }
+    /* Keep one spare entry, like the completed FileNamesTable. */
+    if (list->nbFiles + 1 >= list->identityCapacity) {
+        size_t const capacity = list->identityCapacity ? list->identityCapacity * 2 : 64;
+        UTIL_fileIdentity_t* identities;
+        if (capacity <= list->nbFiles + 1) return 1;  /* overflow */
+        if (capacity > (size_t)-1 / sizeof(*identities)) return 1;  /* overflow */
+        identities = (UTIL_fileIdentity_t*)realloc(list->identities, capacity * sizeof(*identities));
+        if (identities == NULL) return 1;
+        list->identities = identities;
+        list->identityCapacity = capacity;
+    }
+    list->identities[list->nbFiles] = identity != NULL ? *identity : UTIL_fileIdentity(NULL);
+    memcpy(list->buf + list->used, path, length + 1);
+    list->used = needed;
+    ++list->nbFiles;
+    return 0;
+}
+
+/* Append recursively discovered filenames to list.
+ * The number of collected files is stored in list->nbFiles.
+ * Return 0 on success, non-zero on an allocation/read error or a changed
+ * directory. Directories that cannot be opened are reported and skipped
+ * unless the selected directory has changed. Entries that cannot be stat()-ed
+ * are reported, skipped, and counted in list->nbIgnored.
+ */
 #ifdef _WIN32
-static int UTIL_prepareFileList(const char* dirName,
-                                char** bufStart, size_t* pos,
-                                char** bufEnd, int followLinks)
+static int UTIL_prepareFileList(const char* dirName, int parentFd,
+                                const stat_t* expectedDir,
+                                UTIL_fileList_t* list, int followLinks,
+                                const UTIL_dirCycleGuard* visited)
 {
     char* path;
     size_t dirLength, pathLength;
-    int nbFiles = 0;
+    int result = 0;
     WIN32_FIND_DATAA cFile;
     HANDLE hFile;
+    (void)visited;  /* cycle detection is POSIX-only (st_ino is unreliable on Windows) */
+
+    (void)parentFd; (void)expectedDir;
 
     dirLength = strlen(dirName);
     path = (char*) malloc(dirLength + 3);
-    if (!path) return 0;
+    if (!path) return 1;
 
     memcpy(path, dirName, dirLength);
     path[dirLength] = '\\';
@@ -929,73 +1301,136 @@ static int UTIL_prepareFileList(const char* dirName,
     if (hFile == INVALID_HANDLE_VALUE) {
         UTIL_DISPLAYLEVEL(1, "Cannot open directory '%s'\n", dirName);
         free(path);
-        return 0;
+        return 0;  /* skip directories that cannot be enumerated */
     }
     free(path);
 
     do {
         size_t const fnameLength = strlen(cFile.cFileName);
         path = (char*) malloc(dirLength + fnameLength + 2);
-        if (!path) { FindClose(hFile); return 0; }
+        if (!path) { FindClose(hFile); return 1; }
         memcpy(path, dirName, dirLength);
         path[dirLength] = '\\';
         memcpy(path+dirLength+1, cFile.cFileName, fnameLength);
         pathLength = dirLength+1+fnameLength;
         path[pathLength] = 0;
+        if (!followLinks && UTIL_isNameSurrogate(cFile.dwFileAttributes, cFile.dwReserved0)) {
+            UTIL_DISPLAYLEVEL(2, "Warning : %s is a symbolic link, ignoring\n", path);
+            free(path);
+            continue;
+        }
         if (cFile.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if ( strcmp (cFile.cFileName, "..") == 0
-              || strcmp (cFile.cFileName, ".") == 0 )
+              || strcmp (cFile.cFileName, ".") == 0 ) {
+                free(path);
                 continue;
-            /* Recursively call "UTIL_prepareFileList" with the new path. */
-            nbFiles += UTIL_prepareFileList(path, bufStart, pos, bufEnd, followLinks);
-            if (*bufStart == NULL) { free(path); FindClose(hFile); return 0; }
+            }
+            result = UTIL_prepareFileList(path, -1, NULL, list, followLinks, visited);
         } else if ( (cFile.dwFileAttributes & FILE_ATTRIBUTE_NORMAL)
                  || (cFile.dwFileAttributes & FILE_ATTRIBUTE_ARCHIVE)
                  || (cFile.dwFileAttributes & FILE_ATTRIBUTE_COMPRESSED) ) {
-            if (*bufStart + *pos + pathLength >= *bufEnd) {
-                ptrdiff_t const newListSize = (*bufEnd - *bufStart) + LIST_SIZE_INCREASE;
-                *bufStart = (char*)UTIL_realloc(*bufStart, newListSize);
-                if (*bufStart == NULL) { free(path); FindClose(hFile); return 0; }
-                *bufEnd = *bufStart + newListSize;
-            }
-            if (*bufStart + *pos + pathLength < *bufEnd) {
-                memcpy(*bufStart + *pos, path, pathLength+1 /* include final \0 */);
-                *pos += pathLength + 1;
-                nbFiles++;
-        }   }
+            UTIL_fileIdentity_t const identity = UTIL_fileIdentityWin32(path);
+            result = UTIL_fileListAdd(list, path, pathLength, &identity);
+        }
         free(path);
+        if (result != 0) break;
     } while (FindNextFileA(hFile, &cFile));
 
     FindClose(hFile);
-    return nbFiles;
+    return result;
 }
 
 #elif defined(__linux__) || (PLATFORM_POSIX_VERSION >= 200112L)  /* opendir, readdir require POSIX.1-2001 */
 
-static int UTIL_prepareFileList(const char *dirName,
-                                char** bufStart, size_t* pos,
-                                char** bufEnd, int followLinks)
+struct UTIL_dirCycleGuard_s {
+    dev_t dev;
+    ino_t ino;
+    const UTIL_dirCycleGuard* parent;
+};
+
+static int UTIL_prepareFileList(const char *dirName, int parentFd,
+                                const stat_t* expectedDir,
+                                UTIL_fileList_t* list, int followLinks,
+                                const UTIL_dirCycleGuard* visited)
 {
     DIR* dir;
     struct dirent * entry;
-    size_t dirLength;
-    int nbFiles = 0;
+    size_t const dirLength = strlen(dirName);
+    int result = 0;
+    stat_t dirStat;
+    UTIL_dirCycleGuard node;
+    int dirFd = -1;
+    int dirStatValid = 0;
 
-    if (!(dir = opendir(dirName))) {
+#if UTIL_HAVE_OPENAT
+    {   int const flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC
+                        | (followLinks ? 0 : O_NOFOLLOW);
+        int const fd = UTIL_openInDir(parentFd, dirName, flags, 0);
+        if (fd < 0) {
+            int const openError = errno;
+            stat_t currentStat;
+            int const unchanged = expectedDir != NULL
+                && UTIL_statInDir(parentFd, dirName, &currentStat)
+                && UTIL_isSameFileStat(dirName, dirName, expectedDir, &currentStat);
+            UTIL_DISPLAYLEVEL(1, "Cannot open directory '%s': %s\n", dirName, strerror(openError));
+            /* Keep skipping an inaccessible directory, but not a replacement. */
+            return !unchanged;
+        }
+        if (!UTIL_fstat(fd, dirName, &dirStat)
+         || (expectedDir != NULL && !UTIL_isSameFileStat(dirName, dirName, expectedDir, &dirStat))) {
+            UTIL_DISPLAYLEVEL(1, "Directory '%s' changed while opening -- ignored\n", dirName);
+            close(fd);
+            return 1;
+        }
+        dirStatValid = 1;
+        dir = fdopendir(fd);
+        if (dir == NULL) {
+            int const savedErrno = errno;
+            close(fd);
+            errno = savedErrno;
+        }
+    }
+#else
+    (void)parentFd; (void)expectedDir;
+    dir = opendir(dirName);
+#endif
+    if (dir == NULL) {
         UTIL_DISPLAYLEVEL(1, "Cannot open directory '%s': %s\n", dirName, strerror(errno));
-        return 0;
+        return 0;  /* skip directories that cannot be enumerated */
+    }
+#if UTIL_HAVE_OPENAT
+    dirFd = dirfd(dir);
+#else
+    dirStatValid = UTIL_stat(dirName, &dirStat);
+#endif
+
+    /* Use the opened directory's identity for cycle detection when available. */
+    if (dirStatValid) {
+        node.dev = dirStat.st_dev;
+        node.ino = dirStat.st_ino;
+        node.parent = visited;
+        visited = &node;
     }
 
-    dirLength = strlen(dirName);
-    errno = 0;
-    while ((entry = readdir(dir)) != NULL) {
+    for (;;) {
         char* path;
         size_t fnameLength, pathLength;
+        stat_t entryStat;
+        int statResult;
+        errno = 0;  /* distinguish the end of the directory from an error */
+        entry = readdir(dir);
+        if (entry == NULL) {
+            if (errno != 0) {
+                UTIL_DISPLAYLEVEL(1, "readdir(%s) error: %s \n", dirName, strerror(errno));
+                result = 1;
+            }
+            break;
+        }
         if (strcmp (entry->d_name, "..") == 0 ||
             strcmp (entry->d_name, ".") == 0) continue;
         fnameLength = strlen(entry->d_name);
         path = (char*) malloc(dirLength + fnameLength + 2);
-        if (!path) { closedir(dir); return 0; }
+        if (!path) { closedir(dir); return 1; }
         memcpy(path, dirName, dirLength);
 
         path[dirLength] = '/';
@@ -1003,51 +1438,71 @@ static int UTIL_prepareFileList(const char *dirName,
         pathLength = dirLength+1+fnameLength;
         path[pathLength] = 0;
 
-        if (!followLinks && UTIL_isLink(path)) {
+#if UTIL_HAVE_OPENAT
+        statResult = fstatat(dirFd, entry->d_name, &entryStat,
+                            followLinks ? 0 : AT_SYMLINK_NOFOLLOW);
+#else
+        statResult = followLinks ? stat(path, &entryStat) : lstat(path, &entryStat);
+#endif
+        if (statResult != 0) {
+            /* e.g. a dangling link under -f, or an entry removed since readdir().
+             * Skip it, and report it in the exit code, like a source that
+             * cannot be stat()-ed when it is opened. */
+            UTIL_DISPLAYLEVEL(1, "zstd: can't stat %s : %s -- ignored \n", path, strerror(errno));
+            ++list->nbIgnored;
+            free(path);
+            continue;
+        }
+        if (!followLinks && S_ISLNK(entryStat.st_mode)) {
             UTIL_DISPLAYLEVEL(2, "Warning : %s is a symbolic link, ignoring\n", path);
             free(path);
             continue;
         }
 
-        if (UTIL_isDirectory(path)) {
-            nbFiles += UTIL_prepareFileList(path, bufStart, pos, bufEnd, followLinks);  /* Recursively call "UTIL_prepareFileList" with the new path. */
-            if (*bufStart == NULL) { free(path); closedir(dir); return 0; }
-        } else {
-            if (*bufStart + *pos + pathLength >= *bufEnd) {
-                ptrdiff_t newListSize = (*bufEnd - *bufStart) + LIST_SIZE_INCREASE;
-                assert(newListSize >= 0);
-                *bufStart = (char*)UTIL_realloc(*bufStart, (size_t)newListSize);
-                if (*bufStart != NULL) {
-                    *bufEnd = *bufStart + newListSize;
-                } else {
-                    free(path); closedir(dir); return 0;
+        if (UTIL_isDirectoryStat(&entryStat)) {
+            const UTIL_dirCycleGuard* ancestor;
+            int isCycle = 0;
+            for (ancestor = visited; ancestor != NULL; ancestor = ancestor->parent) {
+                if (ancestor->dev == entryStat.st_dev && ancestor->ino == entryStat.st_ino) {
+                    isCycle = 1;
+                    break;
                 }
             }
-            if (*bufStart + *pos + pathLength < *bufEnd) {
-                memcpy(*bufStart + *pos, path, pathLength + 1);  /* with final \0 */
-                *pos += pathLength + 1;
-                nbFiles++;
-        }   }
+            if (isCycle) {
+                UTIL_DISPLAYLEVEL(2, "Warning : %s is a directory cycle, skipping\n", path);
+                free(path);
+                continue;
+            }
+            result = UTIL_prepareFileList(path, dirFd, &entryStat, list, followLinks, visited);
+        } else if (UTIL_isRegularFileStat(&entryStat)) {
+            UTIL_fileIdentity_t const identity = UTIL_fileIdentity(&entryStat);
+            result = UTIL_fileListAdd(list, path, pathLength, &identity);
+        } else {
+            /* A non-regular file (fifo, socket, device, ...) discovered during
+             * recursion is ignored : it holds no stored content to compress,
+             * and opening it for reading could block forever (e.g. a fifo with
+             * no writer). Only files explicitly named on the command line may
+             * be non-regular (e.g. process substitution).
+             * It is reported as an error, like a non-regular file named on the command line. */
+            UTIL_DISPLAYLEVEL(1, "zstd: %s is not a regular file -- ignored \n", path);
+            ++list->nbIgnored;
+        }
         free(path);
-        errno = 0; /* clear errno after UTIL_isDirectory, UTIL_prepareFileList */
-    }
-
-    if (errno != 0) {
-        UTIL_DISPLAYLEVEL(1, "readdir(%s) error: %s \n", dirName, strerror(errno));
-        free(*bufStart);
-        *bufStart = NULL;
+        if (result != 0) break;
     }
     closedir(dir);
-    return nbFiles;
+    return result;
 }
 
 #else
 
-static int UTIL_prepareFileList(const char *dirName,
-                                char** bufStart, size_t* pos,
-                                char** bufEnd, int followLinks)
+static int UTIL_prepareFileList(const char *dirName, int parentFd,
+                                const stat_t* expectedDir,
+                                UTIL_fileList_t* list, int followLinks,
+                                const UTIL_dirCycleGuard* visited)
 {
-    (void)bufStart; (void)bufEnd; (void)pos; (void)followLinks;
+    (void)parentFd; (void)expectedDir; (void)list; (void)followLinks;
+    (void)visited;
     UTIL_DISPLAYLEVEL(1, "Directory %s ignored (compiled without _WIN32 or _POSIX_C_SOURCE) \n", dirName);
     return 0;
 }
@@ -1145,12 +1600,10 @@ static void convertPathnameToDirName(char *pathname)
     /* get dir name from pathname similar to 'dirname()' */
     assert(pathname != NULL);
 
-    /* remove trailing '/' chars */
+    /* remove trailing '/' chars, but keep a root '/' */
     len = strlen(pathname);
-    assert(len > 0);
-    while (pathname[len] == PATH_SEP) {
-        pathname[len] = '\0';
-        len--;
+    while (len > 1 && pathname[len-1] == PATH_SEP) {
+        pathname[--len] = '\0';
     }
     if (len == 0) return;
 
@@ -1158,10 +1611,13 @@ static void convertPathnameToDirName(char *pathname)
      * "xyz/abc/file.txt" => "xyz/abc"
        "./file.txt"       => "."
        "file.txt"         => "."
+       "/file.txt"        => "/"
      */
     pos = strrchr(pathname, PATH_SEP);
     if (pos == NULL) {
         pathname[0] = '.';
+        pathname[1] = '\0';
+    } else if (pos == pathname) {
         pathname[1] = '\0';
     } else {
         *pos = '\0';
@@ -1377,59 +1833,66 @@ void UTIL_mirrorSourceFilesDirectories(const char** inFileNames, unsigned int nb
     free(srcFileNames);
 }
 
-FileNamesTable*
-UTIL_createExpandedFNT(const char* const* inputNames, size_t nbIfns, int followLinks)
+static FileNamesTable*
+UTIL_createExpandedFNT_internal(const char* const* inputNames, size_t nbIfns, int followLinks,
+                                size_t* nbIgnored)
 {
-    unsigned nbFiles;
-    char* buf = (char*)malloc(LIST_SIZE_INCREASE);
-    char* bufend = buf + LIST_SIZE_INCREASE;
+    UTIL_fileList_t list = { NULL, 0, 0, NULL, 0, 0, 0 };
+    size_t i, pos;
+    const char** names;
+    FileNamesTable* table;
 
-    if (!buf) return NULL;
-
-    {   size_t ifnNb, pos;
-        for (ifnNb=0, pos=0, nbFiles=0; ifnNb<nbIfns; ifnNb++) {
-            if (!UTIL_isDirectory(inputNames[ifnNb])) {
-                size_t const len = strlen(inputNames[ifnNb]);
-                if (buf + pos + len >= bufend) {
-                    ptrdiff_t newListSize = (bufend - buf) + LIST_SIZE_INCREASE;
-                    assert(newListSize >= 0);
-                    buf = (char*)UTIL_realloc(buf, (size_t)newListSize);
-                    if (!buf) return NULL;
-                    bufend = buf + newListSize;
-                }
-                if (buf + pos + len < bufend) {
-                    memcpy(buf+pos, inputNames[ifnNb], len+1);  /* including final \0 */
-                    pos += len + 1;
-                    nbFiles++;
-                }
-            } else {
-                nbFiles += (unsigned)UTIL_prepareFileList(inputNames[ifnNb], &buf, &pos, &bufend, followLinks);
-                if (buf == NULL) return NULL;
-    }   }   }
-
-    /* note : even if nbFiles==0, function returns a valid, though empty, FileNamesTable* object */
-
-    {   size_t ifnNb, pos;
-        size_t const fntCapacity = nbFiles + 1;  /* minimum 1, allows adding one reference, typically stdin */
-        const char** const fileNamesTable = (const char**)malloc(fntCapacity * sizeof(*fileNamesTable));
-        if (!fileNamesTable) { free(buf); return NULL; }
-
-        for (ifnNb = 0, pos = 0; ifnNb < nbFiles; ifnNb++) {
-            fileNamesTable[ifnNb] = buf + pos;
-            if (buf + pos > bufend) { free(buf); free((void*)fileNamesTable); return NULL; }
-            pos += strlen(fileNamesTable[ifnNb]) + 1;
+    for (i = 0; i < nbIfns; ++i) {
+        stat_t statbuf;
+        int const hasStat = UTIL_stat(inputNames[i], &statbuf);
+        if (hasStat && UTIL_isDirectoryStat(&statbuf)) {
+            if (UTIL_prepareFileList(inputNames[i], -1, &statbuf, &list, followLinks, NULL) != 0)
+                goto error;
+        } else {
+            /* Keep explicit missing names for the usual source-open error. */
+            UTIL_fileIdentity_t const identity = hasStat ? UTIL_getFileIdentity(inputNames[i], &statbuf)
+                                                         : UTIL_fileIdentity(NULL);
+            if (UTIL_fileListAdd(&list, inputNames[i], strlen(inputNames[i]), &identity) != 0)
+                goto error;
         }
-        return UTIL_assembleFileNamesTable2(fileNamesTable, nbFiles, fntCapacity, buf);
     }
+
+    /* A valid empty table, with one spare entry for stdin, is allowed. */
+    if (list.nbFiles >= (size_t)-1 / sizeof(*names)) goto error;
+    names = (const char**)malloc((list.nbFiles + 1) * sizeof(*names));
+    if (names == NULL) goto error;
+    for (i = 0, pos = 0; i < list.nbFiles; ++i) {
+        names[i] = list.buf + pos;
+        pos += strlen(names[i]) + 1;
+    }
+    assert(pos == list.used);
+    *nbIgnored = list.nbIgnored;
+    table = UTIL_assembleFileNamesTable2(names, list.nbFiles, list.nbFiles + 1, list.buf);
+    table->fileIdentities = list.identities;
+    return table;
+
+error:
+    free(list.identities);
+    free(list.buf);
+    return NULL;
 }
 
 
-void UTIL_expandFNT(FileNamesTable** fnt, int followLinks)
+FileNamesTable*
+UTIL_createExpandedFNT(const char* const* inputNames, size_t nbIfns, int followLinks)
 {
-    FileNamesTable* const newFNT = UTIL_createExpandedFNT((*fnt)->fileNames, (*fnt)->tableSize, followLinks);
+    size_t nbIgnored = 0;
+    return UTIL_createExpandedFNT_internal(inputNames, nbIfns, followLinks, &nbIgnored);
+}
+
+size_t UTIL_expandFNT(FileNamesTable** fnt, int followLinks)
+{
+    size_t nbIgnored = 0;
+    FileNamesTable* const newFNT = UTIL_createExpandedFNT_internal((*fnt)->fileNames, (*fnt)->tableSize, followLinks, &nbIgnored);
     CONTROL(newFNT != NULL);
     UTIL_freeFileNamesTable(*fnt);
     *fnt = newFNT;
+    return nbIgnored;
 }
 
 FileNamesTable* UTIL_createFNT_fromROTable(const char** filenames, size_t nbFilenames)

@@ -18,6 +18,149 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+FSE table descriptions with a single symbol
+-------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 0000 2000 0061 6263 6445 0000 0001 94f0 0302 0080`
+
+An FSE table description must have two or more symbols with nonzero probability
+(RFC 8878, section 4.1.1). The reference compressor encodes a Sequences section
+in which every symbol is the same as RLE, and the dictionary builder gives every
+symbol a nonzero probability.
+
+The example frame decodes to `abcdddd`. Its Literals_Length table is `f003`:
+Accuracy_Log 5, with all 32 probability points assigned to symbol 0.
+
+The reference decompressor up to v1.6.0 accepts such a table in a Sequences
+section, and in the entropy tables of a formatted dictionary.
+A single-symbol table for FSE-compressed Huffman weights was already rejected,
+because such a table consumes no bits, so the weights never finish decoding.
+
+In newer versions, a table description with a single symbol is reported as a
+corruption error. A formatted dictionary containing one is rejected when it is
+loaded for decompression or compression.
+
+
+RLE block larger than `Block_Maximum_Size` when `Window_Size` is 0
+-------------------------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 2000 0300 0061`
+
+`Block_Maximum_Size` applies to both the decompressed size and the compressed
+size of a block. The compressed size of an RLE block is 1 byte, whatever size
+it regenerates. A single-segment frame with a `Frame_Content_Size` of 0 has a
+`Window_Size` and a `Block_Maximum_Size` of 0, so it can only hold blocks
+without content. The example frame has an RLE block that regenerates 0 bytes,
+but whose 1 byte of content is larger than `Block_Maximum_Size`.
+
+The one-shot decompressor up to v1.6.0 only compared the regenerated size of
+each block to `Block_Maximum_Size`, and accepted this frame. The streaming
+decompressor rejected it when it received the input in small pieces, because it
+also compared the compressed size.
+
+In newer versions, all decompression APIs compare both sizes.
+
+Huffman-coded streams that are not exactly consumed
+---------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 0000 bd01 0006 d40c 8121 0a00 0b00 0b00 ffff ffff ffff ffff ff01 ffff ffff ffff ffff ffff 01ff ffff ffff ffff ffff ff01 ffff ffff ffff ffff ffff 0100`
+
+A Huffman-coded stream must be entirely and exactly consumed: the decoder
+reaches the beginning of the stream with all its bits consumed (RFC 8878,
+section 4.2.2). The basic decoders check this, but two faster ones
+did not:
+
+- The fast decoder of 4 streams (used when each stream is 8 bytes or more, in C
+  or in assembly) only checked that each stream produced its number of literals.
+  A stream with more bits than needed, or fewer, was accepted, and the decoder
+  could read the bits that precede the stream. A last byte of zero, which has no
+  end mark, was accepted too. The example frame has a stream with the bits of 72
+  literals, from which 80 literals are decoded.
+- The decoder of two symbols at a time did not know the length of the first
+  symbol of its last table entry, which has the length of two symbols. For the
+  last literal of a stream, it set the number of consumed bits to its maximum
+  instead of checking it. A stream that was too short or too long for this
+  literal was accepted.
+
+The reference decompressor up to v1.6.0 accepts all these streams.
+
+In newer versions, every Huffman decoder requires each stream to be exactly
+consumed.
+
+
+Huffman codes of 12 bits
+------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: Yes, up to v1.6.0, only when compressing with a dictionary made by the zstd v0.7 dictionary trainer, which can have a Huffman table with codes of 12 bits
+
+**Example Frame**: `28b5 2ffd 0000 6500 0042 0002 8bcb a987 6543 211f 00`
+
+The maximum code length of a Huffman table is 11 bits (RFC 8878, section 4.2.1:
+"This specification limits the maximum code length to 11 bits"). The example
+frame has a Huffman table with codes of 1 to 12 bits.
+
+The reference decompressor up to v1.6.0 accepted Huffman tables with codes of
+12 bits, and decoded them correctly.
+
+In newer versions, a Huffman table with codes of 12 bits in a frame is a
+corruption error.
+
+A dictionary can still have a Huffman table with codes of 12 bits, because the
+zstd v0.7 dictionary trainer made them. The decompressor explicitly accepts such
+a dictionary, and decodes frames that reuse its table, in any block. The
+compressor also accepts such a dictionary, but it does not reuse the table, so
+the frames that it makes are valid.
+
+
+Matches into a formatted dictionary header
+------------------------------------------
+
+**Last affected version**: v1.5.7
+
+**Produced by the reference compressor**: Yes, by the multithreaded compressor in v1.3.2 through v1.4.4, when using `ZSTD_CCtx_refPrefix_advanced()` with a formatted dictionary.
+
+**Example Dictionary**: `37a4 30ec 0100 0000 8010 103f 103f 103f 0400 0000 0400 0000 0400 0000 4141 4141 4141 4141 4141 4141 4141 4141`
+
+**Example Frame**: `28b5 2ffd 0300 0100 0000 3d00 0000 0154 0005 012f`
+
+A formatted dictionary contains a header with its magic number, dictionary ID,
+entropy tables, and initial repeated offsets. Only the content following this
+header is available as match history.
+
+The multithreaded compressor in v1.3.2 through v1.4.4 could treat a formatted
+dictionary supplied through `ZSTD_CCtx_refPrefix_advanced()` as raw content,
+allowing matches into its header. This bug affected formatted prefixes, not
+caller-supplied formatted `ZSTD_CDict` objects or `ZSTD_CCtx_loadDictionary()`.
+It was fixed in v1.4.5.
+
+The reference decompressor up to v1.5.7 includes the header in the matchable
+history when using a prepared dictionary (`ZSTD_DDict`), including dictionaries
+prepared internally by the context and streaming APIs. The example dictionary
+has a 28-byte header and 16 bytes of content. The example frame requests a
+four-byte match at offset 44, which returns the dictionary magic instead of
+reporting corruption. The direct `ZSTD_decompress_usingDict()` API already
+rejects this frame.
+
+In newer versions, all decompression APIs exclude the formatted dictionary
+header from match history and report a corruption error for such offsets.
+Explicitly raw-content dictionaries still expose their entire contents as
+match history, even when those bytes start with the dictionary magic.
+
+
 Truncated Huffman states
 ------------------------
 

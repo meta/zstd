@@ -139,8 +139,8 @@ int UTIL_fstat(const int fd, const char* filename, stat_t* statbuf);
 
 /**
  * Instead of getting a file's stats, this updates them with the info in the
- * provided stat_t. Currently sets owner, group, atime, and mtime. Will only
- * update this info for regular files.
+ * provided stat_t. Sets owner, group, and permissions for regular files only.
+ * Timestamps are handled separately by UTIL_utime() or UTIL_utimeInDir().
  *
  * UTIL_setFDStat() also takes an fd, and will preferentially use that to
  * indicate which file to modify, If fd is -1, it will fall back to using the
@@ -156,6 +156,32 @@ int UTIL_setFDStat(const int fd, const char* filename, const stat_t* statbuf);
  * Does not validate filename is valid.
  */
 int UTIL_utime(const char* filename, const stat_t *statbuf);
+
+/*-****************************************
+*  Directory-relative file functions
+******************************************/
+/* Open filename's parent, or borrow refDir if refName has a byte-for-byte
+ * identical directory prefix. Equivalent paths are not canonicalized.
+ * Store the descriptor in *dirfd. Return 0 on success, non-zero on error
+ * (errno is set and *dirfd is -1). Platforms without directory-relative
+ * operations return success with *dirfd == -1 for the pathname fallback.
+ * Close with the same refDir, so a borrowed descriptor is not closed. */
+int UTIL_openParentDir(int* dirfd, const char* filename, int refDir, const char* refName);
+void UTIL_closeParentDir(int dirfd, int refDir);
+
+/* These operations always take the full filename. With a parent descriptor,
+ * they resolve only its last component relative to that directory, even after
+ * the directory is renamed or replaced at its original pathname. This binding
+ * starts when the parent is opened; it does not pin the last component's
+ * identity or prevent its replacement between operations.
+ * With dirfd == -1 they retain the historical full-pathname behavior and
+ * portable operations, without a directory binding. */
+int UTIL_openInDir(int dirfd, const char* filename, int flags, mode_t mode);
+FILE* UTIL_fopenReadInDir(int dirfd, const char* filename);
+int UTIL_removeInDir(int dirfd, const char* filename);
+int UTIL_statInDir(int dirfd, const char* filename, stat_t* statbuf);
+int UTIL_isLinkInDir(int dirfd, const char* filename);
+int UTIL_utimeInDir(int dirfd, const char* filename, const stat_t* statbuf);
 
 /*
  * These helpers operate on a pre-populated stat_t, i.e., the result of
@@ -189,6 +215,24 @@ int UTIL_isRegularFile(const char* infilename);
 int UTIL_isDirectory(const char* infilename);
 int UTIL_isSameFile(const char* file1, const char* file2);
 int UTIL_isSameFileStat(const char* file1, const char* file2, const stat_t* file1Stat, const stat_t* file2Stat);
+
+/* A saved file identity : device and inode on POSIX, volume serial number
+ * and file index on Windows. An invalid or absent identity imposes no
+ * additional check. */
+typedef struct {
+    U64 device;
+    U64 inode;
+    int valid;
+} UTIL_fileIdentity_t;
+/* UTIL_getFileIdentity() : identity of the file `fileName`, `statbuf` being its stat().
+ * Windows stat_t carries no file identity : there, it is read from the file,
+ * opened for its attributes, and only if it is a regular file. */
+UTIL_fileIdentity_t UTIL_getFileIdentity(const char* fileName, const stat_t* statbuf);
+/* UTIL_getOpenedFileIdentity() : identity of the file open as `fd`, `fdStat` being its fstat(). */
+UTIL_fileIdentity_t UTIL_getOpenedFileIdentity(int fd, const stat_t* fdStat);
+/* UTIL_isSameFileIdentity() : 1 if `actual` is the file `expected` identifies,
+ * or if `expected` is NULL or invalid. */
+int UTIL_isSameFileIdentity(const UTIL_fileIdentity_t* expected, const UTIL_fileIdentity_t* actual);
 int UTIL_isCompressedFile(const char* infilename, const char *extensionList[]);
 int UTIL_isLink(const char* infilename);
 int UTIL_isFIFO(const char* infilename);
@@ -247,6 +291,7 @@ char* UTIL_createMirroredDestDirName(const char* srcFileName, const char* outDir
 
 typedef struct
 {   const char** fileNames;
+    UTIL_fileIdentity_t* fileIdentities; /* optional, parallel to fileNames */
     char* buf;            /* fileNames are stored in this buffer (or are read-only) */
     size_t tableSize;     /* nb of fileNames */
     size_t tableCapacity;
@@ -287,8 +332,10 @@ UTIL_mergeFileNamesTable(FileNamesTable* table1, FileNamesTable* table2);
  *  read names from @fnt, and expand those corresponding to directories
  *  update @fnt, now containing only file names,
  *  note : in case of error, @fnt[0] is NULL
+ * @return : nb of entries found in directories and ignored :
+ *           non-regular files (fifo, socket, device), or entries that cannot be stat()-ed
  */
-void UTIL_expandFNT(FileNamesTable** fnt, int followLinks);
+size_t UTIL_expandFNT(FileNamesTable** fnt, int followLinks);
 
 /*! UTIL_createFNT_fromROTable() :
  *  copy the @filenames pointer table inside the returned object.
@@ -337,6 +384,11 @@ void UTIL_refFilename(FileNamesTable* fnt, const char* filename);
 /*! UTIL_createExpandedFNT() :
  *  read names from @filenames, and expand those corresponding to directories.
  *  links are followed or not depending on @followLinks directive.
+ *  fileIdentities records the selected files. Consumers must check
+ *  these identities against the files actually opened, before reading them.
+ *  Directory-relative traversal is used where available; no descriptors are
+ *  retained in the returned table. A consumer using identities must preserve
+ *  their association when reordering names.
  * @return : an expanded FileNamesTable*, where each name is a file
  *        or NULL in case of error
  */
