@@ -1,5 +1,6 @@
 /* example.c contains minimal changes required to be compiled with zlibWrapper:
  * - #include "zlib.h" was changed to #include "zstd_zlibwrapper.h"
+ * - test_gzio() checks gzungetc() before the first read
  * - test_flush() and test_sync() use functions not supported by zlibWrapper
      therefore they are disabled while zstd compression is turned on     */
 
@@ -129,6 +130,27 @@ void test_compress(Byte *compr, uLong comprLen, Byte *uncompr,
     }
 }
 
+#ifndef NO_GZCOMPRESS
+/* Check push-back before the first read, including the remaining contents. */
+static void test_gzungetc(const char *fname, Byte *uncompr,
+                         uLong uncomprLen, int len) {
+    int err;
+    gzFile file = gzopen(fname, "rb");
+    if (file == NULL) {
+        fprintf(stderr, "gzopen error\n");
+        exit(1);
+    }
+    if (gzungetc('X', file) != 'X' ||
+        gzread(file, uncompr, (unsigned)uncomprLen) != len + 1 ||
+        uncompr[0] != 'X' || memcmp(uncompr + 1, hello, (size_t)len) != 0) {
+        fprintf(stderr, "gzungetc before first read error\n");
+        exit(1);
+    }
+    err = gzclose(file);
+    CHECK_ERR(err, "gzclose");
+}
+#endif
+
 /* ===========================================================================
  * Test read/write of .gz files
  */
@@ -138,8 +160,21 @@ void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
 #else
     int err;
     int len = (int)strlen(hello)+1;
+    int plain;
     gzFile file;
     z_off_t pos;
+
+    /* Empty and transparent (uncompressed) input. */
+    for (plain = 0; plain < 2; ++plain) {
+        size_t const size = plain ? (size_t)len : 0;
+        FILE *raw = fopen(fname, "wb");
+        if (raw == NULL || fwrite(hello, 1, size, raw) != size ||
+            fclose(raw) != 0) {
+            fprintf(stderr, "cannot prepare gzungetc input\n");
+            exit(1);
+        }
+        test_gzungetc(fname, uncompr, uncomprLen, (int)size);
+    }
 
     file = gzopen(fname, "wb");
     if (file == NULL) {
@@ -157,6 +192,9 @@ void test_gzio(const char *fname, Byte *uncompr, uLong uncomprLen) {
     }
     gzseek(file, 1L, SEEK_CUR); /* add one zero byte */
     gzclose(file);
+
+    /* The existing example/example_zstd targets cover both formats. */
+    test_gzungetc(fname, uncompr, uncomprLen, len);
 
     file = gzopen(fname, "rb");
     if (file == NULL) {
