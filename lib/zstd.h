@@ -754,6 +754,7 @@ typedef enum {
  *                  Parameters can only be changed between 2 sessions (i.e. no compression is currently ongoing)
  *                  otherwise the reset fails, and function returns an error value (which can be tested using ZSTD_isError())
  *  - Both : similar to resetting the session, followed by resetting parameters.
+ *  Any other value of `reset` is rejected with ZSTD_error_parameter_outOfBound, and nothing is reset.
  */
 ZSTDLIB_API size_t ZSTD_CCtx_reset(ZSTD_CCtx* cctx, ZSTD_ResetDirective reset);
 
@@ -842,6 +843,7 @@ ZSTDLIB_API size_t ZSTD_DCtx_setParameter(ZSTD_DCtx* dctx, ZSTD_dParameter param
  *  ZSTD_reset_session_and_parameters also abandons any active frame.
  *  A successful parameter reset discards any referenced prefix or dictionary.
  *  See ZSTD_DCtx_refPrefix() for the effect of a session-only reset on a prefix.
+ *  Any other value of `reset` is rejected with ZSTD_error_parameter_outOfBound, and nothing is reset.
  * @return : 0, or an error code, which can be tested with ZSTD_isError()
  */
 ZSTDLIB_API size_t ZSTD_DCtx_reset(ZSTD_DCtx* dctx, ZSTD_ResetDirective reset);
