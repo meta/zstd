@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - 'lib/dll/example/**'
+      - 'build/cmake/**'
       - '.github/workflows/windows-artifacts.yml'
   release:
     types:
@@ -83,7 +84,7 @@ jobs:
           cd build\cmake
           mkdir build
           cd build
-          cmake.exe -G "Visual Studio 18 2026" -A ARM64 -DCMAKE_BUILD_TYPE=Release -DZSTD_BUILD_PROGRAMS=ON -DZSTD_BUILD_SHARED=ON -DZSTD_BUILD_STATIC=ON ..
+          cmake.exe -G "Visual Studio 18 2026" -A ARM64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_SHARED_LIBRARY_PREFIX_C=lib -DZSTD_BUILD_PROGRAMS=ON -DZSTD_BUILD_SHARED=ON -DZSTD_BUILD_STATIC=ON ..
           cmake.exe --build . --config Release --parallel
 
       - name: Create artifacts (MSYS2)
@@ -115,11 +116,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           mv bin/ ${{ env.PKG_NAME }}/
 
-      - name: Check packaged DLL import library (CMake)
+      - name: Check packaged DLL and import library (CMake)
         if: matrix.shell == 'cmake'
         run: |
-          if (-not (Test-Path "${{ env.PKG_NAME }}/dll/libzstd.lib")) {
-            throw "Missing dll/libzstd.lib in packaged artifact"
+          foreach ($f in "dll/libzstd.dll", "dll/libzstd.lib") {
+            if (-not (Test-Path "${{ env.PKG_NAME }}/$f")) { throw "Missing $f in packaged artifact" }
+          }
+          # The import library records the DLL name it loads: it must be libzstd.dll, not zstd.dll.
+          if (-not (Select-String -Path "${{ env.PKG_NAME }}/dll/libzstd.lib" -Pattern "libzstd.dll" -SimpleMatch -Quiet)) {
+            throw "dll/libzstd.lib does not import from libzstd.dll"
           }
 
       - name: Publish zstd-$VERSION-${{matrix.ziparch}}.zip for manual inspection
