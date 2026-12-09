@@ -117,6 +117,20 @@
 #  endif
 #endif
 
+/* portable `restrict` qualifier
+ * __GNUC__ is tested first : the Linux kernel import (contrib/linux-kernel) hardwires it. */
+#ifndef ZSTD_RESTRICT
+#  if defined(__GNUC__) || defined(__clang__)
+#    define ZSTD_RESTRICT __restrict__
+#  elif defined(_MSC_VER)
+#    define ZSTD_RESTRICT __restrict
+#  elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L) && !defined(__cplusplus)
+#    define ZSTD_RESTRICT restrict
+#  else
+#    define ZSTD_RESTRICT
+#  endif
+#endif
+
 
 /* target attribute
  * Must be enabled wherever DYNAMIC_BMI2 is (see portability_macros.h).
