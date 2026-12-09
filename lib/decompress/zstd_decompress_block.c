@@ -1532,12 +1532,28 @@ static void ZSTD_assertValidSequence(
 #ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
 
 
+#if !defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && (defined(__aarch64__) || defined(__riscv))
+#define ZSTD_ENABLE_SEQ_FASTLOOP 1
+FORCE_NOINLINE DONT_VECTORIZE int
+ZSTD_decompressSequences_fastLoop(
+    seqState_t* seqState,
+    BYTE** opPtr,
+    BYTE* const oend,
+    const BYTE** litPtrIO,
+    const BYTE* const litEnd,
+    const BYTE* const prefixStart,
+    int nbSeq);
+#else
+#define ZSTD_ENABLE_SEQ_FASTLOOP 0
+#endif
+
 FORCE_INLINE_TEMPLATE size_t
 DONT_VECTORIZE
-ZSTD_decompressSequences_bodySplitLitBuffer( ZSTD_DCtx* dctx,
+ZSTD_decompressSequences_bodySplitLitBuffer_impl( ZSTD_DCtx* dctx,
                                void* dst, size_t maxDstSize,
                          const void* seqStart, size_t seqSize, int nbSeq,
-                         const ZSTD_longOffset_e isLongOffset)
+                         const ZSTD_longOffset_e isLongOffset,
+                         const int useFastLoop)
 {
     BYTE* const ostart = (BYTE*)dst;
     BYTE* const oend = (BYTE*)ZSTD_maybeNullPtrAdd(ostart, (ptrdiff_t)maxDstSize);
@@ -1693,6 +1709,18 @@ ZSTD_decompressSequences_bodySplitLitBuffer( ZSTD_DCtx* dctx,
 #  endif
 #endif
 
+#if ZSTD_ENABLE_SEQ_FASTLOOP
+            if (useFastLoop
+                && MEM_64bits() && MEM_isLittleEndian()
+                && nbSeq > 1
+                && (size_t)(oend - op) >= WILDCOPY_OVERLENGTH
+                && seqState.DStream.ptr >= seqState.DStream.limitPtr
+                && seqState.DStream.bitsConsumed < 8) {
+                nbSeq = ZSTD_decompressSequences_fastLoop(&seqState, &op, oend, &litPtr, litBufferEnd, prefixStart, nbSeq);
+            }
+#else
+            (void)useFastLoop;
+#endif
             for ( ; nbSeq ; nbSeq--) {
                 seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1);
                 size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litBufferEnd, prefixStart, vBase, dictEnd);
@@ -1743,12 +1771,253 @@ ZSTD_decompressSequences_bodySplitLitBuffer( ZSTD_DCtx* dctx,
     return (size_t)(op - ostart);
 }
 
+#if ZSTD_ENABLE_SEQ_FASTLOOP
+FORCE_NOINLINE DONT_VECTORIZE size_t
+ZSTD_decompressSequences_bodySplitLitBuffer_noDict(ZSTD_DCtx* dctx,
+                               void* dst, size_t maxDstSize,
+                         const void* seqStart, size_t seqSize, int nbSeq,
+                         const ZSTD_longOffset_e isLongOffset)
+{
+    return ZSTD_decompressSequences_bodySplitLitBuffer_impl(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset, 1);
+}
+#endif
+
+FORCE_INLINE_TEMPLATE size_t
+ZSTD_decompressSequences_bodySplitLitBuffer( ZSTD_DCtx* dctx,
+                               void* dst, size_t maxDstSize,
+                         const void* seqStart, size_t seqSize, int nbSeq,
+                         const ZSTD_longOffset_e isLongOffset)
+{
+    return ZSTD_decompressSequences_bodySplitLitBuffer_impl(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset, 0);
+}
+
+#if ZSTD_ENABLE_SEQ_FASTLOOP
+#if defined(ZSTD_HAS_ARM64_SEQ_ASM) && !defined(ZSTD_DISABLE_ASM) && ZSTD_ASM_SUPPORTED && (defined(__ELF__) || defined(__APPLE__)) && defined(__aarch64__) && defined(__LP64__) && !defined(__ILP32__) && (defined(__LITTLE_ENDIAN__) || (defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)))
+#define ZSTD_USE_SEQ_ARM64_ASM 1
+typedef struct {
+    const ZSTD_seqSymbol* llTable;   /* 0x00 */
+    const ZSTD_seqSymbol* mlTable;   /* 0x08 */
+    const ZSTD_seqSymbol* ofTable;   /* 0x10 */
+    size_t stateLL;                  /* 0x18 */
+    size_t stateML;                  /* 0x20 */
+    size_t stateOffb;                /* 0x28 */
+    const char* bitPtr;              /* 0x30 */
+    const char* bitLimit;            /* 0x38 */
+    U64 bitsConsumed;                /* 0x40 */
+    U64 bits;                        /* 0x48 */
+    size_t prevOff0;                 /* 0x50 */
+    size_t prevOff1;                 /* 0x58 */
+    size_t prevOff2;                 /* 0x60 */
+    BYTE* op;                        /* 0x68 */
+    BYTE* oend_w;                    /* 0x70 */
+    const BYTE* litPtr;              /* 0x78 */
+    const BYTE* litEnd;              /* 0x80 */
+    const BYTE* prefixStart;         /* 0x88 */
+    size_t nbSeq;                    /* 0x90 */
+} ZSTD_FastSeqArgs;
+
+#ifdef __cplusplus
+extern "C"
+#endif
+void ZSTD_decompressSequences_fastLoop_arm64(ZSTD_FastSeqArgs* args) ZSTDLIB_HIDDEN;
+#else
+#define ZSTD_USE_SEQ_ARM64_ASM 0
+#endif
+
+FORCE_NOINLINE DONT_VECTORIZE int
+ZSTD_decompressSequences_fastLoop(
+    seqState_t* seqState,
+    BYTE** opPtr,
+    BYTE* const oend,
+    const BYTE** litPtrIO,
+    const BYTE* const litEnd,
+    const BYTE* const prefixStart,
+    int nbSeq)
+{
+#if ZSTD_USE_SEQ_ARM64_ASM
+    ZSTD_FastSeqArgs args;
+    ZSTD_STATIC_ASSERT(sizeof(size_t) == 8);
+    ZSTD_STATIC_ASSERT(offsetof(ZSTD_FastSeqArgs, nbSeq) == 0x90);
+    args.llTable      = seqState->stateLL.table;
+    args.mlTable      = seqState->stateML.table;
+    args.ofTable      = seqState->stateOffb.table;
+    args.stateLL      = (size_t)(seqState->stateLL.statePtr - seqState->stateLL.table);
+    args.stateML      = (size_t)(seqState->stateML.statePtr - seqState->stateML.table);
+    args.stateOffb    = (size_t)(seqState->stateOffb.statePtr - seqState->stateOffb.table);
+    args.bitPtr       = seqState->DStream.ptr;
+    args.bitLimit     = seqState->DStream.limitPtr;
+    args.bitsConsumed = seqState->DStream.bitsConsumed;
+    args.bits         = (U64)seqState->DStream.bitContainer << seqState->DStream.bitsConsumed;
+    args.prevOff0     = seqState->prevOffset[0];
+    args.prevOff1     = seqState->prevOffset[1];
+    args.prevOff2     = seqState->prevOffset[2];
+    args.op           = *opPtr;
+    args.oend_w       = oend - WILDCOPY_OVERLENGTH;
+    args.litPtr       = *litPtrIO;
+    args.litEnd       = litEnd;
+    args.prefixStart  = prefixStart;
+    args.nbSeq        = (size_t)nbSeq;
+
+    ZSTD_decompressSequences_fastLoop_arm64(&args);
+
+    seqState->stateLL.statePtr     = seqState->stateLL.table + args.stateLL;
+    seqState->stateML.statePtr     = seqState->stateML.table + args.stateML;
+    seqState->stateOffb.statePtr   = seqState->stateOffb.table + args.stateOffb;
+    seqState->DStream.ptr          = args.bitPtr;
+    seqState->DStream.bitsConsumed = (U32)args.bitsConsumed;
+    seqState->DStream.bitContainer = MEM_readLE64(args.bitPtr);
+    seqState->prevOffset[0]        = args.prevOff0;
+    seqState->prevOffset[1]        = args.prevOff1;
+    seqState->prevOffset[2]        = args.prevOff2;
+    *opPtr                         = args.op;
+    *litPtrIO                      = args.litPtr;
+    return (int)args.nbSeq;
+#else
+    const ZSTD_seqSymbol* const llTable = seqState->stateLL.table;
+    const ZSTD_seqSymbol* const mlTable = seqState->stateML.table;
+    const ZSTD_seqSymbol* const ofTable = seqState->stateOffb.table;
+    size_t stateLL = (size_t)(seqState->stateLL.statePtr - llTable);
+    size_t stateML = (size_t)(seqState->stateML.statePtr - mlTable);
+    size_t stateOffb = (size_t)(seqState->stateOffb.statePtr - ofTable);
+    const char* bitPtr = seqState->DStream.ptr;
+    const char* const bitLimit = seqState->DStream.limitPtr;
+    U32 bitsConsumed = seqState->DStream.bitsConsumed;
+    U64 bits = (U64)seqState->DStream.bitContainer << bitsConsumed;
+    size_t prevOff0 = seqState->prevOffset[0];
+    size_t prevOff1 = seqState->prevOffset[1];
+    size_t prevOff2 = seqState->prevOffset[2];
+    BYTE* op = *opPtr;
+    const BYTE* litPtr = *litPtrIO;
+    BYTE* const oend_w = oend - WILDCOPY_OVERLENGTH;
+
+    while (nbSeq > 1 && bitPtr >= bitLimit) {
+        U64 llE, mlE, ofE;
+        ZSTD_memcpy(&llE, llTable + stateLL, sizeof(U64));
+        ZSTD_memcpy(&mlE, mlTable + stateML, sizeof(U64));
+        ZSTD_memcpy(&ofE, ofTable + stateOffb, sizeof(U64));
+
+        /* SWAR sum: nextState sum <= 1277 < 65536, extraBits <= 63 < 256, fseBits <= 26 < 256 */
+        {   U32 const sum3 = (U32)llE + (U32)mlE + (U32)ofE;
+            U32 const totalBits = (sum3 >> 16) & 0xFF;
+            if (UNLIKELY(totalBits >= 31)) break;
+
+            {   U32 const ofBits   = (U32)((ofE >> 16) & 0xFF);
+                U32 const mlBits   = (U32)((mlE >> 16) & 0xFF);
+                U32 const llBits   = (U32)((llE >> 16) & 0xFF);
+                U32 const llnbBits = (U32)((llE >> 24) & 0xFF);
+                U32 const mlnbBits = (U32)((mlE >> 24) & 0xFF);
+                U32 const ofnbBits = (U32)((ofE >> 24) & 0xFF);
+
+                U32 const totalFseBits = sum3 >> 24;
+                U32 const newBitsConsumed = bitsConsumed + totalBits + totalFseBits;
+                const char* const nextBitPtr = bitPtr - (newBitsConsumed >> 3);
+                U32 const nextBitsConsumed = newBitsConsumed & 7;
+                U64 const nextRaw = MEM_readLE64(nextBitPtr);
+
+                U64 const b0 = bits;
+                U64 const b1 = bits << ofBits;
+                U64 const b2 = bits << (ofBits + mlBits);
+                U64 const b3 = bits << totalBits;
+                U32 const s_fse2 = totalBits + llnbBits;
+                U64 const b4 = bits << s_fse2;
+                U64 const b5 = bits << (s_fse2 + mlnbBits);
+
+                size_t const nextStateLL   = (U32)(llE & 0xFFFF) + (size_t)((b3 >> 1) >> (63 - llnbBits));
+                size_t const nextStateML   = (U32)(mlE & 0xFFFF) + (size_t)((b4 >> 1) >> (63 - mlnbBits));
+                size_t const nextStateOffb = (U32)(ofE & 0xFFFF) + (size_t)((b5 >> 1) >> (63 - ofnbBits));
+                U64 const nextBits = nextRaw << nextBitsConsumed;
+
+                U32 const llBase = (U32)(llE >> 32);
+                U32 const mlBase = (U32)(mlE >> 32);
+                U32 const ofBase = (U32)(ofE >> 32);
+
+                size_t const litLength   = (size_t)llBase + (size_t)((b2 >> 1) >> (63 - llBits));
+                size_t const matchLength = (size_t)mlBase + (size_t)((b1 >> 1) >> (63 - mlBits));
+
+                /* 100% branchless offset + repcode decode */
+                size_t const raw = (size_t)ofBase + (size_t)((b0 >> 1) >> (63 - ofBits));
+                int const isNormal = (ofBits > 1);
+                size_t const repCode = raw + (size_t)(llBase == 0);
+                size_t r3 = prevOff0 - 1;
+                r3 -= !r3;
+                {   size_t const r01 = (repCode == 0) ? prevOff0 : prevOff1;
+                    size_t const r23 = (repCode == 2) ? prevOff2 : r3;
+                    size_t const repOff = (repCode < 2) ? r01 : r23;
+                    size_t const offset = isNormal ? raw : repOff;
+
+                    const BYTE* const iLitEnd = litPtr + litLength;
+                    BYTE* const oLitEnd = op + litLength;
+                    BYTE* const oMatchEnd = oLitEnd + matchLength;
+                    if (UNLIKELY(iLitEnd > litEnd || oMatchEnd > oend_w || offset == 0 || offset > (size_t)(oLitEnd - prefixStart))) {
+                        break;
+                    }
+
+                    {   int const needShift1 = isNormal | (repCode != 0);
+                        int const needShift2 = isNormal | (repCode >= 2);
+                        size_t const newPrev2 = needShift2 ? prevOff1 : prevOff2;
+                        size_t const newPrev1 = needShift1 ? prevOff0 : prevOff1;
+                        prevOff2 = newPrev2;
+                        prevOff1 = newPrev1;
+                        prevOff0 = offset;
+                    }
+
+                    stateLL = nextStateLL;
+                    stateML = nextStateML;
+                    stateOffb = nextStateOffb;
+                    bitPtr = nextBitPtr;
+                    bitsConsumed = nextBitsConsumed;
+                    bits = nextBits;
+                    nbSeq--;
+
+                    ZSTD_copy16(op, litPtr);
+                    if (UNLIKELY(litLength > 16)) {
+                        ZSTD_wildcopy(op + 16, litPtr + 16, (ptrdiff_t)(litLength - 16), ZSTD_no_overlap);
+                    }
+                    litPtr = iLitEnd;
+
+                    {   const BYTE* match = oLitEnd - offset;
+                        BYTE* mop = oLitEnd;
+                        if (LIKELY(offset >= 16)) {
+                            ZSTD_copy16(mop, match);
+                            if (UNLIKELY(matchLength > 16)) {
+                                ZSTD_wildcopy(mop + 16, match + 16, (ptrdiff_t)(matchLength - 16), ZSTD_no_overlap);
+                            }
+                        } else {
+                            ZSTD_overlapCopy8(&mop, &match, offset);
+                            if (matchLength > 8) {
+                                ZSTD_wildcopy(mop, match, (ptrdiff_t)matchLength - 8, ZSTD_overlap_src_before_dst);
+                            }
+                        }
+                    }
+                    op = oMatchEnd;
+                }
+            }
+        }
+    }
+
+    seqState->stateLL.statePtr = llTable + stateLL;
+    seqState->stateML.statePtr = mlTable + stateML;
+    seqState->stateOffb.statePtr = ofTable + stateOffb;
+    seqState->DStream.ptr = bitPtr;
+    seqState->DStream.bitsConsumed = bitsConsumed;
+    seqState->DStream.bitContainer = MEM_readLE64(bitPtr);
+    seqState->prevOffset[0] = prevOff0;
+    seqState->prevOffset[1] = prevOff1;
+    seqState->prevOffset[2] = prevOff2;
+    *opPtr = op;
+    *litPtrIO = litPtr;
+    return nbSeq;
+#endif
+}
+#endif
+
 FORCE_INLINE_TEMPLATE size_t
 DONT_VECTORIZE
-ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
+ZSTD_decompressSequences_body_impl(ZSTD_DCtx* dctx,
     void* dst, size_t maxDstSize,
     const void* seqStart, size_t seqSize, int nbSeq,
-    const ZSTD_longOffset_e isLongOffset)
+    const ZSTD_longOffset_e isLongOffset,
+    const int useFastLoop)
 {
     BYTE* const ostart = (BYTE*)dst;
     BYTE* const oend = (dctx->litBufferLocation == ZSTD_not_in_dst) ?
@@ -1789,6 +2058,18 @@ ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
 #  endif
 #endif
 
+#if ZSTD_ENABLE_SEQ_FASTLOOP
+        if (useFastLoop
+            && MEM_64bits() && MEM_isLittleEndian()
+            && nbSeq > 1
+            && (size_t)(oend - op) >= WILDCOPY_OVERLENGTH
+            && seqState.DStream.ptr >= seqState.DStream.limitPtr
+            && seqState.DStream.bitsConsumed < 8) {
+            nbSeq = ZSTD_decompressSequences_fastLoop(&seqState, &op, oend, &litPtr, litEnd, prefixStart, nbSeq);
+        }
+#else
+        (void)useFastLoop;
+#endif
         for ( ; nbSeq ; nbSeq--) {
             seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1);
             size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litEnd, prefixStart, vBase, dictEnd);
@@ -1820,6 +2101,26 @@ ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
 
     DEBUGLOG(6, "decoded block of size %u bytes", (U32)(op - ostart));
     return (size_t)(op - ostart);
+}
+
+#if ZSTD_ENABLE_SEQ_FASTLOOP
+FORCE_NOINLINE DONT_VECTORIZE size_t
+ZSTD_decompressSequences_body_noDict(ZSTD_DCtx* dctx,
+    void* dst, size_t maxDstSize,
+    const void* seqStart, size_t seqSize, int nbSeq,
+    const ZSTD_longOffset_e isLongOffset)
+{
+    return ZSTD_decompressSequences_body_impl(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset, 1);
+}
+#endif
+
+FORCE_INLINE_TEMPLATE size_t
+ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
+    void* dst, size_t maxDstSize,
+    const void* seqStart, size_t seqSize, int nbSeq,
+    const ZSTD_longOffset_e isLongOffset)
+{
+    return ZSTD_decompressSequences_body_impl(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset, 0);
 }
 
 static size_t
@@ -2304,10 +2605,19 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
 
 #ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
         /* else */
-        if (dctx->litBufferLocation == ZSTD_split)
+        if (dctx->litBufferLocation == ZSTD_split) {
+#if ZSTD_ENABLE_SEQ_FASTLOOP
+            if (MEM_64bits() && MEM_isLittleEndian() && dctx->prefixStart == dctx->virtualStart)
+                return ZSTD_decompressSequences_bodySplitLitBuffer_noDict(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
+#endif
             return ZSTD_decompressSequencesSplitLitBuffer(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
-        else
+        } else {
+#if ZSTD_ENABLE_SEQ_FASTLOOP
+            if (MEM_64bits() && MEM_isLittleEndian() && dctx->prefixStart == dctx->virtualStart)
+                return ZSTD_decompressSequences_body_noDict(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
+#endif
             return ZSTD_decompressSequences(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
+        }
 #endif
     }
 }
