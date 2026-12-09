@@ -67,7 +67,7 @@ int BMK_isSuccessful_runOutcome(BMK_runOutcome_t outcome)
 }
 
 /* warning : this function will stop program execution if outcome is invalid !
- *           check outcome validity first, using BMK_isValid_runResult() */
+ *           check outcome validity first, using BMK_isSuccessful_runOutcome() */
 BMK_runTime_t BMK_extract_runTime(BMK_runOutcome_t outcome)
 {
     CONTROL(outcome.error_tag_never_ever_use_directly == 0);
