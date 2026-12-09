@@ -731,6 +731,8 @@ ZSTDLIB_API size_t ZSTD_CCtx_setParameter(ZSTD_CCtx* cctx, ZSTD_cParameter param
  *           for example with ZSTD_compress2(),
  *           or invoking immediately ZSTD_compressStream2(,,,ZSTD_e_end),
  *           this value is automatically overridden by srcSize instead.
+ *  Note 4 : 2^64-2 (ZSTD_CONTENTSIZE_ERROR) is not a size, and is rejected with an error.
+ *           It is reserved in the Frame_Content_Size field, like ZSTD_CONTENTSIZE_UNKNOWN.
  */
 ZSTDLIB_API size_t ZSTD_CCtx_setPledgedSrcSize(ZSTD_CCtx* cctx, unsigned long long pledgedSrcSize);
 

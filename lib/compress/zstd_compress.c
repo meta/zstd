@@ -1253,6 +1253,9 @@ size_t ZSTD_CCtx_setPledgedSrcSize(ZSTD_CCtx* cctx, unsigned long long pledgedSr
     DEBUGLOG(4, "ZSTD_CCtx_setPledgedSrcSize to %llu bytes", pledgedSrcSize);
     RETURN_ERROR_IF(cctx->streamStage != zcss_init, stage_wrong,
                     "Can't set pledgedSrcSize when not in init stage.");
+    /* ZSTD_CONTENTSIZE_ERROR is not a size: it is not a valid Frame_Content_Size */
+    RETURN_ERROR_IF(pledgedSrcSize == ZSTD_CONTENTSIZE_ERROR, parameter_outOfBound,
+                    "pledgedSrcSize of 2^64-2 is not allowed");
     cctx->pledgedSrcSizePlusOne = pledgedSrcSize+1;
     return 0;
 }
@@ -2158,6 +2161,8 @@ static size_t ZSTD_resetCCtx_internal(ZSTD_CCtx* zc,
     DEBUGLOG(4, "ZSTD_resetCCtx_internal: pledgedSrcSize=%u, wlog=%u, useRowMatchFinder=%d useBlockSplitter=%d",
                 (U32)pledgedSrcSize, params->cParams.windowLog, (int)params->useRowMatchFinder, (int)params->postBlockSplitter);
     assert(!ZSTD_isError(ZSTD_checkCParams(params->cParams)));
+    RETURN_ERROR_IF(pledgedSrcSize == ZSTD_CONTENTSIZE_ERROR, parameter_outOfBound,
+                    "pledgedSrcSize of 2^64-2 is not allowed");
 
     zc->isFirstBlock = 1;
 
