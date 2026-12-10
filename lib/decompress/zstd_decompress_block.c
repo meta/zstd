@@ -41,12 +41,6 @@
 #endif
 
 
-/*_*******************************************************
-*  Memory operations
-**********************************************************/
-static void ZSTD_copy4(void* dst, const void* src) { ZSTD_memcpy(dst, src, 4); }
-
-
 /*-*************************************************************
  *   Block decoding
  ***************************************************************/
@@ -76,91 +70,43 @@ size_t ZSTD_getcBlockSize(const void* src, size_t srcSize,
     }
 }
 
-/* Allocate buffer for literals, either overlapping current dst, or split between dst and litExtraBuffer, or stored entirely within litExtraBuffer */
-static void ZSTD_allocateLiteralsBuffer(ZSTD_DCtx* dctx, void* const dst, const size_t dstCapacity, const size_t litSize,
-    const streaming_operation streaming, const size_t expectedWriteSize, const unsigned splitImmediately)
+/* Checks that litSize literals are allowed: dst is writable, and a block can hold them. */
+static size_t ZSTD_checkLiteralsSize(const ZSTD_DCtx* dctx, const void* dst, size_t litSize)
 {
-    size_t const blockSizeMax = ZSTD_blockSizeMax(dctx);
-    assert(litSize <= blockSizeMax);
-    assert(dctx->isFrameDecompression || streaming == not_streaming);
-    assert(expectedWriteSize <= blockSizeMax);
-    if (streaming == not_streaming && dstCapacity > blockSizeMax + WILDCOPY_OVERLENGTH + litSize + WILDCOPY_OVERLENGTH) {
-        /* If we aren't streaming, we can just put the literals after the output
-         * of the current block. We don't need to worry about overwriting the
-         * extDict of our window, because it doesn't exist.
-         * So if we have space after the end of the block, just put it there.
-         */
-        dctx->litBuffer = (BYTE*)dst + blockSizeMax + WILDCOPY_OVERLENGTH;
-        dctx->litBufferEnd = dctx->litBuffer + litSize;
-        dctx->litBufferLocation = ZSTD_in_dst;
-    } else if (litSize <= ZSTD_LITBUFFEREXTRASIZE) {
-        /* Literals fit entirely within the extra buffer, put them there to avoid
-         * having to split the literals.
-         */
-        dctx->litBuffer = dctx->litExtraBuffer;
-        dctx->litBufferEnd = dctx->litBuffer + litSize;
+    RETURN_ERROR_IF(litSize > 0 && dst == NULL, dstSize_tooSmall, "NULL not handled");
+    RETURN_ERROR_IF(litSize > ZSTD_blockSizeMax(dctx), corruption_detected, "");
+    return 0;
+}
+
+/* Small literals use litBuffer with zeroed wildcopy padding. Large literals use
+ * [dst + dstCapacity - litSize, dst + dstCapacity), without padding.
+ * For a block that fits, output never passes unread literals.
+ * ZSTD_decompressSequences() protects them and moves the tail to litBuffer.
+ * @pre litSize <= dstCapacity */
+static BYTE* ZSTD_allocateLiteralsBuffer(ZSTD_DCtx* dctx, void* const dst, const size_t dstCapacity, const size_t litSize)
+{
+    assert(litSize <= dstCapacity);
+    if (litSize <= ZSTD_LITBUFFER_SIZE) {
         dctx->litBufferLocation = ZSTD_not_in_dst;
-    } else {
-        assert(blockSizeMax > ZSTD_LITBUFFEREXTRASIZE);
-        /* Literals must be split between the output block and the extra lit
-         * buffer. We fill the extra lit buffer with the tail of the literals,
-         * and put the rest of the literals at the end of the block, with
-         * WILDCOPY_OVERLENGTH of buffer room to allow for overreads.
-         * This MUST not write more than our maxBlockSize beyond dst, because in
-         * streaming mode, that could overwrite part of our extDict window.
-         */
-        if (splitImmediately) {
-            /* won't fit in litExtraBuffer, so it will be split between end of dst and extra buffer */
-            dctx->litBuffer = (BYTE*)dst + expectedWriteSize - litSize + ZSTD_LITBUFFEREXTRASIZE - WILDCOPY_OVERLENGTH;
-            dctx->litBufferEnd = dctx->litBuffer + litSize - ZSTD_LITBUFFEREXTRASIZE;
-        } else {
-            /* initially this will be stored entirely in dst during huffman decoding, it will partially be shifted to litExtraBuffer after */
-            dctx->litBuffer = (BYTE*)dst + expectedWriteSize - litSize;
-            dctx->litBufferEnd = (BYTE*)dst + expectedWriteSize;
-        }
-        dctx->litBufferLocation = ZSTD_split;
-        assert(dctx->litBufferEnd <= (BYTE*)dst + expectedWriteSize);
+        ZSTD_memset(dctx->litBuffer + litSize, 0, WILDCOPY_OVERLENGTH);
+        return dctx->litBuffer;
     }
+    dctx->litBufferLocation = ZSTD_in_dst;
+    return (BYTE*)ZSTD_maybeNullPtrAdd(dst, (ptrdiff_t)(dstCapacity - litSize));
 }
 
-/**
- * Zeros the bytes directly after the decompressed literals so that over-reads
- * only read zeros, rather than potentially uninitialized memory, or bytes from
- * prior decompressions.
- */
-static void ZSTD_zeroLiteralsBufferPadding(ZSTD_DCtx* dctx, size_t litSize)
-{
-    if (dctx->litBufferLocation == ZSTD_split) {
-        BYTE* const litBufferEnd = dctx->litBuffer + litSize - ZSTD_LITBUFFEREXTRASIZE;
-        assert(litBufferEnd == dctx->litBufferEnd);
-        ZSTD_memset(litBufferEnd, 0, WILDCOPY_OVERLENGTH);
-        ZSTD_memset(dctx->litExtraBuffer + ZSTD_LITBUFFEREXTRASIZE, 0, WILDCOPY_OVERLENGTH);
-    } else {
-        BYTE* const litBufferEnd = dctx->litBuffer + litSize;
-        assert(litBufferEnd == dctx->litBufferEnd);
-        ZSTD_memset(litBufferEnd, 0, WILDCOPY_OVERLENGTH);
-    }
-}
-
-/*! ZSTD_decodeLiteralsBlock() :
- * Where it is possible to do so without being stomped by the output during decompression, the literals block will be stored
- * in the dstBuffer.  If there is room to do so, it will be stored in full in the excess dst space after where the current
- * block will be output.  Otherwise it will be stored at the end of the current dst blockspace, with a small portion being
- * stored in dctx->litExtraBuffer to help keep it "ahead" of the current output write.
- *
- * @return : nb of bytes read from src (< srcSize )
- *  note : symbol not declared but exposed for fullbench */
+/* Decode literals into litBuffer or the end of dst; raw literals may reference src.
+ * dstCapacity is the block's allowed output space.
+ * @return bytes consumed from src, or an error */
 static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                           const void* src, size_t srcSize,   /* note : srcSize < BLOCKSIZE */
-                          void* dst, size_t dstCapacity, const streaming_operation streaming)
+                          void* dst, size_t dstCapacity)
 {
     DEBUGLOG(5, "ZSTD_decodeLiteralsBlock");
     RETURN_ERROR_IF(srcSize < MIN_CBLOCK_SIZE, corruption_detected, "");
 
     {   const BYTE* const istart = (const BYTE*) src;
         SymbolEncodingType_e const litEncType = (SymbolEncodingType_e)(istart[0] & 3);
-        size_t const blockSizeMax = ZSTD_blockSizeMax(dctx);
-
         switch(litEncType)
         {
         case set_repeat:
@@ -175,7 +121,7 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                 U32 const lhlCode = (istart[0] >> 2) & 3;
                 U32 const lhc = MEM_readLE32(istart);
                 size_t hufSuccess;
-                size_t expectedWriteSize = MIN(blockSizeMax, dstCapacity);
+                BYTE* litBuffer;
                 int const flags = 0
                     | (ZSTD_DCtx_get_bmi2(dctx) ? HUF_flags_bmi2 : 0)
                     | (ZSTD_DCtx_get_apxf(dctx) ? HUF_flags_apxf : 0)
@@ -202,15 +148,14 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                     litCSize = (lhc >> 22) + ((size_t)istart[4] << 10);
                     break;
                 }
-                RETURN_ERROR_IF(litSize > 0 && dst == NULL, dstSize_tooSmall, "NULL not handled");
-                RETURN_ERROR_IF(litSize > blockSizeMax, corruption_detected, "");
+                FORWARD_IF_ERROR(ZSTD_checkLiteralsSize(dctx, dst, litSize), "");
                 if (!singleStream)
                     RETURN_ERROR_IF(litSize < MIN_LITERALS_FOR_4_STREAMS, literals_headerWrong,
                         "Not enough literals (%zu) for the 4-streams mode (min %u)",
                         litSize, MIN_LITERALS_FOR_4_STREAMS);
                 RETURN_ERROR_IF(litCSize + lhSize > srcSize, corruption_detected, "");
-                RETURN_ERROR_IF(expectedWriteSize < litSize , dstSize_tooSmall, "");
-                ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize, streaming, expectedWriteSize, 0);
+                RETURN_ERROR_IF(litSize > dstCapacity, dstSize_tooSmall, "");
+                litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize);
 
                 /* prefetch huffman table if cold */
                 if (dctx->ddictIsCold && (litSize > 768 /* heuristic */)) {
@@ -220,12 +165,12 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                 if (litEncType==set_repeat) {
                     if (singleStream) {
                         hufSuccess = HUF_decompress1X_usingDTable(
-                            dctx->litBuffer, litSize, istart+lhSize, litCSize,
+                            litBuffer, litSize, istart+lhSize, litCSize,
                             dctx->HUFptr, flags);
                     } else {
                         assert(litSize >= MIN_LITERALS_FOR_4_STREAMS);
                         hufSuccess = HUF_decompress4X_usingDTable(
-                            dctx->litBuffer, litSize, istart+lhSize, litCSize,
+                            litBuffer, litSize, istart+lhSize, litCSize,
                             dctx->HUFptr, flags);
                     }
                 } else {
@@ -234,36 +179,25 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                          * the generic decoder also accepts raw/RLE data. */
 #if defined(HUF_FORCE_DECOMPRESS_X2)
                         hufSuccess = HUF_decompress1X2_DCtx_wksp(
-                            dctx->entropy.hufTable, dctx->litBuffer, litSize,
+                            dctx->entropy.hufTable, litBuffer, litSize,
                             istart+lhSize, litCSize, dctx->workspace,
                             sizeof(dctx->workspace), flags);
 #else
                         hufSuccess = HUF_decompress1X1_DCtx_wksp(
-                            dctx->entropy.hufTable, dctx->litBuffer, litSize,
+                            dctx->entropy.hufTable, litBuffer, litSize,
                             istart+lhSize, litCSize, dctx->workspace,
                             sizeof(dctx->workspace), flags);
 #endif
                     } else {
                         hufSuccess = HUF_decompress4X_hufOnly_wksp(
-                            dctx->entropy.hufTable, dctx->litBuffer, litSize,
+                            dctx->entropy.hufTable, litBuffer, litSize,
                             istart+lhSize, litCSize, dctx->workspace,
                             sizeof(dctx->workspace), flags);
                     }
                 }
-                if (dctx->litBufferLocation == ZSTD_split)
-                {
-                    assert(litSize > ZSTD_LITBUFFEREXTRASIZE);
-                    ZSTD_memcpy(dctx->litExtraBuffer, dctx->litBufferEnd - ZSTD_LITBUFFEREXTRASIZE, ZSTD_LITBUFFEREXTRASIZE);
-                    ZSTD_memmove(dctx->litBuffer + ZSTD_LITBUFFEREXTRASIZE - WILDCOPY_OVERLENGTH, dctx->litBuffer, litSize - ZSTD_LITBUFFEREXTRASIZE);
-                    dctx->litBuffer += ZSTD_LITBUFFEREXTRASIZE - WILDCOPY_OVERLENGTH;
-                    dctx->litBufferEnd -= WILDCOPY_OVERLENGTH;
-                    assert(dctx->litBufferEnd <= (BYTE*)dst + blockSizeMax);
-                }
-
                 RETURN_ERROR_IF(HUF_isError(hufSuccess), corruption_detected, "");
 
-                ZSTD_zeroLiteralsBufferPadding(dctx, litSize);
-                dctx->litPtr = dctx->litBuffer;
+                dctx->litPtr = litBuffer;
                 dctx->litSize = litSize;
                 dctx->litEntropy = 1;
                 if (litEncType==set_compressed) dctx->HUFptr = dctx->entropy.hufTable;
@@ -273,7 +207,6 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
         case set_basic:
             {   size_t litSize, lhSize;
                 U32 const lhlCode = ((istart[0]) >> 2) & 3;
-                size_t expectedWriteSize = MIN(blockSizeMax, dstCapacity);
                 switch(lhlCode)
                 {
                 case 0: case 2: default:   /* note : default is impossible, since lhlCode into [0..3] */
@@ -291,30 +224,19 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                     break;
                 }
 
-                RETURN_ERROR_IF(litSize > 0 && dst == NULL, dstSize_tooSmall, "NULL not handled");
-                RETURN_ERROR_IF(litSize > blockSizeMax, corruption_detected, "");
-                RETURN_ERROR_IF(expectedWriteSize < litSize, dstSize_tooSmall, "");
-                ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize, streaming, expectedWriteSize, 1);
+                FORWARD_IF_ERROR(ZSTD_checkLiteralsSize(dctx, dst, litSize), "");
+                RETURN_ERROR_IF(litSize > dstCapacity, dstSize_tooSmall, "");
                 if (lhSize+litSize+WILDCOPY_OVERLENGTH > srcSize) {  /* risk reading beyond src buffer with wildcopy */
+                    BYTE* const litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize);
                     RETURN_ERROR_IF(litSize+lhSize > srcSize, corruption_detected, "");
-                    if (dctx->litBufferLocation == ZSTD_split)
-                    {
-                        ZSTD_memcpy(dctx->litBuffer, istart + lhSize, litSize - ZSTD_LITBUFFEREXTRASIZE);
-                        ZSTD_memcpy(dctx->litExtraBuffer, istart + lhSize + litSize - ZSTD_LITBUFFEREXTRASIZE, ZSTD_LITBUFFEREXTRASIZE);
-                    }
-                    else
-                    {
-                        ZSTD_memcpy(dctx->litBuffer, istart + lhSize, litSize);
-                    }
-                    ZSTD_zeroLiteralsBufferPadding(dctx, litSize);
-                    dctx->litPtr = dctx->litBuffer;
+                    ZSTD_memcpy(litBuffer, istart + lhSize, litSize);
+                    dctx->litPtr = litBuffer;
                     dctx->litSize = litSize;
                     return lhSize+litSize;
                 }
                 /* direct reference into compressed stream */
                 dctx->litPtr = istart+lhSize;
                 dctx->litSize = litSize;
-                dctx->litBufferEnd = dctx->litPtr + litSize;
                 dctx->litBufferLocation = ZSTD_not_in_dst;
                 return lhSize+litSize;
             }
@@ -322,7 +244,6 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
         case set_rle:
             {   U32 const lhlCode = ((istart[0]) >> 2) & 3;
                 size_t litSize, lhSize;
-                size_t expectedWriteSize = MIN(blockSizeMax, dstCapacity);
                 switch(lhlCode)
                 {
                 case 0: case 2: default:   /* note : default is impossible, since lhlCode into [0..3] */
@@ -340,21 +261,12 @@ static size_t ZSTD_decodeLiteralsBlock(ZSTD_DCtx* dctx,
                     litSize = MEM_readLE24(istart) >> 4;
                     break;
                 }
-                RETURN_ERROR_IF(litSize > 0 && dst == NULL, dstSize_tooSmall, "NULL not handled");
-                RETURN_ERROR_IF(litSize > blockSizeMax, corruption_detected, "");
-                RETURN_ERROR_IF(expectedWriteSize < litSize, dstSize_tooSmall, "");
-                ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize, streaming, expectedWriteSize, 1);
-                if (dctx->litBufferLocation == ZSTD_split)
-                {
-                    ZSTD_memset(dctx->litBuffer, istart[lhSize], litSize - ZSTD_LITBUFFEREXTRASIZE);
-                    ZSTD_memset(dctx->litExtraBuffer, istart[lhSize], ZSTD_LITBUFFEREXTRASIZE);
+                FORWARD_IF_ERROR(ZSTD_checkLiteralsSize(dctx, dst, litSize), "");
+                RETURN_ERROR_IF(litSize > dstCapacity, dstSize_tooSmall, "");
+                {   BYTE* const litBuffer = ZSTD_allocateLiteralsBuffer(dctx, dst, dstCapacity, litSize);
+                    ZSTD_memset(litBuffer, istart[lhSize], litSize);
+                    dctx->litPtr = litBuffer;
                 }
-                else
-                {
-                    ZSTD_memset(dctx->litBuffer, istart[lhSize], litSize);
-                }
-                ZSTD_zeroLiteralsBufferPadding(dctx, litSize);
-                dctx->litPtr = dctx->litBuffer;
                 dctx->litSize = litSize;
                 return lhSize+1;
             }
@@ -373,7 +285,7 @@ size_t ZSTD_decodeLiteralsBlock_wrapper(ZSTD_DCtx* dctx,
                           void* dst, size_t dstCapacity)
 {
     dctx->isFrameDecompression = 0;
-    return ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity, not_streaming);
+    return ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity);
 }
 
 /* Default FSE distribution tables.
@@ -822,12 +734,14 @@ typedef struct {
     size_t prevOffset[ZSTD_REP_NUM];
 } seqState_t;
 
+static void ZSTD_copy4(void* dst, const void* src) { ZSTD_memcpy(dst, src, 4); }
+
 /*! ZSTD_overlapCopy8() :
  *  Copies 8 bytes from ip to op and updates op and ip where ip <= op.
  *  If the offset is < 8 then the offset is spread to at least 8 bytes.
  *
  *  Precondition: *ip <= *op
- *  Postcondition: *op - *op >= 8
+ *  Postcondition: *op - *ip >= 8
  */
 HINT_INLINE void ZSTD_overlapCopy8(BYTE** op, BYTE const** ip, size_t offset)
 {
@@ -837,395 +751,21 @@ HINT_INLINE void ZSTD_overlapCopy8(BYTE** op, BYTE const** ip, size_t offset)
         static const U32 dec32table[] = { 0, 1, 2, 1, 4, 4, 4, 4 };   /* added */
         static const int dec64table[] = { 8, 8, 8, 7, 8, 9,10,11 };   /* subtracted */
         int const sub2 = dec64table[offset];
+        BYTE const* const ip1 = *ip + dec32table[offset];   /* ip1 <= *op */
         (*op)[0] = (*ip)[0];
         (*op)[1] = (*ip)[1];
         (*op)[2] = (*ip)[2];
         (*op)[3] = (*ip)[3];
-        *ip += dec32table[offset];
-        ZSTD_copy4(*op+4, *ip);
-        *ip -= sub2;
+        ZSTD_copy4(*op+4, ip1);
+        /* Add 8 before subtracting sub2, so no pointer before *ip is formed. */
+        *ip = ip1 + (8 - sub2);
     } else {
         ZSTD_copy8(*op, *ip);
+        *ip += 8;
     }
-    *ip += 8;
     *op += 8;
     assert(*op - *ip >= 8);
 }
-
-/*! ZSTD_safecopy() :
- *  Specialized version of memcpy() that is allowed to READ up to WILDCOPY_OVERLENGTH past the input buffer
- *  and write up to 16 bytes past oend_w (op >= oend_w is allowed).
- *  This function is only called in the uncommon case where the sequence is near the end of the block. It
- *  should be fast for a single long sequence, but can be slow for several short sequences.
- *
- *  @param ovtype controls the overlap detection
- *         - ZSTD_no_overlap: The source and destination are guaranteed to be at least WILDCOPY_VECLEN bytes apart.
- *         - ZSTD_overlap_src_before_dst: The src and dst may overlap and may be any distance apart.
- *           The src buffer must be before the dst buffer.
- */
-static void
-ZSTD_safecopy(BYTE* op, const BYTE* const oend_w, BYTE const* ip, size_t length, ZSTD_overlap_e ovtype)
-{
-    ptrdiff_t const diff = op - ip;
-    BYTE* const oend = op + length;
-
-    assert((ovtype == ZSTD_no_overlap && (diff <= -8 || diff >= 8 || op >= oend_w)) ||
-           (ovtype == ZSTD_overlap_src_before_dst && diff >= 0));
-
-    if (length < 8) {
-        /* Handle short lengths. */
-        while (op < oend) *op++ = *ip++;
-        return;
-    }
-    if (ovtype == ZSTD_overlap_src_before_dst) {
-        /* Copy 8 bytes and ensure the offset >= 8 when there can be overlap. */
-        assert(length >= 8);
-        assert(diff > 0);
-        ZSTD_overlapCopy8(&op, &ip, (size_t)diff);
-        length -= 8;
-        assert(op - ip >= 8);
-        assert(op <= oend);
-    }
-
-    if (oend <= oend_w) {
-        /* No risk of overwrite. */
-        ZSTD_wildcopy(op, ip, length, ovtype);
-        return;
-    }
-    if (op <= oend_w) {
-        /* Wildcopy until we get close to the end. */
-        assert(oend > oend_w);
-        ZSTD_wildcopy(op, ip, (size_t)(oend_w - op), ovtype);
-        ip += oend_w - op;
-        op += oend_w - op;
-    }
-    /* Handle the leftovers. */
-    while (op < oend) *op++ = *ip++;
-}
-
-/* ZSTD_safecopyDstBeforeSrc():
- * This version allows overlap with dst before src, or handles the non-overlap case with dst after src
- * Kept separate from more common ZSTD_safecopy case to avoid performance impact to the safecopy common case */
-static void ZSTD_safecopyDstBeforeSrc(BYTE* op, const BYTE* ip, size_t length)
-{
-    ptrdiff_t const diff = op - ip;
-    BYTE* const oend = op + length;
-
-    if (length < 8 || diff > -8) {
-        /* Handle short lengths, close overlaps, and dst not before src. */
-        while (op < oend) *op++ = *ip++;
-        return;
-    }
-
-    /* ZSTD_wildcopy() may write up to WILDCOPY_OVERLENGTH-1 bytes past its length.
-     * Those bytes must not land on source bytes the leftover loop has yet to read,
-     * so src must be at least WILDCOPY_OVERLENGTH bytes ahead of dst. */
-    if (op <= oend - WILDCOPY_OVERLENGTH && diff <= -WILDCOPY_OVERLENGTH) {
-        ZSTD_wildcopy(op, ip, (size_t)(oend - WILDCOPY_OVERLENGTH - op), ZSTD_no_overlap);
-        ip += oend - WILDCOPY_OVERLENGTH - op;
-        op += oend - WILDCOPY_OVERLENGTH - op;
-    }
-
-    /* Handle the leftovers. */
-    while (op < oend) *op++ = *ip++;
-}
-
-/* ZSTD_execSequenceEnd():
- * This version handles cases that are near the end of the output buffer. It requires
- * more careful checks to make sure there is no overflow. By separating out these hard
- * and unlikely cases, we can speed up the common cases.
- *
- * NOTE: This function needs to be fast for a single long sequence, but doesn't need
- * to be optimized for many small sequences, since those fall into ZSTD_execSequence().
- */
-FORCE_NOINLINE
-ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_execSequenceEnd(BYTE* op,
-    BYTE* const oend, seq_t sequence,
-    const BYTE** litPtr, const BYTE* const litLimit,
-    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
-{
-    BYTE* const oLitEnd = op + sequence.litLength;
-    size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
-    const BYTE* match = oLitEnd - sequence.offset;
-    BYTE* const oend_w = oend - WILDCOPY_OVERLENGTH;
-
-    /* bounds checks : careful of address space overflow in 32-bit mode */
-    RETURN_ERROR_IF(sequenceLength > (size_t)(oend - op), dstSize_tooSmall, "last match must fit within dstBuffer");
-    RETURN_ERROR_IF(sequence.litLength > (size_t)(litLimit - *litPtr), corruption_detected, "try to read beyond literal buffer");
-    assert(op < op + sequenceLength);
-    assert(oLitEnd < op + sequenceLength);
-
-    /* copy literals */
-    ZSTD_safecopy(op, oend_w, *litPtr, sequence.litLength, ZSTD_no_overlap);
-    op = oLitEnd;
-    *litPtr = iLitEnd;
-
-    /* copy Match */
-    if (sequence.offset > (size_t)(oLitEnd - prefixStart)) {
-        /* offset beyond prefix */
-        RETURN_ERROR_IF(sequence.offset > (size_t)(oLitEnd - virtualStart), corruption_detected, "");
-        match = dictEnd - (prefixStart - match);
-        if (match + sequence.matchLength <= dictEnd) {
-            ZSTD_memmove(oLitEnd, match, sequence.matchLength);
-            return sequenceLength;
-        }
-        /* span extDict & currentPrefixSegment */
-        {   size_t const length1 = (size_t)(dictEnd - match);
-            ZSTD_memmove(oLitEnd, match, length1);
-            op = oLitEnd + length1;
-            sequence.matchLength -= length1;
-            match = prefixStart;
-        }
-    }
-    ZSTD_safecopy(op, oend_w, match, sequence.matchLength, ZSTD_overlap_src_before_dst);
-    return sequenceLength;
-}
-
-/* ZSTD_execSequenceEndSplitLitBuffer():
- * This version is intended to be used during instances where the litBuffer is still split.  It is kept separate to avoid performance impact for the good case.
- */
-FORCE_NOINLINE
-ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_execSequenceEndSplitLitBuffer(BYTE* op,
-    BYTE* const oend, const BYTE* const oend_w, seq_t sequence,
-    const BYTE** litPtr, const BYTE* const litLimit,
-    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
-{
-    BYTE* const oLitEnd = op + sequence.litLength;
-    size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
-    const BYTE* match = oLitEnd - sequence.offset;
-
-
-    /* bounds checks : careful of address space overflow in 32-bit mode */
-    RETURN_ERROR_IF(sequenceLength > (size_t)(oend - op), dstSize_tooSmall, "last match must fit within dstBuffer");
-    RETURN_ERROR_IF(sequence.litLength > (size_t)(litLimit - *litPtr), corruption_detected, "try to read beyond literal buffer");
-    assert(op < op + sequenceLength);
-    assert(oLitEnd < op + sequenceLength);
-
-    /* The literals still to be read live in dst at [*litPtr, litLimit).
-     * The output of this sequence must not run past the literals it consumes. */
-    RETURN_ERROR_IF(op + sequenceLength > iLitEnd, dstSize_tooSmall, "output should not catch up to and overwrite literal buffer");
-
-    /* copy literals */
-    ZSTD_safecopyDstBeforeSrc(op, *litPtr, sequence.litLength);
-    op = oLitEnd;
-    *litPtr = iLitEnd;
-
-    /* copy Match */
-    if (sequence.offset > (size_t)(oLitEnd - prefixStart)) {
-        /* offset beyond prefix */
-        RETURN_ERROR_IF(sequence.offset > (size_t)(oLitEnd - virtualStart), corruption_detected, "");
-        match = dictEnd - (prefixStart - match);
-        if (match + sequence.matchLength <= dictEnd) {
-            ZSTD_memmove(oLitEnd, match, sequence.matchLength);
-            return sequenceLength;
-        }
-        /* span extDict & currentPrefixSegment */
-        {   size_t const length1 = (size_t)(dictEnd - match);
-            ZSTD_memmove(oLitEnd, match, length1);
-            op = oLitEnd + length1;
-            sequence.matchLength -= length1;
-            match = prefixStart;
-        }
-    }
-    ZSTD_safecopy(op, oend_w, match, sequence.matchLength, ZSTD_overlap_src_before_dst);
-    return sequenceLength;
-}
-
-HINT_INLINE
-ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_execSequence(BYTE* op,
-    BYTE* const oend, seq_t sequence,
-    const BYTE** litPtr, const BYTE* const litLimit,
-    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
-{
-    BYTE* const oLitEnd = op + sequence.litLength;
-    size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    BYTE* const oMatchEnd = op + sequenceLength;   /* risk : address space overflow (32-bits) */
-    BYTE* const oend_w = oend - WILDCOPY_OVERLENGTH;   /* risk : address space underflow on oend=NULL */
-    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
-    const BYTE* match = oLitEnd - sequence.offset;
-
-    assert(op != NULL /* Precondition */);
-    assert(oend_w < oend /* No underflow */);
-
-#if defined(__aarch64__)
-    /* prefetch sequence starting from match that will be used for copy later */
-    PREFETCH_L1(match);
-#endif
-    /* Handle edge cases in a slow path:
-     *   - Read beyond end of literals
-     *   - Match end is within WILDCOPY_OVERLIMIT of oend
-     *   - 32-bit mode and the match length overflows
-     */
-    if (UNLIKELY(
-        iLitEnd > litLimit ||
-        oMatchEnd > oend_w ||
-        (MEM_32bits() && (size_t)(oend - op) < sequenceLength + WILDCOPY_OVERLENGTH)))
-        return ZSTD_execSequenceEnd(op, oend, sequence, litPtr, litLimit, prefixStart, virtualStart, dictEnd);
-
-    /* Assumptions (everything else goes into ZSTD_execSequenceEnd()) */
-    assert(op <= oLitEnd /* No overflow */);
-    assert(oLitEnd < oMatchEnd /* Non-zero match & no overflow */);
-    assert(oMatchEnd <= oend /* No underflow */);
-    assert(iLitEnd <= litLimit /* Literal length is in bounds */);
-    assert(oLitEnd <= oend_w /* Can wildcopy literals */);
-    assert(oMatchEnd <= oend_w /* Can wildcopy matches */);
-
-    /* Copy Literals:
-     * Split out litLength <= 16 since it is nearly always true. +1.6% on gcc-9.
-     * We likely don't need the full 32-byte wildcopy.
-     */
-    assert(WILDCOPY_OVERLENGTH >= 16);
-    ZSTD_copy16(op, (*litPtr));
-    if (UNLIKELY(sequence.litLength > 16)) {
-        ZSTD_wildcopy(op + 16, (*litPtr) + 16, sequence.litLength - 16, ZSTD_no_overlap);
-    }
-    op = oLitEnd;
-    *litPtr = iLitEnd;   /* update for next sequence */
-
-    /* Copy Match */
-    if (sequence.offset > (size_t)(oLitEnd - prefixStart)) {
-        /* offset beyond prefix -> go into extDict */
-        RETURN_ERROR_IF(UNLIKELY(sequence.offset > (size_t)(oLitEnd - virtualStart)), corruption_detected, "");
-        match = dictEnd + (match - prefixStart);
-        if (match + sequence.matchLength <= dictEnd) {
-            ZSTD_memmove(oLitEnd, match, sequence.matchLength);
-            return sequenceLength;
-        }
-        /* span extDict & currentPrefixSegment */
-        {   size_t const length1 = (size_t)(dictEnd - match);
-            ZSTD_memmove(oLitEnd, match, length1);
-            op = oLitEnd + length1;
-            sequence.matchLength -= length1;
-            match = prefixStart;
-        }
-    }
-    /* Match within prefix of 1 or more bytes */
-    assert(op <= oMatchEnd);
-    assert(oMatchEnd <= oend_w);
-    assert(match >= prefixStart);
-    assert(sequence.matchLength >= 1);
-
-    /* Nearly all offsets are >= WILDCOPY_VECLEN bytes, which means we can use wildcopy
-     * without overlap checking.
-     */
-    if (LIKELY(sequence.offset >= WILDCOPY_VECLEN)) {
-        /* We bet on a full wildcopy for matches, since we expect matches to be
-         * longer than literals (in general). In silesia, ~10% of matches are longer
-         * than 16 bytes.
-         */
-        ZSTD_wildcopy(op, match, sequence.matchLength, ZSTD_no_overlap);
-        return sequenceLength;
-    }
-    assert(sequence.offset < WILDCOPY_VECLEN);
-
-    /* Copy 8 bytes and spread the offset to be >= 8. */
-    ZSTD_overlapCopy8(&op, &match, sequence.offset);
-
-    /* If the match length is > 8 bytes, then continue with the wildcopy. */
-    if (sequence.matchLength > 8) {
-        assert(op < oMatchEnd);
-        ZSTD_wildcopy(op, match, sequence.matchLength - 8, ZSTD_overlap_src_before_dst);
-    }
-    return sequenceLength;
-}
-
-HINT_INLINE
-ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
-size_t ZSTD_execSequenceSplitLitBuffer(BYTE* op,
-    BYTE* const oend, const BYTE* const oend_w, seq_t sequence,
-    const BYTE** litPtr, const BYTE* const litLimit,
-    const BYTE* const prefixStart, const BYTE* const virtualStart, const BYTE* const dictEnd)
-{
-    BYTE* const oLitEnd = op + sequence.litLength;
-    size_t const sequenceLength = sequence.litLength + sequence.matchLength;
-    BYTE* const oMatchEnd = op + sequenceLength;   /* risk : address space overflow (32-bits) */
-    const BYTE* const iLitEnd = *litPtr + sequence.litLength;
-    const BYTE* match = oLitEnd - sequence.offset;
-
-    assert(op != NULL /* Precondition */);
-    assert(oend_w < oend /* No underflow */);
-    /* Handle edge cases in a slow path:
-     *   - Read beyond end of literals
-     *   - Match end is within WILDCOPY_OVERLIMIT of oend
-     *   - 32-bit mode and the match length overflows
-     */
-    if (UNLIKELY(
-            iLitEnd > litLimit ||
-            oMatchEnd > oend_w ||
-            (MEM_32bits() && (size_t)(oend - op) < sequenceLength + WILDCOPY_OVERLENGTH)))
-        return ZSTD_execSequenceEndSplitLitBuffer(op, oend, oend_w, sequence, litPtr, litLimit, prefixStart, virtualStart, dictEnd);
-
-    /* Assumptions (everything else goes into ZSTD_execSequenceEnd()) */
-    assert(op <= oLitEnd /* No overflow */);
-    assert(oLitEnd < oMatchEnd /* Non-zero match & no overflow */);
-    assert(oMatchEnd <= oend /* No underflow */);
-    assert(iLitEnd <= litLimit /* Literal length is in bounds */);
-    assert(oLitEnd <= oend_w /* Can wildcopy literals */);
-    assert(oMatchEnd <= oend_w /* Can wildcopy matches */);
-
-    /* Copy Literals:
-     * Split out litLength <= 16 since it is nearly always true. +1.6% on gcc-9.
-     * We likely don't need the full 32-byte wildcopy.
-     */
-    assert(WILDCOPY_OVERLENGTH >= 16);
-    ZSTD_copy16(op, (*litPtr));
-    if (UNLIKELY(sequence.litLength > 16)) {
-        ZSTD_wildcopy(op+16, (*litPtr)+16, sequence.litLength-16, ZSTD_no_overlap);
-    }
-    op = oLitEnd;
-    *litPtr = iLitEnd;   /* update for next sequence */
-
-    /* Copy Match */
-    if (sequence.offset > (size_t)(oLitEnd - prefixStart)) {
-        /* offset beyond prefix -> go into extDict */
-        RETURN_ERROR_IF(UNLIKELY(sequence.offset > (size_t)(oLitEnd - virtualStart)), corruption_detected, "");
-        match = dictEnd + (match - prefixStart);
-        if (match + sequence.matchLength <= dictEnd) {
-            ZSTD_memmove(oLitEnd, match, sequence.matchLength);
-            return sequenceLength;
-        }
-        /* span extDict & currentPrefixSegment */
-        {   size_t const length1 = (size_t)(dictEnd - match);
-            ZSTD_memmove(oLitEnd, match, length1);
-            op = oLitEnd + length1;
-            sequence.matchLength -= length1;
-            match = prefixStart;
-    }   }
-    /* Match within prefix of 1 or more bytes */
-    assert(op <= oMatchEnd);
-    assert(oMatchEnd <= oend_w);
-    assert(match >= prefixStart);
-    assert(sequence.matchLength >= 1);
-
-    /* Nearly all offsets are >= WILDCOPY_VECLEN bytes, which means we can use wildcopy
-     * without overlap checking.
-     */
-    if (LIKELY(sequence.offset >= WILDCOPY_VECLEN)) {
-        /* We bet on a full wildcopy for matches, since we expect matches to be
-         * longer than literals (in general). In silesia, ~10% of matches are longer
-         * than 16 bytes.
-         */
-        ZSTD_wildcopy(op, match, sequence.matchLength, ZSTD_no_overlap);
-        return sequenceLength;
-    }
-    assert(sequence.offset < WILDCOPY_VECLEN);
-
-    /* Copy 8 bytes and spread the offset to be >= 8. */
-    ZSTD_overlapCopy8(&op, &match, sequence.offset);
-
-    /* If the match length is > 8 bytes, then continue with the wildcopy. */
-    if (sequence.matchLength > 8) {
-        assert(op < oMatchEnd);
-        ZSTD_wildcopy(op, match, sequence.matchLength-8, ZSTD_overlap_src_before_dst);
-    }
-    return sequenceLength;
-}
-
 
 FORCE_INLINE_TEMPLATE void
 ZSTD_initFseState(ZSTD_fseState* DStatePtr, BIT_DStream_t* bitD, const ZSTD_seqSymbol* dt)
@@ -1269,7 +809,8 @@ FORCE_INLINE_TEMPLATE seq_t
 ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, const int isLastSeq)
 {
     seq_t seq;
-#if defined(__aarch64__)
+/* This variant only reloads the bitstream for a 64-bit size_t, so exclude the ILP32 ABIs (x32, aarch64 ILP32). */
+#if (defined(__aarch64__) || (defined(__clang__) && defined(__x86_64__))) && !defined(__ILP32__)
     size_t prevOffset0 = seqState->prevOffset[0];
     size_t prevOffset1 = seqState->prevOffset[1];
     size_t prevOffset2 = seqState->prevOffset[2];
@@ -1341,7 +882,7 @@ ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, c
                                       : (offset >= 2) ? prevOffset2
                                       : prevOffset0;
                         /* 0 is not valid: input corrupted => force offset to -1 =>
-                         * corruption detected at execSequence.
+                         * corruption detected when the sequence is executed.
                          */
                         temp -= !temp;
                         prevOffset2 = (offset == 1) ? prevOffset2 : prevOffset1;
@@ -1433,7 +974,7 @@ ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, c
                                       : (offset == 3) ? prevOffset0 - 1
                                       : (offset >= 2) ? prevOffset2
                                       : prevOffset0;
-                        temp -= !temp; /* 0 is not valid: input corrupted => force offset to -1 => corruption detected at execSequence */
+                        temp -= !temp; /* 0 is not valid: input corrupted => force offset to -1 => corruption detected when the sequence is executed */
                         prevOffset2 = (offset == 1) ? prevOffset2 : prevOffset1;
                         prevOffset1 = prevOffset0;
                         prevOffset0 = offset = temp;
@@ -1480,8 +1021,14 @@ ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, c
     return seq;
 }
 
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-#if DEBUGLEVEL >= 1
+/* Whether the decoder checks that every sequence is valid, which only the fuzzers want. */
+#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE) && DEBUGLEVEL >= 1
+#  define ZSTD_FUZZ_CHECKS 1
+#else
+#  define ZSTD_FUZZ_CHECKS 0
+#endif
+
+#if ZSTD_FUZZ_CHECKS
 static int ZSTD_dictionaryIsActive(ZSTD_DCtx const* dctx, BYTE const* prefixStart, BYTE const* oLitEnd)
 {
     size_t const windowSize = dctx->fParams.windowSize;
@@ -1496,15 +1043,13 @@ static int ZSTD_dictionaryIsActive(ZSTD_DCtx const* dctx, BYTE const* prefixStar
     /* Dictionary is active. */
     return 1;
 }
-#endif
 
 static void ZSTD_assertValidSequence(
         ZSTD_DCtx const* dctx,
         BYTE const* op, BYTE const* oend,
         seq_t const seq,
-        BYTE const* prefixStart, BYTE const* virtualStart)
+        BYTE const* prefixStart)
 {
-#if DEBUGLEVEL >= 1
     if (dctx->isFrameDecompression) {
         size_t const windowSize = dctx->fParams.windowSize;
         size_t const sequenceSize = seq.litLength + seq.matchLength;
@@ -1517,297 +1062,732 @@ static void ZSTD_assertValidSequence(
         if (ZSTD_dictionaryIsActive(dctx, prefixStart, oLitEnd)) {
             size_t const dictSize = (size_t)((char const*)dctx->dictContentEndForFuzzing - (char const*)dctx->dictContentBeginForFuzzing);
             /* Offset must be within the dictionary. */
-            assert(seq.offset <= (size_t)(oLitEnd - virtualStart));
+            assert(seq.offset <= (size_t)(oLitEnd - prefixStart) + dctx->extDictSize);
             assert(seq.offset <= windowSize + dictSize);
         } else {
             /* Offset must be within our window. */
             assert(seq.offset <= windowSize);
         }
     }
-#else
-    (void)dctx, (void)op, (void)oend, (void)seq, (void)prefixStart, (void)virtualStart;
-#endif
 }
+
+/* Checks the sequence that was just executed, which ended at out[outIdx]. */
+#  define ZSTD_FUZZ_CHECK_SEQUENCE(state, outIdx, seq) \
+    ZSTD_assertValidSequence((state)->dctx, (state)->out + (outIdx) - (seq).litLength - (seq).matchLength, \
+                             (state)->out + (state)->outEnd, seq, (state)->out)
+#else
+/* Does nothing, because only the fuzzers check the sequences. */
+#  define ZSTD_FUZZ_CHECK_SEQUENCE(state, outIdx, seq) ((void)0)
 #endif
+
+/* Output and dictionary positions are size_t indices, so no pointer leaves its buffer.
+ * outLimit is at most PTRDIFF_MAX, because it is the difference of two pointers into one buffer.
+ * That is below ZSTD_OUTPUT_LIMIT, which leaves room to add the maximum lengths without size_t overflow.
+ * Offsets are compared as size_t first; corrupt offsets can be SIZE_MAX.
+ * Distances spanning the extDict and prefix (separate objects) are never added, only compared.
+ *
+ * Literals keep a pointer to save a hot-loop register. It is <= litLimit at each
+ * iteration, with WILDCOPY_OVERLENGTH readable bytes after. Short copies advance
+ * at most 32 bytes, longer ones check the limit first. The caller checks litEnd. */
+#define ZSTD_SEQ_LENGTH_MAX (0x10003 + ((1 << MaxMLBits) - 1))
+#define ZSTD_OUTPUT_LIMIT ((size_t)-1 - 2 * ZSTD_SEQ_LENGTH_MAX)
+
+/* The prefetching loop decodes this many sequences ahead of the one that it executes. */
+#define ZSTD_PREFETCH_DEPTH 8
+/* The size of the queue of decoded sequences. A power of 2 that is larger than ZSTD_PREFETCH_DEPTH. */
+#define ZSTD_SEQ_QUEUE_SIZE 16
+
+typedef struct {
+    BYTE* out;               /* Beginning of the output prefix. Bytes are addressed as out[outIdx]. */
+    size_t outIdx;           /* Current output position */
+    /* outLimit is where the fast loop stops writing, and outEnd is where the exact path stops.
+     * outLimit <= outEnd. They differ when the literals are stored at the end of the output buffer:
+     * outLimit is the first unread literal, so that the loop, which doesn't compare the output to the
+     * literals, can't overwrite them. A valid sequence may write over the literals that it consumed,
+     * up to outEnd, and the exact path checks that it fits. */
+    size_t outLimit;         /* The fast loop must not write at or beyond out[outLimit] */
+    size_t outEnd;           /* Nothing may be written at or beyond out[outEnd], the end of the output buffer */
+
+    const BYTE* dictEnd;     /* End of the external history, which is [dictEnd - extDictSize, dictEnd) */
+    size_t extDictSize;      /* Must not read beyond this size */
+
+    const BYTE* litPtr;      /* Next literal to read */
+    const BYTE* litLimit;    /* The literals are read in bounds if litPtr <= litLimit, with WILDCOPY_OVERLENGTH bytes to spare */
+
+    seqState_t seqState;
+    /* Decoded sequences awaiting execution: declined matches or prefetched ones.
+     * queue[head] is the oldest. */
+    seq_t queue[ZSTD_SEQ_QUEUE_SIZE];
+    int head;
+    int queued;
+    size_t prefetchPos;      /* The output position after the decoded sequences, relative to out. Only if prefetching. */
+
+    int seqsLeft;            /* The number of sequences that haven't been executed, including the queued ones */
+
+    ZSTD_longOffset_e isLongOffset;
+#if ZSTD_FUZZ_CHECKS
+    ZSTD_DCtx const* dctx;   /* Only used to check sequences when fuzzing */
+#endif
+
+    /* Only used by the caller of the loops, to move the literals out of dst. */
+    const BYTE* litEnd;      /* The end of the literals */
+    int litsInDst;           /* Whether the literals are stored at the end of the output buffer */
+} ZSTD_DecompressSequencesState;
+
+/* Prefetches the match of @p sequence, which will be executed at @p prefetchPos after the output
+ * that the sequences before it regenerate.
+ * @returns the output position after the sequence */
+FORCE_INLINE_TEMPLATE size_t
+ZSTD_prefetchMatch(size_t prefetchPos, seq_t const sequence,
+                   const BYTE* const prefixStart, const BYTE* const dictEnd)
+{
+    prefetchPos += sequence.litLength;
+    /* The address is computed as an integer, because it is outside of its buffer for a corrupt offset.
+     * Converting it to a pointer is implementation-defined, but not undefined, and it is only prefetched.
+     * size_t is as wide as a pointer on every target, and C89 has no uintptr_t.
+     * Each branch adds its own buffer base, which clang compiles to fewer live registers. */
+    if (LIKELY(sequence.offset <= prefetchPos)) {
+        size_t const match = (size_t)prefixStart + prefetchPos - sequence.offset;
+        PREFETCH_L1((const void*)match);
+        PREFETCH_L1((const void*)(match + CACHELINE_SIZE));
+    } else {
+        size_t const match = (size_t)dictEnd + prefetchPos - sequence.offset;
+        PREFETCH_L1((const void*)match);
+        PREFETCH_L1((const void*)(match + CACHELINE_SIZE));
+    }
+    return prefetchPos + sequence.matchLength;
+}
+
+/**
+ * Copies @p n <= 32 bytes from @p src to @p dst, like memmove(), and never touches anything else.
+ * Uses two overlapping fixed-size loads and stores, all of the loads before any of the stores.
+ * Needs no function call.
+ */
+FORCE_INLINE_TEMPLATE void ZSTD_copyUpTo32(BYTE* dst, const BYTE* src, size_t n)
+{
+    assert(n <= 32);
+    if (n >= 16) {
+        BYTE head[16], tail[16];
+        ZSTD_memcpy(head, src, 16);
+        ZSTD_memcpy(tail, src + n - 16, 16);
+        ZSTD_memcpy(dst, head, 16);
+        ZSTD_memcpy(dst + n - 16, tail, 16);
+    } else if (n >= 8) {
+        BYTE head[8], tail[8];
+        ZSTD_memcpy(head, src, 8);
+        ZSTD_memcpy(tail, src + n - 8, 8);
+        ZSTD_memcpy(dst, head, 8);
+        ZSTD_memcpy(dst + n - 8, tail, 8);
+    } else if (n >= 4) {
+        BYTE head[4], tail[4];
+        ZSTD_memcpy(head, src, 4);
+        ZSTD_memcpy(tail, src + n - 4, 4);
+        ZSTD_memcpy(dst, head, 4);
+        ZSTD_memcpy(dst + n - 4, tail, 4);
+    } else if (n > 0) {
+        /* The first, middle and last bytes cover 1 to 3 bytes. */
+        BYTE const first = src[0], middle = src[n >> 1], last = src[n - 1];
+        dst[0] = first;
+        dst[n >> 1] = middle;
+        dst[n - 1] = last;
+    }
+}
+
+/**
+ * Copies @p n bytes between buffers that don't overlap, and never reads or writes outside of them.
+ * Needs no function call. The last 32 byte chunk overlaps the one before it, instead of passing the end.
+ */
+FORCE_INLINE_TEMPLATE void ZSTD_copyNoOverrun(BYTE* dst, const BYTE* src, size_t n)
+{
+    if (n >= 32) {
+        size_t i;
+        for (i = 0; i + 32 < n; i += 32) {
+            ZSTD_copy32(dst + i, src + i);
+        }
+        ZSTD_copy32(dst + n - 32, src + n - 32);
+    } else {
+        ZSTD_copyUpTo32(dst, src, n);
+    }
+}
+
+/**
+ * Copies [copied, length) from src to dst in 32 byte chunks, which may
+ * read & write up to 31 bytes past length.
+ *
+ * @pre length > copied > 0
+ * @pre dst - src >= 32 || dst - src <= -32
+ */
+FORCE_INLINE_TEMPLATE void
+ZSTD_wildcopyNonOverlapping(BYTE* dst, const BYTE* src, size_t copied, size_t length)
+{
+    ZSTD_STATIC_ASSERT(WILDCOPY_OVERLENGTH >= 32);
+    assert(copied > 0 && copied < length);
+    do {
+        ZSTD_copy32(dst + copied, src + copied);
+        copied += 32;
+    } while (copied < length);
+}
+
+/* Execute a cheap, safe sequence; leave other cases to ZSTD_execSequenceExact().
+ * The copies skip bounds checks, using the slack supplied by the caller. The sequence is declined
+ * if it ends after outLimit, because then its copies could pass the end of the output. It also declines
+ * invalid offsets, extDict matches that continue into the prefix, and long literals that could pass
+ * litLimit. Matches that end near the end of the extDict are copied without reading past it.
+ * @pre *outIdxPtr <= outLimit <= ZSTD_OUTPUT_LIMIT
+ * @pre outLimit + WILDCOPY_OVERLENGTH bytes can be written
+ * @pre *litPtr <= litLimit, with WILDCOPY_OVERLENGTH readable bytes after litLimit
+ * @returns 0 on success, advancing both positions; 1 if declined, leaving the
+ *          positions unchanged. Either case may write within the output slack.
+ *
+ * On success outIdx <= outLimit, because every copy writes less than WILDCOPY_OVERLENGTH bytes
+ * past the end of the sequence. The loop must stop if litPtr > litLimit. The bound is
+ * litPtr <= litLimit if litLength > 32 (reads end <= litLimit + 31), else <= litLimit + WILDCOPY_OVERLENGTH.
+ * The caller must check for reading past litEnd. */
+FORCE_INLINE_TEMPLATE int ZSTD_maybeExecSequence(
+    BYTE* const out, size_t* const outIdxPtr, size_t const outLimit,
+    const BYTE* const dictEnd, size_t const extDictSize,
+    const BYTE** const litPtrPtr, const BYTE* const litLimit,
+    seq_t const sequence)
+{
+    size_t const outIdx = *outIdxPtr;
+    const BYTE* const litPtr = *litPtrPtr;
+
+    ZSTD_STATIC_ASSERT(WILDCOPY_OVERLENGTH >= 32);
+    ZSTD_STATIC_ASSERT(ZSTD_SEQ_LENGTH_MAX >= 0x10000 + ((1 << MaxLLBits) - 1));
+    /* Even the largest outIdx can't wrap when adding both lengths */
+    ZSTD_STATIC_ASSERT(ZSTD_OUTPUT_LIMIT + 2 * ZSTD_SEQ_LENGTH_MAX == (size_t)-1);
+    ZSTD_STATIC_ASSERT(ZSTD_OUTPUT_LIMIT > 2 * WILDCOPY_OVERLENGTH);
+
+    assert(outIdx <= outLimit);
+    assert(outLimit <= ZSTD_OUTPUT_LIMIT);
+    assert(litPtr <= litLimit);
+    assert(sequence.litLength <= ZSTD_SEQ_LENGTH_MAX);
+    assert(sequence.matchLength <= ZSTD_SEQ_LENGTH_MAX);
+
+    {   size_t const litLength = sequence.litLength;
+        size_t const matchLength = sequence.matchLength;
+        /* None of these wrap, because outIdx <= ZSTD_OUTPUT_LIMIT. */
+        size_t const outMatchIdx = outIdx + litLength;
+        size_t const outNextIdx = outMatchIdx + matchLength;
+        BYTE* const litsDst = out + outIdx;
+        BYTE* matchDst;
+        const BYTE* matchSrc;
+
+        /* Check the output before any copy. Every copy below writes less than
+         * WILDCOPY_OVERLENGTH bytes past outNextIdx, which is why that is the slack. */
+        if (UNLIKELY(outNextIdx > outLimit)) {
+            return 1;
+        }
+
+        /* Copy literals. The first 32 bytes can be copied unconditionally,
+         * since the output has room, and litPtr <= litLimit. */
+        ZSTD_copy16(litsDst, litPtr);
+        if (UNLIKELY(litLength > 16)) {
+            ZSTD_copy16(litsDst + 16, litPtr + 16);
+        }
+        if (UNLIKELY(litLength > 32)) {
+            /* Check long literals before forming the match pointer. */
+            if (UNLIKELY(litLength > (size_t)(litLimit - litPtr))) {
+                return 1;
+            }
+            matchDst = out + outMatchIdx;
+            ZSTD_wildcopyNonOverlapping(litsDst, litPtr, 32, litLength);
+        } else {
+            matchDst = out + outMatchIdx;
+        }
+
+        /* Find the match. Invalid offsets are (size_t)-1, see ZSTD_decodeSequence(). */
+        if (UNLIKELY(sequence.offset > outMatchIdx)) {
+            /* The offset reaches before the start of the prefix -> go into extDict.
+             * The offset is not converted until we know it is smaller than extDictSize. */
+            size_t const extDictOffset = sequence.offset - outMatchIdx;
+            /* Offset too large -> corruption, leave it to ZSTD_execSequenceExact().
+             * Also leave extDict matches that cross into the prefix. */
+            if (UNLIKELY(extDictOffset > extDictSize || matchLength > extDictOffset)) {
+                return 1;
+            }
+            matchSrc = dictEnd - extDictOffset;
+            if (UNLIKELY(matchLength + WILDCOPY_OVERLENGTH > extDictOffset)) {
+                /* The match ends too close to the end of the extDict to wildcopy it. */
+                ZSTD_copyNoOverrun(matchDst, matchSrc, matchLength);
+                *outIdxPtr = outNextIdx;
+                *litPtrPtr = litPtr + litLength;
+                return 0;
+            }
+        } else {
+            /* The match is entirely in the prefix. */
+            matchSrc = out + (outMatchIdx - sequence.offset);
+        }
+#if defined(__aarch64__)
+        /* prefetch sequence starting from match that will be used for copy later */
+        PREFETCH_L1(matchSrc);
+#endif
+
+        /* Copy the match */
+        if (UNLIKELY(sequence.offset < matchLength)) {
+            /* Overlapping match, which repeats the last `offset` bytes. (Never an extDict match.)
+             * Spread the offset to >= 8 bytes, and continue with a wildcopy. */
+            BYTE* op = matchDst;
+            ZSTD_overlapCopy8(&op, &matchSrc, sequence.offset);
+            if (matchLength > 8) {
+                ZSTD_wildcopy(op, matchSrc, matchLength - 8, ZSTD_overlap_src_before_dst);
+            }
+        } else {
+            /* The match doesn't overlap itself. The first 32 bytes are read into a temporary buffer
+             * before they are written, so this is safe even when offset < 32. If matchLength > 32
+             * then offset > 32, so 32 byte chunks don't overlap either. */
+            ZSTD_copy32(matchDst, matchSrc);
+            if (UNLIKELY(matchLength > 32)) {
+                ZSTD_wildcopyNonOverlapping(matchDst, matchSrc, 32, matchLength);
+            }
+        }
+
+        *outIdxPtr = outNextIdx;
+        *litPtrPtr = litPtr + litLength;
+        return 0;
+    }
+}
+
+/* Run until a limit is reached or a sequence is declined and left in the queue.
+ * The caller decodes the last sequence, which must not update the FSE states,
+ * and checks for reads past litEnd. Keep release builds call-free to retain registers.
+ *
+ * @p depth is the number of sequences that are decoded ahead of the one that is executed.
+ * The regular loop has depth 1, and queues only a declined sequence. The prefetching loop decodes
+ * ZSTD_PREFETCH_DEPTH sequences ahead, and prefetches the match of each one that it decodes.
+ * The queue stays one short of full until a sequence is declined. Pass a constant, which
+ * removes everything that the regular loop doesn't use.
+ *
+ * @pre queued < depth, seqsLeft - queued >= 2
+ * @pre outIdx + WILDCOPY_OVERLENGTH <= outLimit <= ZSTD_OUTPUT_LIMIT
+ * @pre litPtr <= litLimit, with WILDCOPY_OVERLENGTH readable bytes after litLimit
+ * @post if a sequence was declined, it is at the head of the queue and queued == depth,
+ *       otherwise queued <= depth - 1 */
+FORCE_INLINE_TEMPLATE void
+ZSTD_decompressSequencesLoop_body(ZSTD_DecompressSequencesState* state, int const depth)
+{
+    /* Local variables & limits. The limits leave room for the wildcopy overwrites. */
+    BYTE* const out = state->out;
+    size_t outIdx = state->outIdx;
+    size_t const outLimit = state->outLimit - WILDCOPY_OVERLENGTH;
+
+    const BYTE* const dictEnd = state->dictEnd;
+    size_t const extDictSize = state->extDictSize;
+
+    const BYTE* litPtr = state->litPtr;
+    const BYTE* const litLimit = state->litLimit;
+
+    seqState_t seqState = state->seqState;
+    seq_t* const queue = state->queue;
+    int head = state->head;
+    int queued = (depth == 1) ? 0 : state->queued;
+    size_t prefetchPos = state->prefetchPos;
+    /* The number of sequences that we can still decode, which excludes the last one.
+     * It is always seqsLeft - queued - 1. */
+    int decodable = state->seqsLeft - queued - 1;
+
+    ZSTD_longOffset_e const isLongOffset = state->isLongOffset;
+
+    assert(0 <= state->queued && state->queued < depth);
+    assert(outIdx <= outLimit);
+    assert(litPtr <= litLimit);
+    assert(decodable >= 1);
+
+    /* Fill the queue, so that it is one short of full. */
+    while (queued < depth - 1 && decodable > 0) {
+        seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, /* isLastSeq */ 0);
+        prefetchPos = ZSTD_prefetchMatch(prefetchPos, sequence, out, dictEnd);
+        queue[(head + queued) & (ZSTD_SEQ_QUEUE_SIZE - 1)] = sequence;
+        ++queued;
+        --decodable;
+    }
+
+    /* Invariant at the top of the loop: outIdx <= outLimit and litPtr <= litLimit.
+     * Every iteration decodes a sequence, and executes the oldest one, which is the sequence
+     * that it decoded if the regular loop. */
+    if (depth == 1 || (queued == depth - 1 && decodable > 0)) {
+        do {
+            seq_t const next = ZSTD_decodeSequence(&seqState, isLongOffset, /* isLastSeq */ 0);
+            seq_t sequence = next;
+            if (depth > 1) {
+                sequence = queue[head];
+                prefetchPos = ZSTD_prefetchMatch(prefetchPos, next, out, dictEnd);
+                queue[(head + depth - 1) & (ZSTD_SEQ_QUEUE_SIZE - 1)] = next;
+            }
+            if (UNLIKELY(ZSTD_maybeExecSequence(out, &outIdx, outLimit, dictEnd, extDictSize,
+                                                &litPtr, litLimit, sequence))) {
+                if (depth == 1) {
+                    /* The regular loop doesn't need head anywhere else. Reading it here keeps it out of a register. */
+                    state->queue[state->head] = sequence;
+                }
+                ++queued;
+                --decodable;
+                break;
+            }
+            ZSTD_FUZZ_CHECK_SEQUENCE(state, outIdx, sequence);
+            if (depth > 1) {
+                head = (head + 1) & (ZSTD_SEQ_QUEUE_SIZE - 1);
+            }
+            if (UNLIKELY(litPtr > litLimit)) {
+                /* Too close to the end of the literals. We executed the sequence. */
+                --decodable;
+                break;
+            }
+        } while (LIKELY(--decodable > 0));
+    }
+
+    state->outIdx = outIdx;
+    state->litPtr = litPtr;
+    state->seqState = seqState;
+    state->queued = queued;
+    state->seqsLeft = decodable + queued + 1;
+    if (depth > 1) {
+        state->head = head;
+        state->prefetchPos = prefetchPos;
+    }
+}
+
+typedef void (*ZSTD_seqLoopFn)(ZSTD_DecompressSequencesState*);
 
 #ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
-
-
-FORCE_INLINE_TEMPLATE size_t
+FORCE_NOINLINE void
 DONT_VECTORIZE
-ZSTD_decompressSequences_bodySplitLitBuffer( ZSTD_DCtx* dctx,
-                               void* dst, size_t maxDstSize,
-                         const void* seqStart, size_t seqSize, int nbSeq,
-                         const ZSTD_longOffset_e isLongOffset)
+ZSTD_decompressSequencesLoop_default(ZSTD_DecompressSequencesState* state)
+{
+    ZSTD_decompressSequencesLoop_body(state, 1);
+}
+
+#  if DYNAMIC_BMI2
+FORCE_NOINLINE BMI2_TARGET_ATTRIBUTE void
+DONT_VECTORIZE
+ZSTD_decompressSequencesLoop_bmi2(ZSTD_DecompressSequencesState* state)
+{
+    ZSTD_decompressSequencesLoop_body(state, 1);
+}
+#  else
+#    define ZSTD_decompressSequencesLoop_bmi2 ZSTD_decompressSequencesLoop_default
+#  endif
+
+#  if DYNAMIC_APXF
+FORCE_NOINLINE APXF_TARGET_ATTRIBUTE void
+DONT_VECTORIZE
+ZSTD_decompressSequencesLoop_apxf(ZSTD_DecompressSequencesState* state)
+{
+    ZSTD_decompressSequencesLoop_body(state, 1);
+}
+#  else
+#    define ZSTD_decompressSequencesLoop_apxf ZSTD_decompressSequencesLoop_bmi2
+#  endif
+#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG */
+
+#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
+FORCE_NOINLINE void
+DONT_VECTORIZE
+ZSTD_decompressSequencesLoop_prefetch_default(ZSTD_DecompressSequencesState* state)
+{
+    ZSTD_decompressSequencesLoop_body(state, ZSTD_PREFETCH_DEPTH);
+}
+
+#  if DYNAMIC_BMI2
+FORCE_NOINLINE BMI2_TARGET_ATTRIBUTE void
+DONT_VECTORIZE
+ZSTD_decompressSequencesLoop_prefetch_bmi2(ZSTD_DecompressSequencesState* state)
+{
+    ZSTD_decompressSequencesLoop_body(state, ZSTD_PREFETCH_DEPTH);
+}
+#  else
+#    define ZSTD_decompressSequencesLoop_prefetch_bmi2 ZSTD_decompressSequencesLoop_prefetch_default
+#  endif
+
+#  if DYNAMIC_APXF
+FORCE_NOINLINE APXF_TARGET_ATTRIBUTE void
+DONT_VECTORIZE
+ZSTD_decompressSequencesLoop_prefetch_apxf(ZSTD_DecompressSequencesState* state)
+{
+    ZSTD_decompressSequencesLoop_body(state, ZSTD_PREFETCH_DEPTH);
+}
+#  else
+#    define ZSTD_decompressSequencesLoop_prefetch_apxf ZSTD_decompressSequencesLoop_prefetch_bmi2
+#  endif
+#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT */
+
+/* If only one of the two is compiled, the table only has that one. */
+#if defined(ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT)
+#  define ZSTD_decompressSequencesLoop_prefetch_default ZSTD_decompressSequencesLoop_default
+#  define ZSTD_decompressSequencesLoop_prefetch_bmi2 ZSTD_decompressSequencesLoop_bmi2
+#  define ZSTD_decompressSequencesLoop_prefetch_apxf ZSTD_decompressSequencesLoop_apxf
+#elif defined(ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG)
+#  define ZSTD_decompressSequencesLoop_default ZSTD_decompressSequencesLoop_prefetch_default
+#  define ZSTD_decompressSequencesLoop_bmi2 ZSTD_decompressSequencesLoop_prefetch_bmi2
+#  define ZSTD_decompressSequencesLoop_apxf ZSTD_decompressSequencesLoop_prefetch_apxf
+#endif
+
+/* Indexed by [prefetch][cpu], where cpu is 0 for default, 1 for BMI2, and 2 for APXF */
+static const ZSTD_seqLoopFn ZSTD_seqLoops[2][3] = {
+    { ZSTD_decompressSequencesLoop_default, ZSTD_decompressSequencesLoop_bmi2, ZSTD_decompressSequencesLoop_apxf },
+    { ZSTD_decompressSequencesLoop_prefetch_default, ZSTD_decompressSequencesLoop_prefetch_bmi2, ZSTD_decompressSequencesLoop_prefetch_apxf },
+};
+
+/**
+ * Copies @p n bytes from @p src to @p dst, like memmove(), and never touches anything else.
+ */
+FORCE_INLINE_TEMPLATE void ZSTD_copyExact(BYTE* dst, const BYTE* src, size_t n)
+{
+    if (n > 32) {
+        ZSTD_memmove(dst, src, n);
+    } else {
+        ZSTD_copyUpTo32(dst, src, n);
+    }
+}
+
+/**
+ * Copies @p length bytes from @p src to @p dst, byte for byte, never touching anything else.
+ * @p src < @p dst, and they may overlap so that the match repeats, like an LZ77 match.
+ * The distance between them doubles with each copy, which keeps it to a few memcpy() calls.
+ */
+static void ZSTD_copyMatchExact(BYTE* dst, const BYTE* src, size_t length)
+{
+    assert(src < dst);
+    if (length <= (size_t)(dst - src)) {
+        /* The match doesn't repeat. */
+        ZSTD_copyExact(dst, src, length);
+        return;
+    }
+    while (length > 0) {
+        size_t const n = MIN(length, (size_t)(dst - src));
+        ZSTD_memcpy(dst, src, n);
+        dst += n;
+        length -= n;
+    }
+}
+
+/* Check and copy one sequence exactly, including overlapping literals and matches, with the
+ * positions of ZSTD_maybeExecSequence(). Used for declined sequences, and for the last sequence
+ * of a block when ZSTD_execOneSequence() can't execute it inline.
+ * Unlike the outLimit of ZSTD_maybeExecSequence(), which stops the fast loop early, @p outEnd is the end of
+ * the output buffer, and the unread in-dst literals don't lower it.
+ * With in-dst literals, corrupt sequences may overwrite unread literals. That always ends in an
+ * error: outIdx + unread literals starts <= outEnd and never decreases, and the output passes
+ * the literals exactly when it exceeds outEnd. Then the last literals don't fit,
+ * and ZSTD_decompressSequences() returns dstSize_tooSmall.
+ * @pre *outIdxPtr <= outEnd <= ZSTD_OUTPUT_LIMIT
+ * @returns 0 on success, advancing both positions, or an error, leaving the positions unchanged. */
+FORCE_NOINLINE size_t
+ZSTD_execSequenceExact(BYTE* const out, size_t* const outIdxPtr, size_t const outEnd,
+                       const BYTE* const dictEnd, size_t const extDictSize,
+                       const BYTE** const litPtrPtr, const BYTE* const litEnd,
+                       seq_t const sequence)
+{
+    size_t const outIdx = *outIdxPtr;
+    const BYTE* const litPtr = *litPtrPtr;
+    size_t const litLength = sequence.litLength;
+    size_t const matchLength = sequence.matchLength;
+    size_t const offset = sequence.offset;
+    /* The match is copied to out[matchIdx], which is also the size of the prefix at that point. */
+    size_t matchIdx;
+
+    assert(outIdx <= outEnd && outEnd <= ZSTD_OUTPUT_LIMIT);
+
+    RETURN_ERROR_IF(litLength > (size_t)(litEnd - litPtr), corruption_detected, "try to read beyond literal buffer");
+    RETURN_ERROR_IF(litLength + matchLength > outEnd - outIdx, dstSize_tooSmall, "sequence doesn't fit in dst");
+    /* Doesn't wrap, because the lengths fit in the output. */
+    matchIdx = outIdx + litLength;
+    RETURN_ERROR_IF(offset == 0 || (offset > matchIdx && offset - matchIdx > extDictSize), corruption_detected, "invalid offset");
+
+    ZSTD_copyExact(out + outIdx, litPtr, litLength);
+
+    if (offset <= matchIdx) {
+        ZSTD_copyMatchExact(out + matchIdx, out + (matchIdx - offset), matchLength);
+    } else {
+        /* The match starts in the extDict, which ends at dictEnd, and may continue into the prefix. */
+        size_t const extDictLength = offset - matchIdx;
+        size_t const n = MIN(matchLength, extDictLength);
+        ZSTD_copyExact(out + matchIdx, dictEnd - extDictLength, n);
+        ZSTD_copyMatchExact(out + matchIdx + n, out, matchLength - n);
+    }
+    *litPtrPtr = litPtr + litLength;
+    *outIdxPtr = matchIdx + matchLength;
+    return 0;
+}
+
+/* Executes @p sequence at the output position, outside of the fast loop.
+ * The loop never decodes the last sequence of a block, so that one is tried with the limits that
+ * ZSTD_runFastPhase() left in the state, and the fast loop's executor, which saves a call to
+ * ZSTD_execSequenceExact(). That function checks and copies everything else, and the sequences that
+ * the loop declined.
+ * @return 0, or an error */
+FORCE_INLINE_TEMPLATE size_t
+ZSTD_execOneSequence(ZSTD_DecompressSequencesState* state, seq_t const sequence)
+{
+    size_t outIdx = state->outIdx;
+    if (state->seqsLeft == 1 && outIdx + WILDCOPY_OVERLENGTH <= state->outLimit && state->litPtr <= state->litLimit
+        && !ZSTD_maybeExecSequence(state->out, &outIdx, state->outLimit - WILDCOPY_OVERLENGTH, state->dictEnd, state->extDictSize,
+                                   &state->litPtr, state->litLimit, sequence)) {
+        state->outIdx = outIdx;
+        RETURN_ERROR_IF(state->litPtr > state->litEnd, corruption_detected, "try to read beyond literal buffer");
+    } else {
+        size_t const err = ZSTD_execSequenceExact(state->out, &state->outIdx, state->outEnd,
+                                                  state->dictEnd, state->extDictSize,
+                                                  &state->litPtr, state->litEnd, sequence);
+        assert(!ZSTD_FUZZ_CHECKS || !ZSTD_isError(err));
+        FORWARD_IF_ERROR(err, "");
+    }
+    ZSTD_FUZZ_CHECK_SEQUENCE(state, state->outIdx, sequence);
+    return 0;
+}
+
+/* The fast loop reads past the literals, and nothing follows literals that are stored in dst.
+ * So once fewer than ZSTD_LITBUFFER_SIZE of them remain, moves them to litBuffer, which pads them. */
+static void ZSTD_moveLiteralTail(ZSTD_DCtx* dctx, ZSTD_DecompressSequencesState* state)
+{
+    size_t remaining;
+    if (!state->litsInDst) return;
+    remaining = (size_t)(state->litEnd - state->litPtr);
+    if (remaining >= ZSTD_LITBUFFER_SIZE) return;
+    ZSTD_memcpy(dctx->litBuffer, state->litPtr, remaining);
+    ZSTD_memset(dctx->litBuffer + remaining, 0, WILDCOPY_OVERLENGTH);
+    state->litPtr = dctx->litBuffer;
+    state->litEnd = state->litPtr + remaining;
+    state->litsInDst = 0;
+}
+
+/* The fast phase of ZSTD_decompressSequences(): runs the fast loop for as long as it makes progress.
+ *
+ * In-dst literals constrain the output limit to the first unread literal. The gap
+ * shrinks by matchLength each sequence and stays nonnegative for a valid block.
+ * When the loop stops at that limit, the literals it consumed advance the limit,
+ * so the loop is run again, after the tail of the literals moves to litBuffer.
+ * Leaves the limits that it used in the state, even if the loop can't run, for ZSTD_execOneSequence().
+ * @return 0, or an error if the sequences read past the literals */
+DONT_VECTORIZE
+static size_t
+ZSTD_runFastPhase(ZSTD_DCtx* dctx, ZSTD_DecompressSequencesState* state, ZSTD_seqLoopFn seqLoop,
+                  int const queueDepth)
+{
+    for (;;) {
+        int const seqsLeft = state->seqsLeft;
+        size_t outLimitNow = state->outEnd;
+
+        ZSTD_moveLiteralTail(dctx, state);
+        if (state->litsInDst) {
+            outLimitNow = MIN(outLimitNow, (size_t)(state->litPtr - state->out));
+        }
+        state->outLimit = outLimitNow;
+        state->litLimit = state->litsInDst ? state->litEnd - ZSTD_LITBUFFER_SIZE : state->litEnd;
+
+        if (state->queued >= queueDepth || seqsLeft - state->queued < 2
+            || outLimitNow < state->outIdx + WILDCOPY_OVERLENGTH) {
+            return 0;
+        }
+        seqLoop(state);
+        /* Short literal runs can pass litEnd into the readable padding. */
+        RETURN_ERROR_IF(state->litPtr > state->litEnd, corruption_detected, "try to read beyond literal buffer");
+        if (state->seqsLeft == seqsLeft) return 0;
+    }
+}
+
+/* Decodes and executes the sequences of a block, then copies the last literals.
+ * Runs the fast loop whenever it can make progress. The last sequence, which the loop
+ * doesn't decode, takes the fast path if it is cheap and safe. ZSTD_execSequenceExact()
+ * executes the sequences that the loop declines, and the others.
+ * The regular and the prefetching loops share the queue of decoded sequences. */
+DONT_VECTORIZE
+static size_t
+ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
+                   const void* seqStart, size_t seqSize, int nbSeq,
+                   const ZSTD_longOffset_e isLongOffset, int const usePrefetch)
 {
     BYTE* const ostart = (BYTE*)dst;
     BYTE* const oend = (BYTE*)ZSTD_maybeNullPtrAdd(ostart, (ptrdiff_t)maxDstSize);
     BYTE* op = ostart;
     const BYTE* litPtr = dctx->litPtr;
-    const BYTE* litBufferEnd = dctx->litBufferEnd;
-    const BYTE* const prefixStart = (const BYTE*) (dctx->prefixStart);
-    const BYTE* const vBase = (const BYTE*) (dctx->virtualStart);
-    const BYTE* const dictEnd = (const BYTE*) (dctx->dictEnd);
-    DEBUGLOG(5, "ZSTD_decompressSequences_bodySplitLitBuffer (%i seqs)", nbSeq);
-
-    /* Literals are split between internal buffer & output buffer */
-    if (nbSeq) {
-        seqState_t seqState;
-        dctx->fseEntropy = 1;
-        { U32 i; for (i=0; i<ZSTD_REP_NUM; i++) seqState.prevOffset[i] = dctx->entropy.rep[i]; }
-        RETURN_ERROR_IF(
-            ERR_isError(BIT_initDStream(&seqState.DStream, seqStart, seqSize)),
-            corruption_detected, "");
-        ZSTD_initFseState(&seqState.stateLL, &seqState.DStream, dctx->LLTptr);
-        ZSTD_initFseState(&seqState.stateOffb, &seqState.DStream, dctx->OFTptr);
-        ZSTD_initFseState(&seqState.stateML, &seqState.DStream, dctx->MLTptr);
-        assert(dst != NULL);
-
-        ZSTD_STATIC_ASSERT(
-                BIT_DStream_unfinished < BIT_DStream_completed &&
-                BIT_DStream_endOfBuffer < BIT_DStream_completed &&
-                BIT_DStream_completed < BIT_DStream_overflow);
-
-        /* decompress without overrunning litPtr begins */
-        {   seq_t sequence = {0,0,0};  /* some static analyzer believe that @sequence is not initialized (it necessarily is, since for(;;) loop as at least one iteration) */
-            /* Align the decompression loop to 32 + 16 bytes.
-                *
-                * zstd compiled with gcc-9 on an Intel i9-9900k shows 10% decompression
-                * speed swings based on the alignment of the decompression loop. This
-                * performance swing is caused by parts of the decompression loop falling
-                * out of the DSB. The entire decompression loop should fit in the DSB,
-                * when it can't we get much worse performance. You can measure if you've
-                * hit the good case or the bad case with this perf command for some
-                * compressed file test.zst:
-                *
-                *   perf stat -e cycles -e instructions -e idq.all_dsb_cycles_any_uops \
-                *             -e idq.all_mite_cycles_any_uops -- ./zstd -tq test.zst
-                *
-                * If you see most cycles served out of the MITE you've hit the bad case.
-                * If you see most cycles served out of the DSB you've hit the good case.
-                * If it is pretty even then you may be in an okay case.
-                *
-                * This issue has been reproduced on the following CPUs:
-                *   - Kabylake: Macbook Pro (15-inch, 2019) 2.4 GHz Intel Core i9
-                *               Use Instruments->Counters to get DSB/MITE cycles.
-                *               I never got performance swings, but I was able to
-                *               go from the good case of mostly DSB to half of the
-                *               cycles served from MITE.
-                *   - Coffeelake: Intel i9-9900k
-                *   - Coffeelake: Intel i7-9700k
-                *
-                * I haven't been able to reproduce the instability or DSB misses on any
-                * of the following CPUS:
-                *   - Haswell
-                *   - Broadwell: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GH
-                *   - Skylake
-                *
-                * Alignment is done for each of the three major decompression loops:
-                *   - ZSTD_decompressSequences_bodySplitLitBuffer - presplit section of the literal buffer
-                *   - ZSTD_decompressSequences_bodySplitLitBuffer - postsplit section of the literal buffer
-                *   - ZSTD_decompressSequences_body
-                * Alignment choices are made to minimize large swings on bad cases and influence on performance
-                * from changes external to this code, rather than to overoptimize on the current commit.
-                *
-                * If you are seeing performance stability this script can help test.
-                * It tests on 4 commits in zstd where I saw performance change.
-                *
-                *   https://gist.github.com/terrelln/9889fc06a423fd5ca6e99351564473f4
-                */
-#if defined(__GNUC__) && defined(__x86_64__)
-            __asm__(".p2align 6");
-#  if __GNUC__ >= 7
-	    /* good for gcc-7, gcc-9, and gcc-11 */
-            __asm__("nop");
-            __asm__(".p2align 5");
-            __asm__("nop");
-            __asm__(".p2align 4");
-#    if __GNUC__ == 8 || __GNUC__ == 10
-	    /* good for gcc-8 and gcc-10 */
-            __asm__("nop");
-            __asm__(".p2align 3");
-#    endif
-#  endif
-#endif
-
-            /* Handle the initial state where litBuffer is currently split between dst and litExtraBuffer */
-            for ( ; nbSeq; nbSeq--) {
-                sequence = ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1);
-                if (litPtr + sequence.litLength > dctx->litBufferEnd) break;
-                {   size_t const oneSeqSize = ZSTD_execSequenceSplitLitBuffer(op, oend, litPtr + sequence.litLength - WILDCOPY_OVERLENGTH, sequence, &litPtr, litBufferEnd, prefixStart, vBase, dictEnd);
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-                    assert(!ZSTD_isError(oneSeqSize));
-                    ZSTD_assertValidSequence(dctx, op, oend, sequence, prefixStart, vBase);
-#endif
-                    if (UNLIKELY(ZSTD_isError(oneSeqSize)))
-                        return oneSeqSize;
-                    DEBUGLOG(6, "regenerated sequence size : %u", (U32)oneSeqSize);
-                    op += oneSeqSize;
-            }   }
-            DEBUGLOG(6, "reached: (litPtr + sequence.litLength > dctx->litBufferEnd)");
-
-            /* If there are more sequences, they will need to read literals from litExtraBuffer; copy over the remainder from dst and update litPtr and litEnd */
-            if (nbSeq > 0) {
-                const size_t leftoverLit = (size_t)(dctx->litBufferEnd - litPtr);
-                assert(dctx->litBufferEnd >= litPtr);
-                DEBUGLOG(6, "There are %i sequences left, and %zu/%zu literals left in buffer", nbSeq, leftoverLit, sequence.litLength);
-                if (leftoverLit) {
-                    RETURN_ERROR_IF(leftoverLit > (size_t)(oend - op), dstSize_tooSmall, "remaining lit must fit within dstBuffer");
-                    ZSTD_safecopyDstBeforeSrc(op, litPtr, leftoverLit);
-                    sequence.litLength -= leftoverLit;
-                    op += leftoverLit;
-                }
-                litPtr = dctx->litExtraBuffer;
-                litBufferEnd = dctx->litExtraBuffer + ZSTD_LITBUFFEREXTRASIZE;
-                dctx->litBufferLocation = ZSTD_not_in_dst;
-                {   size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litBufferEnd, prefixStart, vBase, dictEnd);
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-                    assert(!ZSTD_isError(oneSeqSize));
-                    ZSTD_assertValidSequence(dctx, op, oend, sequence, prefixStart, vBase);
-#endif
-                    if (UNLIKELY(ZSTD_isError(oneSeqSize)))
-                        return oneSeqSize;
-                    DEBUGLOG(6, "regenerated sequence size : %u", (U32)oneSeqSize);
-                    op += oneSeqSize;
-                }
-                nbSeq--;
-            }
-        }
-
-        if (nbSeq > 0) {
-            /* there is remaining lit from extra buffer */
-
-#if defined(__GNUC__) && defined(__x86_64__)
-            __asm__(".p2align 6");
-            __asm__("nop");
-#  if __GNUC__ != 7
-            /* worse for gcc-7 better for gcc-8, gcc-9, and gcc-10 and clang */
-            __asm__(".p2align 4");
-            __asm__("nop");
-            __asm__(".p2align 3");
-#  elif __GNUC__ >= 11
-            __asm__(".p2align 3");
-#  else
-            __asm__(".p2align 5");
-            __asm__("nop");
-            __asm__(".p2align 3");
-#  endif
-#endif
-
-            for ( ; nbSeq ; nbSeq--) {
-                seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1);
-                size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litBufferEnd, prefixStart, vBase, dictEnd);
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-                assert(!ZSTD_isError(oneSeqSize));
-                ZSTD_assertValidSequence(dctx, op, oend, sequence, prefixStart, vBase);
-#endif
-                if (UNLIKELY(ZSTD_isError(oneSeqSize)))
-                    return oneSeqSize;
-                DEBUGLOG(6, "regenerated sequence size : %u", (U32)oneSeqSize);
-                op += oneSeqSize;
-            }
-        }
-
-        /* check if reached exact end */
-        DEBUGLOG(5, "ZSTD_decompressSequences_bodySplitLitBuffer: after decode loop, remaining nbSeq : %i", nbSeq);
-        RETURN_ERROR_IF(nbSeq, corruption_detected, "");
-        DEBUGLOG(5, "bitStream : start=%p, ptr=%p, bitsConsumed=%u", seqState.DStream.start, seqState.DStream.ptr, seqState.DStream.bitsConsumed);
-        RETURN_ERROR_IF(!BIT_endOfDStream(&seqState.DStream), corruption_detected, "");
-        /* save reps for next block */
-        { U32 i; for (i=0; i<ZSTD_REP_NUM; i++) dctx->entropy.rep[i] = (U32)(seqState.prevOffset[i]); }
-    }
-
-    /* last literal segment */
-    if (dctx->litBufferLocation == ZSTD_split) {
-        /* split hasn't been reached yet, first get dst then copy litExtraBuffer */
-        size_t const lastLLSize = (size_t)(litBufferEnd - litPtr);
-        DEBUGLOG(6, "copy last literals from segment : %u", (U32)lastLLSize);
-        RETURN_ERROR_IF(lastLLSize > (size_t)(oend - op), dstSize_tooSmall, "");
-        if (op != NULL) {
-            ZSTD_memmove(op, litPtr, lastLLSize);
-            op += lastLLSize;
-        }
-        litPtr = dctx->litExtraBuffer;
-        litBufferEnd = dctx->litExtraBuffer + ZSTD_LITBUFFEREXTRASIZE;
-        dctx->litBufferLocation = ZSTD_not_in_dst;
-    }
-    /* copy last literals from internal buffer */
-    {   size_t const lastLLSize = (size_t)(litBufferEnd - litPtr);
-        DEBUGLOG(6, "copy last literals from internal buffer : %u", (U32)lastLLSize);
-        RETURN_ERROR_IF(lastLLSize > (size_t)(oend-op), dstSize_tooSmall, "");
-        if (op != NULL) {
-            ZSTD_memcpy(op, litPtr, lastLLSize);
-            op += lastLLSize;
-    }   }
-
-    DEBUGLOG(6, "decoded block of size %u bytes", (U32)(op - ostart));
-    return (size_t)(op - ostart);
-}
-
-FORCE_INLINE_TEMPLATE size_t
-DONT_VECTORIZE
-ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
-    void* dst, size_t maxDstSize,
-    const void* seqStart, size_t seqSize, int nbSeq,
-    const ZSTD_longOffset_e isLongOffset)
-{
-    BYTE* const ostart = (BYTE*)dst;
-    BYTE* const oend = (dctx->litBufferLocation == ZSTD_not_in_dst) ?
-                        (BYTE*)ZSTD_maybeNullPtrAdd(ostart, (ptrdiff_t)maxDstSize) :
-                        dctx->litBuffer;
-    BYTE* op = ostart;
-    const BYTE* litPtr = dctx->litPtr;
-    const BYTE* const litEnd = litPtr + dctx->litSize;
+    const BYTE* litEnd = litPtr + dctx->litSize;
     const BYTE* const prefixStart = (const BYTE*)(dctx->prefixStart);
-    const BYTE* const vBase = (const BYTE*)(dctx->virtualStart);
     const BYTE* const dictEnd = (const BYTE*)(dctx->dictEnd);
-    DEBUGLOG(5, "ZSTD_decompressSequences_body: nbSeq = %d", nbSeq);
+    DEBUGLOG(5, "ZSTD_decompressSequences: nbSeq = %d", nbSeq);
+
+    ZSTD_STATIC_ASSERT(ZSTD_LITBUFFER_SIZE >= 2 * WILDCOPY_OVERLENGTH);
+    assert((dctx->litBufferLocation != ZSTD_in_dst) || litEnd == oend);
 
     /* Regen sequences */
     if (nbSeq) {
-        seqState_t seqState;
+        ZSTD_DecompressSequencesState state;
+        int const cpu = ZSTD_DCtx_get_apxf(dctx) ? 2 : (ZSTD_USE_BMI2(ZSTD_DCtx_get_bmi2(dctx)) != 0);
+        ZSTD_seqLoopFn const seqLoop = ZSTD_seqLoops[usePrefetch != 0][cpu];
+        /* The number of decoded sequences that are queued before one is executed */
+        int const queueDepth = usePrefetch ? ZSTD_PREFETCH_DEPTH : 1;
+        size_t const prefixSize = (size_t)(ostart - prefixStart);
+        /* The index of the start of the output, and of its end */
+        size_t const outStart = prefixSize;
+        size_t const outLimit = (size_t)(oend - prefixStart);
+        size_t const extDictSize = dctx->extDictSize;
+
+        ZSTD_STATIC_ASSERT(sizeof(ptrdiff_t) <= sizeof(size_t));  /* so PTRDIFF_MAX < ZSTD_OUTPUT_LIMIT */
+        assert(dctx->litSize <= ZSTD_BLOCKSIZE_MAX);
+        assert(dst != NULL && prefixStart != NULL && prefixStart <= ostart);
+        assert(outStart <= outLimit && outLimit <= ZSTD_OUTPUT_LIMIT);
+
         dctx->fseEntropy = 1;
-        { U32 i; for (i = 0; i < ZSTD_REP_NUM; i++) seqState.prevOffset[i] = dctx->entropy.rep[i]; }
+        { U32 i; for (i = 0; i < ZSTD_REP_NUM; i++) state.seqState.prevOffset[i] = dctx->entropy.rep[i]; }
         RETURN_ERROR_IF(
-            ERR_isError(BIT_initDStream(&seqState.DStream, seqStart, seqSize)),
+            ERR_isError(BIT_initDStream(&state.seqState.DStream, seqStart, seqSize)),
             corruption_detected, "");
-        ZSTD_initFseState(&seqState.stateLL, &seqState.DStream, dctx->LLTptr);
-        ZSTD_initFseState(&seqState.stateOffb, &seqState.DStream, dctx->OFTptr);
-        ZSTD_initFseState(&seqState.stateML, &seqState.DStream, dctx->MLTptr);
-        assert(dst != NULL);
+        ZSTD_initFseState(&state.seqState.stateLL, &state.seqState.DStream, dctx->LLTptr);
+        ZSTD_initFseState(&state.seqState.stateOffb, &state.seqState.DStream, dctx->OFTptr);
+        ZSTD_initFseState(&state.seqState.stateML, &state.seqState.DStream, dctx->MLTptr);
 
-#if defined(__GNUC__) && defined(__x86_64__)
-            __asm__(".p2align 6");
-            __asm__("nop");
-#  if __GNUC__ >= 7
-            __asm__(".p2align 5");
-            __asm__("nop");
-            __asm__(".p2align 3");
-#  else
-            __asm__(".p2align 4");
-            __asm__("nop");
-            __asm__(".p2align 3");
-#  endif
+        /* Address prefixStart through the writable output pointer. */
+        state.out = ostart - outStart;
+        state.outIdx = outStart;
+        state.dictEnd = dictEnd;
+        state.extDictSize = extDictSize;
+        state.litPtr = litPtr;
+        state.litEnd = litEnd;
+        state.litsInDst = (dctx->litBufferLocation == ZSTD_in_dst);
+        state.head = 0;
+        state.queued = 0;
+        state.prefetchPos = outStart;
+        state.seqsLeft = nbSeq;
+        state.isLongOffset = isLongOffset;
+#if ZSTD_FUZZ_CHECKS
+        state.dctx = dctx;
 #endif
+        state.outEnd = outLimit;
 
-        for ( ; nbSeq ; nbSeq--) {
-            seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, nbSeq==1);
-            size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequence, &litPtr, litEnd, prefixStart, vBase, dictEnd);
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-            assert(!ZSTD_isError(oneSeqSize));
-            ZSTD_assertValidSequence(dctx, op, oend, sequence, prefixStart, vBase);
-#endif
-            if (UNLIKELY(ZSTD_isError(oneSeqSize)))
-                return oneSeqSize;
-            DEBUGLOG(6, "regenerated sequence size : %u", (U32)oneSeqSize);
-            op += oneSeqSize;
+        while (state.seqsLeft > 0) {
+            FORWARD_IF_ERROR(ZSTD_runFastPhase(dctx, &state, seqLoop, queueDepth), "");
+
+            /* Decode a sequence if the queue has room. The regular decoder executes it right away,
+             * as it queues only a sequence that the fast loop declined. */
+            if (state.seqsLeft > state.queued && state.queued < queueDepth) {
+                seq_t const next = ZSTD_decodeSequence(&state.seqState, isLongOffset, state.seqsLeft - state.queued == 1);
+                if (usePrefetch) {
+                    state.prefetchPos = ZSTD_prefetchMatch(state.prefetchPos, next, state.out, dictEnd);
+                }
+                if (queueDepth == 1) {
+                    FORWARD_IF_ERROR(ZSTD_execOneSequence(&state, next), "");
+                    --state.seqsLeft;
+                    continue;
+                }
+                state.queue[(state.head + state.queued) & (ZSTD_SEQ_QUEUE_SIZE - 1)] = next;
+                ++state.queued;
+            }
+            /* Execute the oldest queued sequence when the queue is full or holds the rest of the block. */
+            if (state.queued == queueDepth || state.queued == state.seqsLeft) {
+                FORWARD_IF_ERROR(ZSTD_execOneSequence(&state, state.queue[state.head]), "");
+                state.head = (state.head + 1) & (ZSTD_SEQ_QUEUE_SIZE - 1);
+                --state.queued;
+                --state.seqsLeft;
+            }
         }
 
         /* check if reached exact end */
-        assert(nbSeq == 0);
-        RETURN_ERROR_IF(!BIT_endOfDStream(&seqState.DStream), corruption_detected, "");
+        RETURN_ERROR_IF(!BIT_endOfDStream(&state.seqState.DStream), corruption_detected, "");
         /* save reps for next block */
-        { U32 i; for (i=0; i<ZSTD_REP_NUM; i++) dctx->entropy.rep[i] = (U32)(seqState.prevOffset[i]); }
+        { U32 i; for (i=0; i<ZSTD_REP_NUM; i++) dctx->entropy.rep[i] = (U32)(state.seqState.prevOffset[i]); }
+        op = state.out + state.outIdx;
+        litPtr = state.litPtr;
+        litEnd = state.litEnd;
     }
 
     /* last literal segment */
@@ -1815,7 +1795,8 @@ ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
         DEBUGLOG(6, "copy last literals : %u", (U32)lastLLSize);
         RETURN_ERROR_IF(lastLLSize > (size_t)(oend-op), dstSize_tooSmall, "");
         if (op != NULL) {
-            ZSTD_memcpy(op, litPtr, lastLLSize);
+            /* In-dst literals may overlap the destination. */
+            ZSTD_memmove(op, litPtr, lastLLSize);
             op += lastLLSize;
     }   }
 
@@ -1823,370 +1804,17 @@ ZSTD_decompressSequences_body(ZSTD_DCtx* dctx,
     return (size_t)(op - ostart);
 }
 
-static size_t
-ZSTD_decompressSequences_default(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
-                           const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequences_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-
-static size_t
-ZSTD_decompressSequencesSplitLitBuffer_default(ZSTD_DCtx* dctx,
-                                               void* dst, size_t maxDstSize,
-                                         const void* seqStart, size_t seqSize, int nbSeq,
-                                         const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequences_bodySplitLitBuffer(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG */
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
-
-FORCE_INLINE_TEMPLATE
-
-size_t ZSTD_prefetchMatch(size_t prefetchPos, seq_t const sequence,
-                   const BYTE* const prefixStart, const BYTE* const dictEnd)
-{
-    prefetchPos += sequence.litLength;
-    {   const BYTE* const matchBase = (sequence.offset > prefetchPos) ? dictEnd : prefixStart;
-        /* note : this operation can overflow when seq.offset is really too large, which can only happen when input is corrupted.
-         * No consequence though : memory address is only used for prefetching, not for dereferencing */
-        const BYTE* const match = (const BYTE*)ZSTD_wrappedPtrSub(ZSTD_wrappedPtrAdd(matchBase, (ptrdiff_t)prefetchPos), (ptrdiff_t)sequence.offset);
-        PREFETCH_L1(match); PREFETCH_L1(ZSTD_wrappedPtrAdd(match, CACHELINE_SIZE));   /* note : it's safe to invoke PREFETCH() on any memory address, including invalid ones */
-    }
-    return prefetchPos + sequence.matchLength;
-}
-
-/* This decoding function employs prefetching
- * to reduce latency impact of cache misses.
- * It's generally employed when block contains a significant portion of long-distance matches
- * or when coupled with a "cold" dictionary */
-FORCE_INLINE_TEMPLATE size_t
-ZSTD_decompressSequencesLong_body(
-                               ZSTD_DCtx* dctx,
-                               void* dst, size_t maxDstSize,
-                         const void* seqStart, size_t seqSize, int nbSeq,
-                         const ZSTD_longOffset_e isLongOffset)
-{
-    BYTE* const ostart = (BYTE*)dst;
-    BYTE* const oend = (dctx->litBufferLocation == ZSTD_in_dst) ?
-                        dctx->litBuffer :
-                        (BYTE*)ZSTD_maybeNullPtrAdd(ostart, (ptrdiff_t)maxDstSize);
-    BYTE* op = ostart;
-    const BYTE* litPtr = dctx->litPtr;
-    const BYTE* litBufferEnd = dctx->litBufferEnd;
-    const BYTE* const prefixStart = (const BYTE*) (dctx->prefixStart);
-    const BYTE* const dictStart = (const BYTE*) (dctx->virtualStart);
-    const BYTE* const dictEnd = (const BYTE*) (dctx->dictEnd);
-
-    /* Regen sequences */
-    if (nbSeq) {
-#define STORED_SEQS 8
-#define STORED_SEQS_MASK (STORED_SEQS-1)
-#define ADVANCED_SEQS STORED_SEQS
-        seq_t sequences[STORED_SEQS];
-        int const seqAdvance = MIN(nbSeq, ADVANCED_SEQS);
-        seqState_t seqState;
-        int seqNb;
-        size_t prefetchPos = (size_t)(op-prefixStart); /* track position relative to prefixStart */
-
-        dctx->fseEntropy = 1;
-        { int i; for (i=0; i<ZSTD_REP_NUM; i++) seqState.prevOffset[i] = dctx->entropy.rep[i]; }
-        assert(dst != NULL);
-        RETURN_ERROR_IF(
-            ERR_isError(BIT_initDStream(&seqState.DStream, seqStart, seqSize)),
-            corruption_detected, "");
-        ZSTD_initFseState(&seqState.stateLL, &seqState.DStream, dctx->LLTptr);
-        ZSTD_initFseState(&seqState.stateOffb, &seqState.DStream, dctx->OFTptr);
-        ZSTD_initFseState(&seqState.stateML, &seqState.DStream, dctx->MLTptr);
-
-        /* prepare in advance */
-        for (seqNb=0; seqNb<seqAdvance; seqNb++) {
-            seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, seqNb == nbSeq-1);
-            prefetchPos = ZSTD_prefetchMatch(prefetchPos, sequence, prefixStart, dictEnd);
-            sequences[seqNb] = sequence;
-        }
-
-        /* decompress without stomping litBuffer */
-        for (; seqNb < nbSeq; seqNb++) {
-            seq_t sequence = ZSTD_decodeSequence(&seqState, isLongOffset, seqNb == nbSeq-1);
-
-            if (dctx->litBufferLocation == ZSTD_split && litPtr + sequences[(seqNb - ADVANCED_SEQS) & STORED_SEQS_MASK].litLength > dctx->litBufferEnd) {
-                /* lit buffer is reaching split point, empty out the first buffer and transition to litExtraBuffer */
-                const size_t leftoverLit = (size_t)(dctx->litBufferEnd - litPtr);
-                assert(dctx->litBufferEnd >= litPtr);
-                if (leftoverLit) {
-                    RETURN_ERROR_IF(leftoverLit > (size_t)(oend - op), dstSize_tooSmall, "remaining lit must fit within dstBuffer");
-                    ZSTD_safecopyDstBeforeSrc(op, litPtr, leftoverLit);
-                    sequences[(seqNb - ADVANCED_SEQS) & STORED_SEQS_MASK].litLength -= leftoverLit;
-                    op += leftoverLit;
-                }
-                litPtr = dctx->litExtraBuffer;
-                litBufferEnd = dctx->litExtraBuffer + ZSTD_LITBUFFEREXTRASIZE;
-                dctx->litBufferLocation = ZSTD_not_in_dst;
-                {   size_t const oneSeqSize = ZSTD_execSequence(op, oend, sequences[(seqNb - ADVANCED_SEQS) & STORED_SEQS_MASK], &litPtr, litBufferEnd, prefixStart, dictStart, dictEnd);
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-                    assert(!ZSTD_isError(oneSeqSize));
-                    ZSTD_assertValidSequence(dctx, op, oend, sequences[(seqNb - ADVANCED_SEQS) & STORED_SEQS_MASK], prefixStart, dictStart);
-#endif
-                    if (ZSTD_isError(oneSeqSize)) return oneSeqSize;
-
-                    prefetchPos = ZSTD_prefetchMatch(prefetchPos, sequence, prefixStart, dictEnd);
-                    sequences[seqNb & STORED_SEQS_MASK] = sequence;
-                    op += oneSeqSize;
-            }   }
-            else
-            {
-                /* lit buffer is either wholly contained in first or second split, or not split at all*/
-                size_t const oneSeqSize = dctx->litBufferLocation == ZSTD_split ?
-                    ZSTD_execSequenceSplitLitBuffer(op, oend, litPtr + sequences[(seqNb - ADVANCED_SEQS) & STORED_SEQS_MASK].litLength - WILDCOPY_OVERLENGTH, sequences[(seqNb - ADVANCED_SEQS) & STORED_SEQS_MASK], &litPtr, litBufferEnd, prefixStart, dictStart, dictEnd) :
-                    ZSTD_execSequence(op, oend, sequences[(seqNb - ADVANCED_SEQS) & STORED_SEQS_MASK], &litPtr, litBufferEnd, prefixStart, dictStart, dictEnd);
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-                assert(!ZSTD_isError(oneSeqSize));
-                ZSTD_assertValidSequence(dctx, op, oend, sequences[(seqNb - ADVANCED_SEQS) & STORED_SEQS_MASK], prefixStart, dictStart);
-#endif
-                if (ZSTD_isError(oneSeqSize)) return oneSeqSize;
-
-                prefetchPos = ZSTD_prefetchMatch(prefetchPos, sequence, prefixStart, dictEnd);
-                sequences[seqNb & STORED_SEQS_MASK] = sequence;
-                op += oneSeqSize;
-            }
-        }
-        RETURN_ERROR_IF(!BIT_endOfDStream(&seqState.DStream), corruption_detected, "");
-
-        /* finish queue */
-        seqNb -= seqAdvance;
-        for ( ; seqNb<nbSeq ; seqNb++) {
-            seq_t *sequence = &(sequences[seqNb&STORED_SEQS_MASK]);
-            if (dctx->litBufferLocation == ZSTD_split && litPtr + sequence->litLength > dctx->litBufferEnd) {
-                const size_t leftoverLit = (size_t)(dctx->litBufferEnd - litPtr);
-                assert(dctx->litBufferEnd >= litPtr);
-                if (leftoverLit) {
-                    RETURN_ERROR_IF(leftoverLit > (size_t)(oend - op), dstSize_tooSmall, "remaining lit must fit within dstBuffer");
-                    ZSTD_safecopyDstBeforeSrc(op, litPtr, leftoverLit);
-                    sequence->litLength -= leftoverLit;
-                    op += leftoverLit;
-                }
-                litPtr = dctx->litExtraBuffer;
-                litBufferEnd = dctx->litExtraBuffer + ZSTD_LITBUFFEREXTRASIZE;
-                dctx->litBufferLocation = ZSTD_not_in_dst;
-                {   size_t const oneSeqSize = ZSTD_execSequence(op, oend, *sequence, &litPtr, litBufferEnd, prefixStart, dictStart, dictEnd);
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-                    assert(!ZSTD_isError(oneSeqSize));
-                    ZSTD_assertValidSequence(dctx, op, oend, sequences[seqNb&STORED_SEQS_MASK], prefixStart, dictStart);
-#endif
-                    if (ZSTD_isError(oneSeqSize)) return oneSeqSize;
-                    op += oneSeqSize;
-                }
-            }
-            else
-            {
-                size_t const oneSeqSize = dctx->litBufferLocation == ZSTD_split ?
-                    ZSTD_execSequenceSplitLitBuffer(op, oend, litPtr + sequence->litLength - WILDCOPY_OVERLENGTH, *sequence, &litPtr, litBufferEnd, prefixStart, dictStart, dictEnd) :
-                    ZSTD_execSequence(op, oend, *sequence, &litPtr, litBufferEnd, prefixStart, dictStart, dictEnd);
-#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION) && defined(FUZZING_ASSERT_VALID_SEQUENCE)
-                assert(!ZSTD_isError(oneSeqSize));
-                ZSTD_assertValidSequence(dctx, op, oend, sequences[seqNb&STORED_SEQS_MASK], prefixStart, dictStart);
-#endif
-                if (ZSTD_isError(oneSeqSize)) return oneSeqSize;
-                op += oneSeqSize;
-            }
-        }
-
-        /* save reps for next block */
-        { U32 i; for (i=0; i<ZSTD_REP_NUM; i++) dctx->entropy.rep[i] = (U32)(seqState.prevOffset[i]); }
-    }
-
-    /* last literal segment */
-    if (dctx->litBufferLocation == ZSTD_split) { /* first deplete literal buffer in dst, then copy litExtraBuffer */
-        size_t const lastLLSize = (size_t)(litBufferEnd - litPtr);
-        assert(litBufferEnd >= litPtr);
-        RETURN_ERROR_IF(lastLLSize > (size_t)(oend - op), dstSize_tooSmall, "");
-        if (op != NULL) {
-            ZSTD_memmove(op, litPtr, lastLLSize);
-            op += lastLLSize;
-        }
-        litPtr = dctx->litExtraBuffer;
-        litBufferEnd = dctx->litExtraBuffer + ZSTD_LITBUFFEREXTRASIZE;
-    }
-    {   size_t const lastLLSize = (size_t)(litBufferEnd - litPtr);
-        assert(litBufferEnd >= litPtr);
-        RETURN_ERROR_IF(lastLLSize > (size_t)(oend-op), dstSize_tooSmall, "");
-        if (op != NULL) {
-            ZSTD_memmove(op, litPtr, lastLLSize);
-            op += lastLLSize;
-        }
-    }
-
-    return (size_t)(op - ostart);
-}
-
-static size_t
-ZSTD_decompressSequencesLong_default(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
-                           const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequencesLong_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT */
-
-
-
-#if DYNAMIC_BMI2
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
-static BMI2_TARGET_ATTRIBUTE size_t
-DONT_VECTORIZE
-ZSTD_decompressSequences_bmi2(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
-                           const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequences_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-static BMI2_TARGET_ATTRIBUTE size_t
-DONT_VECTORIZE
-ZSTD_decompressSequencesSplitLitBuffer_bmi2(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
-                           const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequences_bodySplitLitBuffer(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG */
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
-static BMI2_TARGET_ATTRIBUTE size_t
-ZSTD_decompressSequencesLong_bmi2(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
-                           const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequencesLong_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT */
-
-#else
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
-#define ZSTD_decompressSequences_bmi2 ZSTD_decompressSequences_default
-#define ZSTD_decompressSequencesSplitLitBuffer_bmi2 ZSTD_decompressSequencesSplitLitBuffer_default
-#endif
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
-#define ZSTD_decompressSequencesLong_bmi2 ZSTD_decompressSequencesLong_default
-#endif
-
-#endif /* DYNAMIC_BMI2 */
-
-#if DYNAMIC_APXF
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
-static APXF_TARGET_ATTRIBUTE size_t
-DONT_VECTORIZE
-ZSTD_decompressSequences_apxf(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
-                           const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequences_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-static APXF_TARGET_ATTRIBUTE size_t
-DONT_VECTORIZE
-ZSTD_decompressSequencesSplitLitBuffer_apxf(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
-                           const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequences_bodySplitLitBuffer(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG */
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
-static APXF_TARGET_ATTRIBUTE size_t
-ZSTD_decompressSequencesLong_apxf(ZSTD_DCtx* dctx,
-                                 void* dst, size_t maxDstSize,
-                           const void* seqStart, size_t seqSize, int nbSeq,
-                           const ZSTD_longOffset_e isLongOffset)
-{
-    return ZSTD_decompressSequencesLong_body(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT */
-
-#endif /* DYNAMIC_APXF */
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
-static size_t
-ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
-                   const void* seqStart, size_t seqSize, int nbSeq,
-                   const ZSTD_longOffset_e isLongOffset)
-{
-    DEBUGLOG(5, "ZSTD_decompressSequences");
-#if DYNAMIC_APXF
-    if (ZSTD_DCtx_get_apxf(dctx)) {
-        return ZSTD_decompressSequences_apxf(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-    }
-#endif
-    if (ZSTD_USE_BMI2(ZSTD_DCtx_get_bmi2(dctx))) {
-        return ZSTD_decompressSequences_bmi2(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-    }
-    return ZSTD_decompressSequences_default(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-static size_t
-ZSTD_decompressSequencesSplitLitBuffer(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
-                                 const void* seqStart, size_t seqSize, int nbSeq,
-                                 const ZSTD_longOffset_e isLongOffset)
-{
-    DEBUGLOG(5, "ZSTD_decompressSequencesSplitLitBuffer");
-#if DYNAMIC_APXF
-    if (ZSTD_DCtx_get_apxf(dctx)) {
-        return ZSTD_decompressSequencesSplitLitBuffer_apxf(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-    }
-#endif
-    if (ZSTD_USE_BMI2(ZSTD_DCtx_get_bmi2(dctx))) {
-        return ZSTD_decompressSequencesSplitLitBuffer_bmi2(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-    }
-    return ZSTD_decompressSequencesSplitLitBuffer_default(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG */
-
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
-/* ZSTD_decompressSequencesLong() :
- * decompression function triggered when a minimum share of offsets is considered "long",
- * aka out of cache.
- * note : "long" definition seems overloaded here, sometimes meaning "wider than bitstream register", and sometimes meaning "farther than memory cache distance".
- * This function will try to mitigate main memory latency through the use of prefetching */
-static size_t
-ZSTD_decompressSequencesLong(ZSTD_DCtx* dctx,
-                             void* dst, size_t maxDstSize,
-                             const void* seqStart, size_t seqSize, int nbSeq,
-                             const ZSTD_longOffset_e isLongOffset)
-{
-    DEBUGLOG(5, "ZSTD_decompressSequencesLong");
-#if DYNAMIC_APXF
-    if (ZSTD_DCtx_get_apxf(dctx)) {
-        return ZSTD_decompressSequencesLong_apxf(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-    }
-#endif
-    if (ZSTD_USE_BMI2(ZSTD_DCtx_get_bmi2(dctx))) {
-        return ZSTD_decompressSequencesLong_bmi2(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-    }
-  return ZSTD_decompressSequencesLong_default(dctx, dst, maxDstSize, seqStart, seqSize, nbSeq, isLongOffset);
-}
-#endif /* ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT */
-
-
 /**
  * @returns The total size of the history referenceable by zstd, including
  * both the prefix and the extDict. At @p op any offset larger than this
  * is invalid.
  */
-static size_t ZSTD_totalHistorySize(void* curPtr, const void* virtualStart)
+static size_t ZSTD_totalHistorySize(const ZSTD_DCtx* dctx, const void* dst, size_t blockSizeMax)
 {
-    return (size_t)ZSTD_wrappedPtrDiff((const BYTE*)curPtr, (const BYTE*)virtualStart);
+    /* With no room, dst may be unrelated to prefixStart: only the extDict is referenceable.
+     * The prefix and extDict are separate objects, so their sizes are added as size_t. */
+    size_t const prefixSize = blockSizeMax == 0 ? 0 : ZSTD_segmentSize(dst, dctx->prefixStart) + blockSizeMax;
+    return prefixSize + dctx->extDictSize;
 }
 
 typedef struct {
@@ -2256,7 +1884,7 @@ static size_t ZSTD_maxShortOffset(void)
 size_t
 ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
                               void* dst, size_t dstCapacity,
-                        const void* src, size_t srcSize, const streaming_operation streaming)
+                        const void* src, size_t srcSize)
 {   /* blockType == blockCompressed */
     const BYTE* ip = (const BYTE*)src;
     DEBUGLOG(5, "ZSTD_decompressBlock_internal (cSize : %u)", (unsigned)srcSize);
@@ -2272,7 +1900,7 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
     RETURN_ERROR_IF(srcSize > ZSTD_blockSizeMax(dctx), srcSize_wrong, "");
 
     /* Decode literals section */
-    {   size_t const litCSize = ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity, streaming);
+    {   size_t const litCSize = ZSTD_decodeLiteralsBlock(dctx, src, srcSize, dst, dstCapacity);
         DEBUGLOG(5, "ZSTD_decodeLiteralsBlock : cSize=%u, nbLiterals=%zu", (U32)litCSize, dctx->litSize);
         if (ZSTD_isError(litCSize)) return litCSize;
         ip += litCSize;
@@ -2285,7 +1913,7 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
          * Additionally, take the min with dstCapacity to ensure that the totalHistorySize fits in a size_t.
          */
         size_t const blockSizeMax = MIN(dstCapacity, ZSTD_blockSizeMax(dctx));
-        size_t const totalHistorySize = ZSTD_totalHistorySize(ZSTD_maybeNullPtrAdd(dst, (ptrdiff_t)blockSizeMax), (BYTE const*)dctx->virtualStart);
+        size_t const totalHistorySize = ZSTD_totalHistorySize(dctx, dst, blockSizeMax);
         /* isLongOffset must be true if there are long offsets.
          * Offsets are long if they are larger than ZSTD_maxShortOffset().
          * We don't expect that to be the case in 64-bit mode.
@@ -2342,50 +1970,35 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
 
         dctx->ddictIsCold = 0;
 
-#if !defined(ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT) && \
-    !defined(ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG)
-        if (usePrefetchDecoder) {
-#else
-        (void)usePrefetchDecoder;
-        {
+#if defined(ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT)
+        usePrefetchDecoder = 0;
 #endif
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
-            return ZSTD_decompressSequencesLong(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
-#endif
-        }
-
-#ifndef ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG
-        /* else */
-        if (dctx->litBufferLocation == ZSTD_split)
-            return ZSTD_decompressSequencesSplitLitBuffer(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
-        else
-            return ZSTD_decompressSequences(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset);
-#endif
+        return ZSTD_decompressSequences(dctx, dst, dstCapacity, ip, srcSize, nbSeq, isLongOffset, usePrefetchDecoder);
     }
 }
 
 
-ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
 void ZSTD_checkContinuity(ZSTD_DCtx* dctx, const void* dst, size_t dstSize)
 {
     if (dst != dctx->previousDstEnd && dstSize > 0) {   /* not contiguous */
+        /* The old prefix becomes the extDict. */
+        size_t const prefixSize = ZSTD_segmentSize(dctx->previousDstEnd, dctx->prefixStart);
         dctx->dictEnd = dctx->previousDstEnd;
-        dctx->virtualStart = (const char*)dst - ((const char*)(dctx->previousDstEnd) - (const char*)(dctx->prefixStart));
+        dctx->extDictSize = prefixSize;
         dctx->prefixStart = dst;
         dctx->previousDstEnd = dst;
     }
     /* The external dictionary and current prefix share the frame window.
-     * As the prefix grows after a wrap, retaining a full external window
-     * could let corrupt offsets alias the destination and expose stale literals.
+     * After a wrap the extDict can alias dst, so the prefix or in-dst literals overwrite it.
+     * Retaining a full extDictSize could let corrupt offsets read those overwritten bytes.
      * decodedSize > 0 ensures the frame header has initialized windowSize.
      * Only kicks in after decoding windowSize bytes because the entire dictionary is
      * valid as long as a single byte of the dictionary is in the window.
      */
     if (dstSize > 0 && dctx->isFrameDecompression && dctx->decodedSize > 0 && dctx->decodedSize >= dctx->fParams.windowSize) {
-        size_t const prefixSize = (size_t)((const char*)dctx->previousDstEnd - (const char*)dctx->prefixStart);
-        size_t const extDictSize = (size_t)((const char*)dctx->prefixStart - (const char*)dctx->virtualStart);
+        size_t const prefixSize = ZSTD_segmentSize(dctx->previousDstEnd, dctx->prefixStart);
         U64 const maxExtDictSize = prefixSize < dctx->fParams.windowSize ? dctx->fParams.windowSize - prefixSize : 0;
-        dctx->virtualStart = (const char*)dctx->prefixStart - (size_t)MIN((U64)extDictSize, maxExtDictSize);
+        dctx->extDictSize = (size_t)MIN((U64)dctx->extDictSize, maxExtDictSize);
     }
 }
 
@@ -2397,7 +2010,7 @@ size_t ZSTD_decompressBlock_deprecated(ZSTD_DCtx* dctx,
     size_t dSize;
     dctx->isFrameDecompression = 0;
     ZSTD_checkContinuity(dctx, dst, dstCapacity);
-    dSize = ZSTD_decompressBlock_internal(dctx, dst, dstCapacity, src, srcSize, not_streaming);
+    dSize = ZSTD_decompressBlock_internal(dctx, dst, dstCapacity, src, srcSize);
     FORWARD_IF_ERROR(dSize, "");
     /* No output means no new history; dst may be NULL. */
     if (dSize != 0)
