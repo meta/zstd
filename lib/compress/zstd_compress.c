@@ -1805,6 +1805,7 @@ size_t ZSTD_estimateCCtxSize_usingCCtxParams(const ZSTD_CCtx_params* params)
                                                                                &cParams);
 
     RETURN_ERROR_IF(params->nbWorkers > 0, GENERIC, "Estimate CCtx size is supported for single-threaded compression only.");
+    ldmParams.enableLdm = ZSTD_resolveEnableLdm(ldmParams.enableLdm, &cParams);
     if (ldmParams.enableLdm == ZSTD_ps_enable) {
         ZSTD_ldm_adjustParameters(&ldmParams, &cParams);
     }
@@ -1872,6 +1873,7 @@ size_t ZSTD_estimateCStreamSize_usingCCtxParams(const ZSTD_CCtx_params* params)
                 : 0;
         ZSTD_ParamSwitch_e const useRowMatchFinder = ZSTD_resolveRowMatchFinderMode(params->useRowMatchFinder, &params->cParams);
 
+        ldmParams.enableLdm = ZSTD_resolveEnableLdm(ldmParams.enableLdm, &cParams);
         if (ldmParams.enableLdm == ZSTD_ps_enable) {
             ZSTD_ldm_adjustParameters(&ldmParams, &cParams);
         }
