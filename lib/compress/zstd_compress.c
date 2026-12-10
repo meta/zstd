@@ -7379,21 +7379,21 @@ size_t convertSequences_noRepcodes(SeqDef* dstSeqs, const ZSTD_Sequence* inSeqs,
     ZSTD_STATIC_ASSERT(offsetof(SeqDef, offBase) == 0);
     ZSTD_STATIC_ASSERT(offsetof(SeqDef, litLength) == 4);
     ZSTD_STATIC_ASSERT(offsetof(SeqDef, mlBase) == 6);
-    
+
     for (size_t i = 0; i < nbSequences; i += vl) {
 
-        vl = __riscv_vsetvl_e32m2(nbSequences-i);       
+        vl = __riscv_vsetvl_e32m2(nbSequences-i);
         {
             // Loading structure member variables
             vuint32m2x4_t v_tuple = __riscv_vlseg4e32_v_u32m2x4(
-                (const aliased_u32*)((const void*)&inSeqs[i]), 
+                (const aliased_u32*)((const void*)&inSeqs[i]),
                 vl
             );
             vuint32m2_t v_offset = __riscv_vget_v_u32m2x4_u32m2(v_tuple, 0);
             vuint32m2_t v_lit = __riscv_vget_v_u32m2x4_u32m2(v_tuple, 1);
             vuint32m2_t v_match = __riscv_vget_v_u32m2x4_u32m2(v_tuple, 2);
             // offset + ZSTD_REP_NUM
-            vuint32m2_t v_offBase = __riscv_vadd_vx_u32m2(v_offset, ZSTD_REP_NUM, vl); 
+            vuint32m2_t v_offBase = __riscv_vadd_vx_u32m2(v_offset, ZSTD_REP_NUM, vl);
             // Check for integer overflow
             // Cast to a 16-bit variable
             vbool16_t lit_overflow = __riscv_vmsgtu_vx_u32m2_b16(v_lit, 65535, vl);
@@ -7406,7 +7406,7 @@ size_t convertSequences_noRepcodes(SeqDef* dstSeqs, const ZSTD_Sequence* inSeqs,
             // The lower 16 bits contain litLength, and the upper 16 bits contain mlBase
             vuint32m2_t v_lit_ml_combined = __riscv_vsll_vx_u32m2(
                 __riscv_vwcvtu_x_x_v_u32m2(v_ml_clamped, vl), // Convert matchLength to 32-bit
-                16, 
+                16,
                 vl
             );
             v_lit_ml_combined = __riscv_vor_vv_u32m2(
@@ -7418,13 +7418,13 @@ size_t convertSequences_noRepcodes(SeqDef* dstSeqs, const ZSTD_Sequence* inSeqs,
                 // Create a vector of SeqDef structures
                 // Store the offBase, litLength, and mlBase in a vector of SeqDef
                 vuint32m2x2_t store_data = __riscv_vcreate_v_u32m2x2(
-                    v_offBase,          
-                    v_lit_ml_combined   
+                    v_offBase,
+                    v_lit_ml_combined
                 );
                 __riscv_vsseg2e32_v_u32m2x2(
-                    (aliased_u32*)((void*)&dstSeqs[i]), 
-                    store_data,             
-                    vl                      
+                    (aliased_u32*)((void*)&dstSeqs[i]),
+                    store_data,
+                    vl
                 );
             }
             {
@@ -7891,17 +7891,17 @@ BlockSummary ZSTD_get1BlockSummary(const ZSTD_Sequence* seqs, size_t nbSeqs)
     size_t totalMatchSize = 0;
     size_t litSize = 0;
     size_t i = 0;
-    int found_terminator = 0; 
+    int found_terminator = 0;
     size_t vl_max = __riscv_vsetvlmax_e32m1();
     typedef uint32_t __attribute__((may_alias)) aliased_u32;
     vuint32m1_t v_lit_sum = __riscv_vmv_v_x_u32m1(0, vl_max);
     vuint32m1_t v_match_sum = __riscv_vmv_v_x_u32m1(0, vl_max);
 
     for (; i  < nbSeqs; ) {
-        size_t vl = __riscv_vsetvl_e32m2(nbSeqs - i); 
+        size_t vl = __riscv_vsetvl_e32m2(nbSeqs - i);
 
         vuint32m2x4_t v_tuple = __riscv_vlseg4e32_v_u32m2x4(
-            (const aliased_u32*)((const void*)&seqs[i]), 
+            (const aliased_u32*)((const void*)&seqs[i]),
             vl
         );
         vuint32m2_t v_lit = __riscv_vget_v_u32m2x4_u32m2(v_tuple, 1);
@@ -7912,16 +7912,16 @@ BlockSummary ZSTD_get1BlockSummary(const ZSTD_Sequence* seqs, size_t nbSeqs)
         int first_zero = __riscv_vfirst_m_b16(mask, vl);
 
         if (first_zero >= 0) {
-            // Find the first zero byte and set the effective length to that index + 1 to 
+            // Find the first zero byte and set the effective length to that index + 1 to
             // recompute the cumulative vector length of literals and matches
             vl = first_zero + 1;
-            
+
             // recompute the cumulative vector length of literals and matches
             v_lit_sum = __riscv_vredsum_vs_u32m2_u32m1(__riscv_vslidedown_vx_u32m2(v_lit, 0, vl), v_lit_sum, vl);
             v_match_sum = __riscv_vredsum_vs_u32m2_u32m1(__riscv_vslidedown_vx_u32m2(v_match, 0, vl), v_match_sum, vl);
 
             i += vl;
-            found_terminator = 1; 
+            found_terminator = 1;
             assert(seqs[i - 1].offset == 0);
             break;
         } else {

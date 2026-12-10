@@ -1,12 +1,12 @@
 /**
  * \file simple.c
  * Simple standalone example of using the single-file \c zstddeclib.
- * 
+ *
  * \note In this simple example we include the amalgamated source and compile
  * just this single file, but we could equally (and more conventionally)
  * include \c zstd.h and compile both this file and \c zstddeclib.c (the
  * resulting binaries differ slightly in size but perform the same).
- * 
+ *
  * \author Carl Woffenden, Numfum GmbH (released under a CC0 license)
  */
 

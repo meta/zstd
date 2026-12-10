@@ -1012,10 +1012,10 @@ static void ZSTDMT_releaseAllJobResources(ZSTDMT_CCtx* mtctx)
             /* Copy the mutex/cond out */
             ZSTD_pthread_mutex_t const mutex = mtctx->jobs[jobID].job_mutex;
             ZSTD_pthread_cond_t const cond = mtctx->jobs[jobID].job_cond;
-            
+
             DEBUGLOG(4, "job%02u: release dst address %08X", jobID, (U32)(size_t)mtctx->jobs[jobID].dstBuff.start);
             ZSTDMT_releaseBuffer(mtctx->bufPool, mtctx->jobs[jobID].dstBuff);
-            
+
             /* Clear the job description, but keep the mutex/cond */
             ZSTD_memset(&mtctx->jobs[jobID], 0, sizeof(mtctx->jobs[jobID]));
             mtctx->jobs[jobID].job_mutex = mutex;
