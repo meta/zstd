@@ -2541,7 +2541,8 @@ static size_t ZSTD_resetCCtx_byCopyingCDict(ZSTD_CCtx* cctx,
         ZSTD_MatchState_t* dstMatchState = &cctx->blockState.matchState;
         dstMatchState->window       = srcMatchState->window;
         dstMatchState->nextToUpdate = srcMatchState->nextToUpdate;
-        dstMatchState->loadedDictEnd= srcMatchState->loadedDictEnd;
+        /* with forceWindow, the dictionary is only reachable within the window */
+        dstMatchState->loadedDictEnd= params.forceWindow ? 0 : srcMatchState->loadedDictEnd;
     }
 
     cctx->dictID = cdict->dictID;
