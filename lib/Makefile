@@ -145,13 +145,15 @@ LIBZSTD = libzstd.$(SHARED_EXT_VER)
 .PHONY: $(LIBZSTD)  # must be run every time
 $(LIBZSTD): CPPFLAGS += $(CPPFLAGS_DYNLIB)
 $(LIBZSTD): CFLAGS   += -fPIC -fvisibility=hidden
-$(LIBZSTD): LDFLAGS  += -shared $(LDFLAGS_DYNLIB)
+ifndef ALREADY_APPENDED_DYNLIB_LDFLAGS
+$(LIBZSTD): override LDFLAGS += -shared $(LDFLAGS_DYNLIB)
+endif
 
 ifndef BUILD_DIR
 # determine BUILD_DIR from compilation flags
 
 $(LIBZSTD):
-	$(SET_CACHE_DIRECTORY)
+	$(SET_CACHE_DIRECTORY) ALREADY_APPENDED_DYNLIB_LDFLAGS=1
 
 else
 # BUILD_DIR is defined
@@ -247,7 +249,7 @@ $(DEPFILES):
 ZSTDMT_FILES = zstdmt_compress.c
 ZSTD_NOMT_FILES = $(filter-out $(ZSTDMT_FILES),$(notdir $(ZSTD_FILES)))
 libzstd-nomt: CFLAGS += -fPIC -fvisibility=hidden
-libzstd-nomt: LDFLAGS += -shared
+libzstd-nomt: override LDFLAGS += -shared
 libzstd-nomt: $(ZSTD_NOMT_FILES)
 	@echo compiling single-thread dynamic library $(LIBVER)
 	@echo files : $(ZSTD_NOMT_FILES)
