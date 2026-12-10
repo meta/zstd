@@ -428,11 +428,9 @@ ZSTDLIB_API size_t     ZSTD_freeCCtx(ZSTD_CCtx* cctx);  /* compatible with NULL 
 
 /*! ZSTD_compressCCtx() :
  *  Same as ZSTD_compress(), using an explicit ZSTD_CCtx.
- *  Important : in order to mirror `ZSTD_compress()` behavior,
- *  this function compresses at the requested compression level,
- *  __ignoring any other advanced parameter__ .
- *  If any advanced parameter was set using the advanced API,
- *  they will all be reset. Only @compressionLevel remains.
+ *  This call uses @compressionLevel and ignores any advanced parameters
+ *  or dictionary configured on @cctx. That configuration remains available
+ *  to later calls to the advanced compression API.
  */
 ZSTDLIB_API size_t ZSTD_compressCCtx(ZSTD_CCtx* cctx,
                                      void* dst, size_t dstCapacity,
@@ -1258,7 +1256,7 @@ ZSTDLIB_API unsigned ZSTD_getDictID_fromFrame(const void* src, size_t srcSize);
 
 
 /*! ZSTD_CCtx_loadDictionary() : Requires v1.4.0+
- *  Create an internal CDict from `dict` buffer.
+ *  Load `dict` for compression with this context.
  *  Decompression will have to use same dictionary.
  * @result : 0, or an error code (which can be tested with ZSTD_isError()).
  *  Special: Loading a NULL (or 0-size) dictionary invalidates previous dictionary,
@@ -1266,10 +1264,11 @@ ZSTDLIB_API unsigned ZSTD_getDictID_fromFrame(const void* src, size_t srcSize);
  *  Note 1 : Dictionary is sticky, it will be used for all future compressed frames,
  *           until parameters are reset, a new dictionary is loaded, or the dictionary
  *           is explicitly invalidated by loading a NULL dictionary.
- *  Note 2 : Loading a dictionary involves building tables.
- *           It's also a CPU consuming operation, with non-negligible impact on latency.
- *           Tables are dependent on compression parameters, and for this reason,
- *           compression parameters can no longer be changed after loading a dictionary.
+ *  Note 2 : The first compression that uses the dictionary builds its tables,
+ *           which can add latency. Set compression parameters any time before then.
+ *           When a later frame reuses those tables, the parameters used to build
+ *           them can supersede newer settings (see ZSTD_CCtx_refCDict()).
+ *           Reload the dictionary to build its tables with the new parameters.
  *  Note 3 :`dict` content will be copied internally.
  *           Use experimental ZSTD_CCtx_loadDictionary_byReference() to reference content instead.
  *           In such a case, dictionary buffer must outlive its users.
