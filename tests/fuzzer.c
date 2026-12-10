@@ -5950,6 +5950,36 @@ static int basicUnitTests(U32 const seed, double compressibility)
                 ZSTD_freeCCtxParams(params);
             }
             DISPLAYLEVEL(3, "OK \n");
+
+            DISPLAYLEVEL(3, "test%3i : stream compress with ZSTD_estimateCStreamSize_usingCCtxParams() and the row match finder : ", testNb++);
+            {   /* Level 5 resolves ZSTD_c_useRowMatchFinder to enabled. With a
+                 * minimal chainLog, its tag table is larger than the chain table it
+                 * replaces, so the estimate must resolve the mode from the final cParams. */
+                ZSTD_CCtx_params* const params = ZSTD_createCCtxParams();
+                size_t const srcSize = 128 KB;
+                size_t cstreamSize;
+                void* cstreamBuffer;
+                ZSTD_CCtx* cstream;
+                CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_compressionLevel, 5));
+                CHECK_Z(ZSTD_CCtxParams_setParameter(params, ZSTD_c_chainLog, ZSTD_CHAINLOG_MIN));
+                CHECK_VAR(cstreamSize, ZSTD_estimateCStreamSize_usingCCtxParams(params));
+                cstreamBuffer = malloc(cstreamSize);
+                if (cstreamBuffer == NULL) goto _output_error;
+                cstream = ZSTD_initStaticCStream(cstreamBuffer, cstreamSize);
+                if (cstream == NULL) goto _output_error;
+                CHECK_Z(ZSTD_CCtx_setParametersUsingCCtxParams(cstream, params));
+                {   ZSTD_outBuffer out = { compressedBuffer, compressedBufferSize, 0 };
+                    ZSTD_inBuffer in = { CNBuffer, srcSize, 0 };
+                    CHECK_Z(ZSTD_compressStream2(cstream, &out, &in, ZSTD_e_continue));
+                    CHECK_EQ(ZSTD_compressStream2(cstream, &out, &in, ZSTD_e_end), 0);
+                    cSize = out.pos;
+                }
+                CHECK_EQ(ZSTD_decompressDCtx(staticDCtx, decodedBuffer, CNBuffSize, compressedBuffer, cSize), srcSize);
+                CHECK_EQ(memcmp(decodedBuffer, CNBuffer, srcSize), 0);
+                free(cstreamBuffer);
+                ZSTD_freeCCtxParams(params);
+            }
+            DISPLAYLEVEL(3, "OK \n");
         }
         free(staticCCtxBuffer);
         free(staticDCtxBuffer);
