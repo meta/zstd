@@ -1403,6 +1403,7 @@ size_t ZSTD_CCtx_refPrefix_advanced(
  *  Also dumps dictionary */
 size_t ZSTD_CCtx_reset(ZSTD_CCtx* cctx, ZSTD_ResetDirective reset)
 {
+    assert(cctx != NULL);
     if ( (reset == ZSTD_reset_session_only)
       || (reset == ZSTD_reset_session_and_parameters) ) {
 #ifdef ZSTD_MULTITHREAD
@@ -5454,14 +5455,15 @@ size_t ZSTD_compress_advanced_internal(
 {
     size_t cSize;
     DEBUGLOG(4, "ZSTD_compress_advanced_internal (srcSize:%u)", (unsigned)srcSize);
-    if (cctx != NULL) ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
+    assert(cctx != NULL);
+    ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
     cSize = ZSTD_compressBegin_internal(cctx,
                          dict, dictSize, ZSTD_dct_auto, ZSTD_dtlm_fast, NULL,
                          params, srcSize, ZSTDb_not_buffered);
     if (!ZSTD_isError(cSize)) {
         cSize = ZSTD_compressEnd_public(cctx, dst, dstCapacity, src, srcSize);
     }
-    if (cctx != NULL) cctx->pledgedSrcSizePlusOne = 0;
+    cctx->pledgedSrcSizePlusOne = 0;
     return cSize;
 }
 
@@ -5926,12 +5928,13 @@ static size_t ZSTD_compress_usingCDict_internal(ZSTD_CCtx* cctx,
                                 const ZSTD_CDict* cdict, ZSTD_frameParameters fParams)
 {
     size_t cSize;
-    if (cctx != NULL) ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
+    assert(cctx != NULL);
+    ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
     cSize = ZSTD_compressBegin_usingCDict_internal(cctx, cdict, fParams, srcSize); /* will check if cdict != NULL */
     if (!ZSTD_isError(cSize)) {
         cSize = ZSTD_compressEnd_public(cctx, dst, dstCapacity, src, srcSize);
     }
-    if (cctx != NULL) cctx->pledgedSrcSizePlusOne = 0;
+    cctx->pledgedSrcSizePlusOne = 0;
     return cSize;
 }
 
