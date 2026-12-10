@@ -1906,6 +1906,12 @@ FIO_compressZstdFrame(FIO_ctx_t* const fCtx,
     DISPLAYLEVEL(6, "compression using zstd format \n");
 
     /* init */
+    if (fileSize == 0) {
+        /* Some files report a size of 0 but have content (e.g. most of /proc).
+         * Only pledge an empty source when there is really nothing to read. */
+        *readsize += FIO_SyncCompressIO_fillBuffer(syncIO, ZSTD_CStreamInSize());
+        if (syncIO->srcBufferLoaded > 0) fileSize = UTIL_FILESIZE_UNKNOWN;
+    }
     if (fileSize != UTIL_FILESIZE_UNKNOWN) {
         pledgedSrcSize = fileSize;
         CHECK(ZSTD_CCtx_setPledgedSrcSize(ress->cctx, fileSize));
