@@ -77,9 +77,9 @@ static UTIL_time_t g_displayClock = UTIL_TIME_INITIALIZER;
 #define EXM_THROW(error, ...)                                             \
 {                                                                         \
     DEBUGOUTPUT("Error defined at %s, line %i : \n", __FILE__, __LINE__); \
-    DISPLAY("Error %i : ", error);                                        \
-    DISPLAY(__VA_ARGS__);                                                 \
-    DISPLAY("\n");                                                        \
+    DISPLAYLEVEL(1, "Error %i : ", error);                                \
+    DISPLAYLEVEL(1, __VA_ARGS__);                                         \
+    DISPLAYLEVEL(1, "\n");                                                \
     exit(error);                                                          \
 }
 
@@ -253,7 +253,7 @@ static void DiB_fillNoise(void* buffer, size_t length)
 
 
 static void DiB_saveDict(const char* dictFileName,
-                         const void* buff, size_t buffSize)
+                         const void* buff, size_t buffSize, int displayLevel)
 {
     FILE* const f = fopen(dictFileName, "wb");
     if (f==NULL) EXM_THROW(3, "cannot open %s ", dictFileName);
@@ -459,10 +459,10 @@ int DiB_trainFromFiles(const char* dictFileName, size_t maxDictSize,
                 goto _cleanup;
             }
             DISPLAYLEVEL(2, "Save raw dictionary of size %u into file %s \n", (unsigned)(dictSize - headerSize), dictFileName);
-            DiB_saveDict(dictFileName, (const char*)dictBuffer + headerSize, dictSize - headerSize);
+            DiB_saveDict(dictFileName, (const char*)dictBuffer + headerSize, dictSize - headerSize, displayLevel);
         } else {
             DISPLAYLEVEL(2, "Save dictionary of size %u into file %s \n", (unsigned)dictSize, dictFileName);
-            DiB_saveDict(dictFileName, dictBuffer, dictSize);
+            DiB_saveDict(dictFileName, dictBuffer, dictSize, displayLevel);
         }
     }
 
