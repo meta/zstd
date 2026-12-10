@@ -44,7 +44,7 @@ This behavior can be changed using `ZWRAP_setDecompressionType(ZWRAP_FORCE_ZLIB)
 
 #### Example
 We have taken the file `test/example.c` from [the zlib library distribution](https://zlib.net/) and copied it to [zlibWrapper/examples/example.c](examples/example.c).
-After compilation and execution it shows the following results: 
+After compilation and execution it shows the following results:
 ```
 zlib version 1.2.8 = 0x1280, compile flags = 0x65
 uncompress(): hello, hello!
@@ -76,17 +76,17 @@ The script used for compilation can be found at [zlibWrapper/Makefile](Makefile)
 The zstd distribution contains a tool called `zwrapbench` which can measure speed and ratio of zlib, zstd, and the wrapper.
 The benchmark is conducted using given filenames or synthetic data if filenames are not provided.
 The files are read into memory and processed independently.
-It makes benchmark more precise as it eliminates I/O overhead. 
+It makes benchmark more precise as it eliminates I/O overhead.
 Many filenames can be supplied as multiple parameters, parameters with wildcards or names of directories can be used as parameters with the -r option.
 One can select compression levels starting from `-b` and ending with `-e`. The `-i` parameter selects minimal time used for each of tested levels.
-With `-B` option bigger files can be divided into smaller, independently compressed blocks. 
+With `-B` option bigger files can be divided into smaller, independently compressed blocks.
 The benchmark tool can be compiled with `make zwrapbench` using [zlibWrapper/Makefile](Makefile).
 
 
 #### Improving speed of streaming compression
 
 During streaming compression the compressor never knows how big is data to compress.
-Zstandard compression can be improved by providing size of source data to the compressor. By default streaming compressor assumes that data is bigger than 256 KB but it can hurt compression speed on smaller data. 
+Zstandard compression can be improved by providing size of source data to the compressor. By default streaming compressor assumes that data is bigger than 256 KB but it can hurt compression speed on smaller data.
 The zstd wrapper provides the `ZWRAP_setPledgedSrcSize()` function that allows to change a pledged source size for a given compression stream.
 The function will change zstd compression parameters what may improve compression speed and/or ratio.
 It should be called just after `deflateInit()`or `deflateReset()` and before `deflate()` or `deflateSetDictionary()`. The function is only helpful when data is compressed in blocks. There will be no change in case of `deflateInit()` or `deflateReset()`  immediately followed by `deflate(strm, Z_FINISH)`
