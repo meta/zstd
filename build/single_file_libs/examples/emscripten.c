@@ -10,7 +10,7 @@
  *	export EM_FLAGS="-s WASM=1 -s ENVIRONMENT=web --shell-file shell.html --closure 1"
  *	emcc $CC_FLAGS $EM_FLAGS -o out.html emscripten.c
  * \endcode
- * 
+ *
  * \author Carl Woffenden, Numfum GmbH (released under a CC0 license)
  */
 
@@ -131,7 +131,7 @@ static GLchar const fragShader2D[] =
 
 /**
  * Helper to compile a shader.
- * 
+ *
  * \param type shader type
  * \param text shader source
  * \return the shader ID (or zero if compilation failed)
@@ -259,7 +259,7 @@ static void tick() {
 /**
  * Creates the GL context, shaders and quad data, decompresses the Zstd data
  * and 'uploads' the resulting texture.
- * 
+ *
  * As a (naive) comparison, removing Zstd and building with "-Os -g0 s WASM=1
  * -lGL emscripten.c" results in a 15kB WebAssembly file; re-adding Zstd
  * increases the Wasm by 26kB.
@@ -270,10 +270,10 @@ int main() {
 		if ((progId = glCreateProgram())) {
 			 vertId = compileShader(GL_VERTEX_SHADER,   vertShader2D);
 			 fragId = compileShader(GL_FRAGMENT_SHADER, fragShader2D);
-			 
+
 			 glBindAttribLocation(progId, GL_VERT_POSXY_ID, "aPos");
 			 glBindAttribLocation(progId, GL_VERT_TXUV0_ID, "aUV0");
-			 
+
 			 glAttachShader(progId, vertId);
 			 glAttachShader(progId, fragId);
 			 glLinkProgram (progId);
@@ -283,7 +283,7 @@ int main() {
 			 if (uTx0Id >= 0) {
 				 glUniform1i(uTx0Id, 0);
 			 }
-			
+
 			 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 			 glEnable(GL_BLEND);
 			 glDisable(GL_DITHER);
@@ -291,7 +291,7 @@ int main() {
 			 glCullFace(GL_BACK);
 			 glEnable(GL_CULL_FACE);
 		}
-		
+
 		GLuint vertsBuf = 0;
 		GLuint indexBuf = 0;
 		GLuint txName   = 0;
@@ -321,7 +321,7 @@ int main() {
 			sizeof(index2d), index2d, GL_STATIC_DRAW);
 		glEnableVertexAttribArray(GL_VERT_POSXY_ID);
 		glEnableVertexAttribArray(GL_VERT_TXUV0_ID);
-		
+
 		// Decode the Zstd data and create the texture
 		if (ZSTD_decompress(dstDxt1, DXT1_256x256, srcZstd, sizeof srcZstd) == DXT1_256x256) {
 			glGenTextures(1, &txName);

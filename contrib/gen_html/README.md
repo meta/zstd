@@ -1,4 +1,4 @@
-gen_html - a program for automatic generation of zstd manual 
+gen_html - a program for automatic generation of zstd manual
 ============================================================
 
 #### Introduction
@@ -24,7 +24,7 @@ The program requires 3 parameters, and accepts additional input files, parsed af
 gen_html [zstd_version] [input_file] [output_html] [additional_input_files...]
 ```
 
-To compile program and generate zstd manual we have used: 
+To compile program and generate zstd manual we have used:
 ```
 make
 ./gen_html.exe 1.1.1 ../../lib/zstd.h zstd_manual.html ../../lib/zstd_errors.h
