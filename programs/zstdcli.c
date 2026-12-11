@@ -1455,7 +1455,13 @@ int main(int argCount, const char* argv[])
 
     if (operation == zom_list) {
 #ifndef ZSTD_NODECOMPRESS
-        int const ret = FIO_listMultipleFiles(filenames, g_displayLevel);
+        int ret;
+        /* List mode returns before the FIO_setNotificationLevel() call made for
+         * the compress/decompress paths below, so propagate the verbosity here.
+         * Otherwise fileio's diagnostics stay at the default level and ignore
+         * -q -q (displayLevel 0), unlike every other operation. */
+        FIO_setNotificationLevel(g_displayLevel);
+        ret = FIO_listMultipleFiles(filenames, g_displayLevel);
         CLEAN_RETURN(ret);
 #else
         DISPLAYLEVEL(1, "file information is not supported \n");
