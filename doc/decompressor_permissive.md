@@ -15,7 +15,31 @@ many corruption events are dangerous for the decoder process (such as
 requesting an out-of-bound memory access) and many more are easy to check.
 
 This document lists a few known cases where invalid data was formerly accepted
-by the decoder, and what has changed since.
+by the decoder, and what has changed since. It also lists cases where invalid
+data is still accepted, which are marked as current.
+
+
+Empty input
+-----------
+
+**Last affected version**: current (not fixed)
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: the empty input (0 bytes)
+
+Zstandard compressed data is made up of one or more frames (RFC 8878, section
+3.1). Compressing an empty source produces a frame with no content, not an
+empty output, so the empty input is not valid compressed data.
+
+The reference decompressor accepts it, and regenerates no content: the one-shot
+decompression functions (`ZSTD_decompress()`, `ZSTD_decompressDCtx()`,
+`ZSTD_decompress_usingDict()` and `ZSTD_decompress_usingDDict()`) return 0 for
+a source of size 0. The streaming decompressor has no end of input, so it
+simply asks for more data.
+
+This is kept for compatibility, as callers may rely on it. Decompressors
+should accept empty input, and compressors must never produce it.
 
 
 Frame_Content_Size of 2^64-2 or 2^64-1
