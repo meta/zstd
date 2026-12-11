@@ -584,7 +584,7 @@ typedef enum {
     ZSTD_c_ldmHashLog=161,   /* Size of the table for long distance matching, as a power of 2.
                               * Larger values increase memory usage and compression ratio,
                               * but decrease compression speed.
-                              * Must be clamped between ZSTD_HASHLOG_MIN and ZSTD_HASHLOG_MAX
+                              * Must be clamped between ZSTD_LDM_HASHLOG_MIN and ZSTD_LDM_HASHLOG_MAX
                               * default: windowlog - 7.
                               * Special: value 0 means "automatically determine hashlog". */
     ZSTD_c_ldmMinMatch=162,  /* Minimum match size for long distance matcher.
@@ -1493,7 +1493,9 @@ extern "C" {
 #define ZSTD_WINDOWLOG_MAX_64    31
 #define ZSTD_WINDOWLOG_MAX     ((int)(sizeof(size_t) == 4 ? ZSTD_WINDOWLOG_MAX_32 : ZSTD_WINDOWLOG_MAX_64))
 #define ZSTD_WINDOWLOG_MIN       10
-#define ZSTD_HASHLOG_MAX       ((ZSTD_WINDOWLOG_MAX < 30) ? ZSTD_WINDOWLOG_MAX : 30)
+#define ZSTD_HASHLOG_MAX_32      29   /* (1<<30) * sizeof(U32) does not fit in a 32-bit size_t */
+#define ZSTD_HASHLOG_MAX_64      30
+#define ZSTD_HASHLOG_MAX       ((int)(sizeof(size_t) == 4 ? ZSTD_HASHLOG_MAX_32 : ZSTD_HASHLOG_MAX_64))
 #define ZSTD_HASHLOG_MIN          6
 #define ZSTD_CHAINLOG_MAX_32     29
 #define ZSTD_CHAINLOG_MAX_64     30
@@ -1522,7 +1524,8 @@ extern "C" {
 
 /* LDM parameter bounds */
 #define ZSTD_LDM_HASHLOG_MIN      ZSTD_HASHLOG_MIN
-#define ZSTD_LDM_HASHLOG_MAX      ZSTD_HASHLOG_MAX
+#define ZSTD_LDM_HASHLOG_MAX_32   28   /* (1<<29) * sizeof(ldmEntry_t) does not fit in a 32-bit size_t */
+#define ZSTD_LDM_HASHLOG_MAX      ((int)(sizeof(size_t) == 4 ? ZSTD_LDM_HASHLOG_MAX_32 : ZSTD_HASHLOG_MAX_64))
 #define ZSTD_LDM_MINMATCH_MIN        4
 #define ZSTD_LDM_MINMATCH_MAX     4096
 #define ZSTD_LDM_BUCKETSIZELOG_MIN   1
