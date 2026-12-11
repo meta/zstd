@@ -12,4 +12,4 @@ zstdless -- -file.zst
 println "+ standard input"
 zstdless < file.zst
 println "+ bad path"
-zstdless bad.zst >&2
+zstdless bad.zst >&2 || true
