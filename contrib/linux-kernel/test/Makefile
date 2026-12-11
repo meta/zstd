@@ -58,6 +58,7 @@ static_test: static_test.c
 	$(CC) $(LDFLAGS) $(CPPFLAGS) $(CFLAGS) $^ -o $@
 
 run-test: test test_x86 static_test
+	python3 -B ../../freestanding_lib/test_freestanding.py
 	./macro-test.sh
 	./test
 	./test_x86
