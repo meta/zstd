@@ -418,6 +418,23 @@ test-invalidDictionaries: invalidDictionaries
 test-legacy: legacy
 	$(QEMU_SYS) ./legacy
 
+# GNU ld's --wrap=malloc is used to inject deterministic allocation failures.
+# Limit the test to Linux; the legacy OOM coverage remains separate elsewhere.
+ifeq ($(UNAME),Linux)
+.PHONY: legacy-oom test-legacy-oom
+CLEAN += legacy-oom
+legacy-oom: CPPFLAGS += -UZSTD_LEGACY_SUPPORT -DZSTD_LEGACY_SUPPORT=1
+# Keep malloc calls visible to --wrap: GCC may otherwise fold malloc+memset into calloc.
+legacy-oom: CFLAGS += -fno-builtin-malloc
+legacy-oom: $(ZSTD_FILES) $(ALL_LEGACY_FILES) legacy_oom.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c %.S,$^) $(LDFLAGS) -Wl,--wrap=malloc -o $@ $(LDLIBS)
+
+test-legacy-oom: legacy-oom
+	$(QEMU_SYS) ./legacy-oom
+
+test: test-legacy-oom
+endif
+
 test-decodecorpus: decodecorpus
 	$(QEMU_SYS) ./decodecorpus -t $(DECODECORPUS_TESTTIME)
 
