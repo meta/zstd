@@ -651,6 +651,11 @@ ZSTD_bounds ZSTD_cParam_getBounds(ZSTD_cParameter param)
         bounds.upperBound = (int)ZSTD_ps_disable;
         return bounds;
 
+    case ZSTD_c_decodeCostLevel:
+        bounds.lowerBound = 0;
+        bounds.upperBound = 113;
+        return bounds;
+
     default:
         bounds.error = ERROR(parameter_unsupported);
         return bounds;
@@ -721,6 +726,7 @@ static int ZSTD_isUpdateAuthorized(ZSTD_cParameter param)
     case ZSTD_c_enableSeqProducerFallback:
     case ZSTD_c_maxBlockSize:
     case ZSTD_c_repcodeResolution:
+    case ZSTD_c_decodeCostLevel:
     default:
         return 0;
     }
@@ -781,6 +787,7 @@ size_t ZSTD_CCtx_setParameter(ZSTD_CCtx* cctx, ZSTD_cParameter param, int value)
     case ZSTD_c_enableSeqProducerFallback:
     case ZSTD_c_maxBlockSize:
     case ZSTD_c_repcodeResolution:
+    case ZSTD_c_decodeCostLevel:
         break;
 
     default: RETURN_ERROR(parameter_unsupported, "unknown parameter");
@@ -1037,6 +1044,13 @@ size_t ZSTD_CCtxParams_setParameter(ZSTD_CCtx_params* CCtxParams,
         CCtxParams->searchForExternalRepcodes = (ZSTD_ParamSwitch_e)value;
         return CCtxParams->searchForExternalRepcodes;
 
+    case ZSTD_c_decodeCostLevel:
+        BOUNDCHECK(ZSTD_c_decodeCostLevel, value);
+        RETURN_ERROR_IF(!((value >= 0 && value <= 5) || (value >= 109 && value <= 113)),
+                        parameter_outOfBound, "unsupported decodeCostLevel");
+        CCtxParams->decodeCostLevel = value;
+        return (size_t)value;
+
     default: RETURN_ERROR(parameter_unsupported, "unknown parameter");
     }
 }
@@ -1183,6 +1197,9 @@ size_t ZSTD_CCtxParams_getParameter(
         break;
     case ZSTD_c_repcodeResolution:
         *value = (int)CCtxParams->searchForExternalRepcodes;
+        break;
+    case ZSTD_c_decodeCostLevel:
+        *value = CCtxParams->decodeCostLevel;
         break;
     default: RETURN_ERROR(parameter_unsupported, "unknown parameter");
     }
@@ -1990,6 +2007,12 @@ static void ZSTD_invalidateMatchState(ZSTD_MatchState_t* ms)
     ms->nextToUpdate = ms->window.dictLimit;
     ms->loadedDictEnd = 0;
     ms->opt.litLengthSum = 0;  /* force reset of btopt stats */
+    ms->opt.bcTrackStats = 0;
+    ms->opt.bcSeqCount = 0;
+    ms->opt.bcLitBytes = 0;
+    ms->opt.bcMatchBytes = 0;
+    ms->opt.bcShortCount = 0;
+    ms->opt.bcPressureEMA = 0;
     ms->dictMatchState = NULL;
 }
 
@@ -2246,6 +2269,7 @@ static size_t ZSTD_resetCCtx_internal(ZSTD_CCtx* zc,
         /* init params */
         zc->blockState.matchState.cParams = params->cParams;
         zc->blockState.matchState.prefetchCDictTables = params->prefetchCDictTables == ZSTD_ps_enable;
+        zc->blockState.matchState.decodeCostLevel = params->decodeCostLevel;
         zc->pledgedSrcSizePlusOne = pledgedSrcSize+1;
         zc->consumedSrcSize = 0;
         zc->producedCSize = 0;

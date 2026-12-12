@@ -686,7 +686,8 @@ typedef enum {
      ZSTD_c_experimentalParam17=1014,
      ZSTD_c_experimentalParam18=1015,
      ZSTD_c_experimentalParam19=1016,
-     ZSTD_c_experimentalParam20=1017
+     ZSTD_c_experimentalParam20=1017,
+     ZSTD_c_experimentalParam21=1018
 } ZSTD_cParameter;
 
 typedef struct {
@@ -2556,6 +2557,33 @@ ZSTDLIB_STATIC_API size_t ZSTD_CCtx_refPrefix_advanced(ZSTD_CCtx* cctx, const vo
  */
 #define ZSTD_c_repcodeResolution ZSTD_c_experimentalParam19
 #define ZSTD_c_searchForExternalRepcodes ZSTD_c_experimentalParam19 /* older name */
+
+/*! ZSTD_c_decodeCostLevel :
+ *  Experimental: bias the optimal parser (strategies btopt/btultra/btultra2, levels >= 16)
+ *  toward parses that are cheaper to decode, trading compressed size for decode speed.
+ *  Values:
+ *    0 : disabled (default, existing heuristic)
+ *    1 : aggressive model, lambda=16 (measured: ~+5% decode on .so at ~+1% size)
+ *    2 : aggressive model, lambda=32
+ *    3 : aggressive model, lambda=64
+ *    4 : recalibrated model, lambda=16 (nearly free in size, smaller gain)
+ *    5 : recalibrated model, lambda=32
+ *    109 : diagnostics only. Tracks the previous block's statistics and reports the
+ *          adaptive pressure through DEBUGLOG, but keeps the historical pricing
+ *          (output is byte-identical to level 0).
+ *    110 : adaptive model, lambda up to 32. The previous block's exact statistics
+ *          (short-match share, literal-byte share, sequence density) are combined into
+ *          a smoothed pressure; above ~15-70% of the scale it continuously scales
+ *          lambda and interpolates the per-sequence/literal costs.
+ *    111 : adaptive model, lambda up to 16, same pressure window (balanced).
+ *    112 : adaptive model, lambda up to 16, pressure window 45-75% (conservative; only
+ *          strongly binary/short-match blocks engage).
+ *    113 : adaptive model, lambda up to 8, pressure window 30-65% (near-free mode).
+ *  The model is calibrated on SG2044 (2 MB L2/4 cores, decode-time costs); binary data
+ *  benefits, short-match text can regress. Levels 109-113 adapt on per-block statistics;
+ *  112 leaves literal-heavy text byte-identical to level 0.
+ *  Experimental, subject to change. */
+#define ZSTD_c_decodeCostLevel ZSTD_c_experimentalParam21
 
 
 /*! ZSTD_CCtx_getParameter() :

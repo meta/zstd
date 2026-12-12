@@ -8736,6 +8736,51 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
 #endif /* ZSTD_MULTITHREAD */
 
+    DISPLAYLEVEL(3, "test%3i : decodeCostLevel round-trip and identity : ", testNb++);
+    {
+        static int const levels[] = { 0, 1, 2, 3, 4, 5, 109, 110, 111, 112, 113 };
+        size_t const levelsSize = sizeof(levels) / sizeof(levels[0]);
+        size_t const srcSize = 1 MB;
+        ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+        void* const refBuffer = malloc(compressedBufferSize);
+        size_t refSize = 0;
+        size_t i;
+        CHECK(cctx != NULL);
+        CHECK(dctx != NULL);
+        CHECK(refBuffer != NULL);
+        for (i = 0; i < levelsSize; i++) {
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, 19));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_decodeCostLevel, levels[i]));
+            cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize);
+            CHECK_Z(cSize);
+            CHECK_Z(ZSTD_decompressDCtx(dctx, decodedBuffer, CNBuffSize, compressedBuffer, cSize));
+            if (memcmp(decodedBuffer, CNBuffer, srcSize) != 0) goto _output_error;
+            if (levels[i] == 0) {
+                refSize = cSize;
+                memcpy(refBuffer, compressedBuffer, cSize);
+            }
+            if (levels[i] == 109 && (cSize != refSize || memcmp(refBuffer, compressedBuffer, cSize) != 0)) {
+                goto _output_error;
+            }
+        }
+        /* Lazy strategies ignore the parameter: L9 output must stay identical. */
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, 9));
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_decodeCostLevel, 0));
+        cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize);
+        CHECK_Z(cSize);
+        refSize = cSize;
+        memcpy(refBuffer, compressedBuffer, cSize);
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_decodeCostLevel, 111));
+        cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize);
+        CHECK_Z(cSize);
+        if (cSize != refSize || memcmp(refBuffer, compressedBuffer, cSize) != 0) goto _output_error;
+        free(refBuffer);
+        ZSTD_freeDCtx(dctx);
+        ZSTD_freeCCtx(cctx);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
 _end:
     free(CNBuffer);
     free(compressedBuffer);
