@@ -1106,6 +1106,18 @@ test ! -L hello.tmp
 test -f hello.tmp
 test ! -e tmpLinkTarget
 zstd -q -d hello.tmp.zst -o /dev/null  # existing non-regular files are still opened
+if [ "$(id -u)" -ne 0 ] ; then
+    println "test : --force does not overwrite a symlink target when unlink fails"
+    rm -rf tmpSymDir tmpTarget
+    mkdir tmpSymDir
+    println "keep target" > tmpTarget
+    ln -s ../tmpTarget tmpSymDir/out.zst
+    chmod 555 tmpSymDir
+    zstd -q -f hello.tmp.zst -o tmpSymDir/out.zst && die "output should not overwrite unremovable symlink target"
+    test "$(cat tmpTarget)" = "keep target"
+    chmod 755 tmpSymDir
+    rm -rf tmpSymDir tmpTarget
+fi
 rm -f hello.tmp hello.tmp.zst tmpLinkTarget
 
 fi
