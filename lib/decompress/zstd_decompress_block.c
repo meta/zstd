@@ -40,6 +40,25 @@
 #error "Cannot force the use of the short and the long ZSTD_decompressSequences variants!"
 #endif
 
+/* RISC-V prefetch-decoder tuning.
+ * Upstream only selects the long (prefetch) decoder for cold dictionaries, or when a large
+ * share of the offsets is long. On cores with a small shared L2, a large frame's output
+ * stream and match source compete for the cache, so the declared frame content size is a
+ * useful additional signal. Gate on the frame content size; unknown sizes keep the upstream
+ * heuristics. ZSTD_RISCV_PREFETCH_MIN_FRAME can be overridden.
+ * Everything is conditional on __riscv_zicbop: without it PREFETCH_* compile to nothing, so
+ * the deeper ring would be pure overhead. */
+#if defined(__riscv) && defined(__riscv_zicbop)
+#  ifndef ZSTD_RISCV_PREFETCH_MIN_FRAME
+#    define ZSTD_RISCV_PREFETCH_MIN_FRAME (4 << 20)
+#  endif
+#  define ZSTD_RISCV_PREFETCH_DECODER(dctx)                              \
+        ((dctx)->fParams.frameContentSize != ZSTD_CONTENTSIZE_UNKNOWN && \
+         (dctx)->fParams.frameContentSize >= (unsigned long long)ZSTD_RISCV_PREFETCH_MIN_FRAME)
+#else
+#  define ZSTD_RISCV_PREFETCH_DECODER(dctx) 0
+#endif
+
 
 /*_*******************************************************
 *  Memory operations
@@ -1883,7 +1902,17 @@ ZSTD_decompressSequencesLong_body(
 
     /* Regen sequences */
     if (nbSeq) {
-#define STORED_SEQS 8
+/* The prefetch decoder keeps a ring of decoded sequences so it can issue prefetches for the
+ * match source far enough ahead. With Zicbop on RISC-V the ring can be deepened to cover
+ * the L2-miss latency; without Zicbop the prefetches are no-ops and the upstream depth is
+ * kept. STORED_SEQS must be a power of two. */
+#ifndef STORED_SEQS
+#  if defined(__riscv) && defined(__riscv_zicbop)
+#    define STORED_SEQS 256
+#  else
+#    define STORED_SEQS 8
+#  endif
+#endif
 #define STORED_SEQS_MASK (STORED_SEQS-1)
 #define ADVANCED_SEQS STORED_SEQS
         seq_t sequences[STORED_SEQS];
@@ -2304,7 +2333,7 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
          */
 #if !defined(ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT) && \
     !defined(ZSTD_FORCE_DECOMPRESS_SEQUENCES_LONG)
-        int usePrefetchDecoder = dctx->ddictIsCold;
+        int usePrefetchDecoder = dctx->ddictIsCold || ZSTD_RISCV_PREFETCH_DECODER(dctx);
 #else
         /* Set to 1 to avoid computing offset info if we don't need to.
          * Otherwise this value is ignored.
