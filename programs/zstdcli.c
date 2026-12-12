@@ -958,6 +958,7 @@ int main(int argCount, const char* argv[])
     unsigned dictID = 0;
     int rawDict = 0;
     size_t streamSrcSize = 0;
+    int hasStreamSrcSize = 0;   /* --stream-size=0 is a valid declaration, distinct from unset */
     size_t targetCBlockSize = 0;
     size_t srcSizeHint = 0;
     size_t nbInputFileNames = 0;
@@ -1144,7 +1145,7 @@ int main(int argCount, const char* argv[])
                 if (longCommandWArg(&argument, "--maxdict")) { NEXT_UINT32(maxDictSize); continue; }
                 if (longCommandWArg(&argument, "--dictID")) { NEXT_UINT32(dictID); continue; }
                 if (longCommandWArg(&argument, "--zstd=")) { if (!parseCompressionParameters(argument, &compressionParams)) { badUsage(programName, originalArgument); CLEAN_RETURN(1); } ; cType = FIO_zstdCompression; continue; }
-                if (longCommandWArg(&argument, "--stream-size")) { NEXT_TSIZE(streamSrcSize); continue; }
+                if (longCommandWArg(&argument, "--stream-size")) { NEXT_TSIZE(streamSrcSize); hasStreamSrcSize = 1; continue; }
                 if (longCommandWArg(&argument, "--target-compressed-block-size")) { NEXT_TSIZE(targetCBlockSize); continue; }
                 if (longCommandWArg(&argument, "--size-hint")) { NEXT_TSIZE(srcSizeHint); continue; }
                 if (longCommandWArg(&argument, "--output-dir-flat")) {
@@ -1670,7 +1671,7 @@ int main(int argCount, const char* argv[])
         FIO_setAdaptMin(prefs, adaptMin);
         FIO_setAdaptMax(prefs, adaptMax);
         FIO_setRsyncable(prefs, rsyncable);
-        FIO_setStreamSrcSize(prefs, streamSrcSize);
+        if (hasStreamSrcSize) FIO_setStreamSrcSize(prefs, streamSrcSize);
         FIO_setTargetCBlockSize(prefs, targetCBlockSize);
         FIO_setSrcSizeHint(prefs, srcSizeHint);
         FIO_setLiteralCompressionMode(prefs, literalCompressionMode);
@@ -1703,7 +1704,7 @@ int main(int argCount, const char* argv[])
         /* these variables are only used when compression mode is enabled */
         (void)contentSize; (void)suffix; (void)adapt; (void)rsyncable;
         (void)ultra; (void)cLevel; (void)ldmFlag; (void)literalCompressionMode;
-        (void)targetCBlockSize; (void)streamSrcSize; (void)srcSizeHint;
+        (void)targetCBlockSize; (void)streamSrcSize; (void)hasStreamSrcSize; (void)srcSizeHint;
         (void)ZSTD_strategyMap; (void)useRowMatchFinder; (void)cType;
         (void)g_overlapLog; (void)g_ldmHashLog; (void)g_ldmMinMatch;
         (void)g_ldmHashRateLog; (void)g_ldmBucketSizeLog;
