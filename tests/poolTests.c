@@ -15,6 +15,8 @@
 #include "timefn.h"
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define ASSERT_TRUE(p)                                                       \
   do {                                                                       \
@@ -221,6 +223,81 @@ static int testAbruptEnding(void) {
 
 
 
+typedef struct {
+    size_t allocCount;
+    size_t freeCount;
+    size_t failAtAlloc;
+} poolAllocTracker_t;
+
+static void* trackedAlloc(void* opaque, size_t size)
+{
+    poolAllocTracker_t* const t = (poolAllocTracker_t*)opaque;
+    t->allocCount++;
+    if (t->failAtAlloc && t->allocCount >= t->failAtAlloc) {
+        return NULL;
+    }
+    return calloc(1, size);
+}
+
+static void trackedFree(void* opaque, void* address)
+{
+    poolAllocTracker_t* const t = (poolAllocTracker_t*)opaque;
+    if (address) {
+        t->freeCount++;
+        free(address);
+    }
+}
+
+static int testPoolOverflowAndOOM(void)
+{
+    poolAllocTracker_t tracker;
+    ZSTD_customMem cMem;
+    size_t failIdx;
+
+    /* Overflowing queueSize / numThreads must return NULL cleanly */
+    ASSERT_TRUE(POOL_create(1, (size_t)-1) == NULL);
+    ASSERT_TRUE(POOL_create((size_t)-1, 1) == NULL);
+
+    /* OOM at each allocation step must free everything via customMem without UB */
+    for (failIdx = 1; failIdx <= 3; ++failIdx) {
+        POOL_ctx* ctx;
+        memset(&tracker, 0, sizeof(tracker));
+        tracker.failAtAlloc = failIdx;
+        cMem.customAlloc = trackedAlloc;
+        cMem.customFree = trackedFree;
+        cMem.opaque = &tracker;
+        ctx = POOL_create_advanced(2, 4, cMem);
+        ASSERT_TRUE(ctx == NULL);
+        ASSERT_EQ(tracker.freeCount, failIdx - 1);
+    }
+
+    /* Resize OOM / overflow must fail cleanly and leave existing pool usable */
+    {
+        POOL_ctx* ctx;
+        struct data data;
+        size_t i;
+        memset(&tracker, 0, sizeof(tracker));
+        cMem.customAlloc = trackedAlloc;
+        cMem.customFree = trackedFree;
+        cMem.opaque = &tracker;
+        ctx = POOL_create_advanced(1, 4, cMem);
+        ASSERT_TRUE(ctx != NULL);
+        tracker.failAtAlloc = tracker.allocCount + 1;
+        ASSERT_EQ(POOL_resize(ctx, 4), 1);
+        ASSERT_EQ(POOL_resize(ctx, (size_t)-1), 1);
+        data.i = 0;
+        ASSERT_FALSE(ZSTD_pthread_mutex_init(&data.mutex, NULL));
+        for (i = 0; i < 4; ++i) {
+            POOL_add(ctx, &fn, &data);
+        }
+        POOL_free(ctx);
+        ASSERT_EQ(data.i, 4);
+        ZSTD_pthread_mutex_destroy(&data.mutex);
+        ASSERT_EQ(tracker.freeCount, 3);
+    }
+    return 0;
+}
+
 /* --- test launcher --- */
 
 int main(int argc, const char **argv) {
@@ -263,6 +340,13 @@ int main(int argc, const char **argv) {
       return 1;
   } else {
       printf("SUCCESS: all jobs in queue completed on early end \n");
+  }
+
+  if (testPoolOverflowAndOOM()) {
+      printf("FAIL: pool overflow / OOM cleanup failed \n");
+      return 1;
+  } else {
+      printf("SUCCESS: pool overflow / OOM cleanup passed \n");
   }
 
   printf("PASS: all POOL tests\n");
