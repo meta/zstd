@@ -8736,6 +8736,17 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
 #endif /* ZSTD_MULTITHREAD */
 
+#if defined(ZSTD_RISCV_CACHE_TUNED) && (ZSTD_RISCV_CACHE_TUNED)
+    DISPLAYLEVEL(3, "test%3i : RISC-V cache-tuned presets : ", testNb++);
+    {
+        ZSTD_compressionParameters const c9 = ZSTD_getCParams(9, 1 MB, 0);
+        ZSTD_compressionParameters const c19 = ZSTD_getCParams(19, 1 MB, 0);
+        if (c9.hashLog != 18 || c9.chainLog != 17) goto _output_error;
+        if (c19.chainLog != 20 || c19.hashLog != 18 || c19.searchLog != 5) goto _output_error;
+    }
+    DISPLAYLEVEL(3, "OK \n");
+#endif
+
 _end:
     free(CNBuffer);
     free(compressedBuffer);

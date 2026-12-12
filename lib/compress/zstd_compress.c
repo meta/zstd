@@ -8353,6 +8353,19 @@ static ZSTD_compressionParameters ZSTD_getCParams_internal(int compressionLevel,
 
     {   ZSTD_compressionParameters cp = ZSTD_defaultCParameters[tableID][row];
         DEBUGLOG(5, "ZSTD_getCParams_internal selected tableID: %u row: %u strat: %u", tableID, row, (U32)cp.strategy);
+#if defined(ZSTD_RISCV_CACHE_TUNED) && (ZSTD_RISCV_CACHE_TUNED)
+        /* Cache-aware presets for RV64 cores whose match-finder tables do not fit in a
+         * small shared L2. Only the large-source table is tuned; level 0 and negative
+         * levels keep the upstream presets. Enable with -DZSTD_RISCV_CACHE_TUNED=1. */
+        if (tableID == 0 && row == 9) {
+            cp.hashLog = 18;
+            cp.chainLog = 17;
+        } else if (tableID == 0 && row == 19) {
+            cp.chainLog = 20;
+            cp.hashLog = 18;
+            cp.searchLog = 5;
+        }
+#endif
         /* acceleration factor */
         if (compressionLevel < 0) {
             int const clampedCompressionLevel = MAX(ZSTD_minCLevel(), compressionLevel);
