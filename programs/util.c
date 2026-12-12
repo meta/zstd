@@ -1530,6 +1530,15 @@ const char* UTIL_getFileExtension(const char* infilename)
    return extension;
 }
 
+static int isPathSeparator(char c)
+{
+#if defined(_WIN32)
+    return (c == PATH_SEP) || (c == '/');
+#else
+    return c == PATH_SEP;
+#endif
+}
+
 static int pathnameHas2Dots(const char *pathname)
 {
     /* We need to figure out whether any ".." present in the path is a whole
@@ -1538,14 +1547,19 @@ static int pathnameHas2Dots(const char *pathname)
      */
     const char *needle = pathname;
     while (1) {
+        int leftBoundary;
         needle = strstr(needle, "..");
 
         if (needle == NULL) {
             return 0;
         }
 
-        if ((needle == pathname || needle[-1] == PATH_SEP)
-         && (needle[2] == '\0' || needle[2] == PATH_SEP)) {
+        leftBoundary = (needle == pathname) || isPathSeparator(needle[-1]);
+#if defined(_WIN32)
+        /* Catch drive-relative paths like "C:../evil". */
+        leftBoundary = leftBoundary || ((needle == pathname + 2) && (needle[-1] == ':'));
+#endif
+        if (leftBoundary && (needle[2] == '\0' || isPathSeparator(needle[2]))) {
             return 1;
         }
 
@@ -1596,13 +1610,13 @@ static int makeDir(const char *dir, mode_t mode)
 static void convertPathnameToDirName(char *pathname)
 {
     size_t len = 0;
-    char* pos = NULL;
+    size_t sepIdx = 0;
     /* get dir name from pathname similar to 'dirname()' */
     assert(pathname != NULL);
 
-    /* remove trailing '/' chars, but keep a root '/' */
+    /* remove trailing separator chars, but keep a root separator */
     len = strlen(pathname);
-    while (len > 1 && pathname[len-1] == PATH_SEP) {
+    while (len > 1 && isPathSeparator(pathname[len-1])) {
         pathname[--len] = '\0';
     }
     if (len == 0) return;
@@ -1613,14 +1627,17 @@ static void convertPathnameToDirName(char *pathname)
        "file.txt"         => "."
        "/file.txt"        => "/"
      */
-    pos = strrchr(pathname, PATH_SEP);
-    if (pos == NULL) {
+    sepIdx = len;
+    while (sepIdx > 0 && !isPathSeparator(pathname[sepIdx - 1])) {
+        sepIdx--;
+    }
+    if (sepIdx == 0) {
         pathname[0] = '.';
         pathname[1] = '\0';
-    } else if (pos == pathname) {
+    } else if (sepIdx == 1) {
         pathname[1] = '\0';
     } else {
-        *pos = '\0';
+        pathname[sepIdx - 1] = '\0';
     }
 }
 
@@ -1628,7 +1645,7 @@ static void convertPathnameToDirName(char *pathname)
 static const char* trimLeadingRootChar(const char *pathname)
 {
     assert(pathname != NULL);
-    if (pathname[0] == PATH_SEP)
+    if (isPathSeparator(pathname[0]))
         return pathname + 1;
     return pathname;
 }
@@ -1637,7 +1654,7 @@ static const char* trimLeadingRootChar(const char *pathname)
 static const char* trimLeadingCurrentDirConst(const char *pathname)
 {
     assert(pathname != NULL);
-    if ((pathname[0] == '.') && (pathname[1] == PATH_SEP))
+    if ((pathname[0] == '.') && isPathSeparator(pathname[1]))
         return pathname + 2;
     return pathname;
 }
@@ -1675,7 +1692,7 @@ static char* mallocAndJoin2Dir(const char *dir1, const char *dir2)
         outDirBuffer[dir1Size] = '\0';
 
         buffer = outDirBuffer + dir1Size;
-        if (dir1Size > 0 && *(buffer - 1) != PATH_SEP) {
+        if (dir1Size > 0 && !isPathSeparator(*(buffer - 1))) {
             *buffer = PATH_SEP;
             buffer++;
         }
@@ -1719,17 +1736,20 @@ mirrorSrcDirRecursive(char* srcDirName, const char* outDirName)
 {
     int status = 0;
     char* pp = trimLeadingCurrentDir(srcDirName);
-    char* sp = NULL;
+    char* sp = pp;
 
-    while ((sp = strchr(pp, PATH_SEP)) != NULL) {
-        if (sp != pp) {
-            *sp = '\0';
-            status = mirrorSrcDir(srcDirName, outDirName);
-            if (status != 0)
-                return status;
-            *sp = PATH_SEP;
+    for (; *sp != '\0'; ++sp) {
+        if (isPathSeparator(*sp)) {
+            if (sp != pp) {
+                char const sep = *sp;
+                *sp = '\0';
+                status = mirrorSrcDir(srcDirName, outDirName);
+                if (status != 0)
+                    return status;
+                *sp = sep;
+            }
+            pp = sp + 1;
         }
-        pp = sp + 1;
     }
     status = mirrorSrcDir(srcDirName, outDirName);
     return status;
