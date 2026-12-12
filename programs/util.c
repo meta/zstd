@@ -127,7 +127,7 @@ int g_traceFileStat = 0;
 #endif
 
 #ifndef ZSTD_HAVE_FCHOWN
-#if PLATFORM_POSIX_VERSION >= 200809L
+#if PLATFORM_POSIX_VERSION >= 200112L
 #define ZSTD_HAVE_FCHOWN
 #endif
 #endif
