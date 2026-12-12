@@ -845,7 +845,7 @@ typedef struct {
 
 static const RoundBuff_t kNullRoundBuff = {NULL, 0, 0};
 
-#define RSYNC_LENGTH 32
+#define RSYNC_LENGTH 64  /* Older bytes have shifted out of the 64-bit gear hash. */
 /* Don't create chunks smaller than the zstd block size.
  * This stops us from regressing compression ratio too much,
  * and ensures our output fits in ZSTD_compressBound().
@@ -855,12 +855,6 @@ static const RoundBuff_t kNullRoundBuff = {NULL, 0, 0};
  */
 #define RSYNC_MIN_BLOCK_LOG ZSTD_BLOCKSIZELOG_MAX
 #define RSYNC_MIN_BLOCK_SIZE (1<<RSYNC_MIN_BLOCK_LOG)
-
-typedef struct {
-  U64 hash;
-  U64 hitMask;
-  U64 primePower;
-} RSyncState_t;
 
 struct ZSTDMT_CCtx_s {
     POOL_ctx* factory;
@@ -875,7 +869,7 @@ struct ZSTDMT_CCtx_s {
     InBuff_t inBuff;
     RoundBuff_t roundBuff;
     SerialState serial;
-    RSyncState_t rsync;
+    ldmRollingHashState_t rsync;
     unsigned jobIDMask;
     unsigned doneJobID;
     unsigned nextJobID;
@@ -1310,9 +1304,7 @@ size_t ZSTDMT_initCStream_internal(
          * expected job size is at least 4x larger. */
         assert(rsyncBits >= RSYNC_MIN_BLOCK_LOG + 2);
         DEBUGLOG(4, "rsyncLog = %u", rsyncBits);
-        mtctx->rsync.hash = 0;
-        mtctx->rsync.hitMask = (1ULL << rsyncBits) - 1;
-        mtctx->rsync.primePower = ZSTD_rollingHash_primePower(RSYNC_LENGTH);
+        ZSTD_ldm_gear_init(&mtctx->rsync, RSYNC_LENGTH, rsyncBits);
     }
     if (mtctx->targetSectionSize < mtctx->targetPrefixSize) mtctx->targetSectionSize = mtctx->targetPrefixSize;  /* job size must be >= overlap size */
     DEBUGLOG(4, "Job Size : %u KB (note : set to %u)", (U32)(mtctx->targetSectionSize>>10), (U32)params.jobSize);
@@ -1759,99 +1751,43 @@ typedef struct {
  * to continue as normal.
  */
 static SyncPoint
-findSynchronizationPoint(ZSTDMT_CCtx const* mtctx, ZSTD_inBuffer const input)
+findSynchronizationPoint(ZSTDMT_CCtx* mtctx, ZSTD_inBuffer const input)
 {
     BYTE const* const istart = (BYTE const*)input.src + input.pos;
-    U64 const primePower = mtctx->rsync.primePower;
-    U64 const hitMask = mtctx->rsync.hitMask;
-
+    size_t const filled = mtctx->inBuff.filled;
+    size_t const start = filled < RSYNC_MIN_BLOCK_SIZE ? RSYNC_MIN_BLOCK_SIZE - filled : 0;
     SyncPoint syncPoint;
-    U64 hash;
-    BYTE const* prev;
-    size_t pos;
+    size_t split;
 
-    syncPoint.toLoad = MIN(input.size - input.pos, mtctx->targetSectionSize - mtctx->inBuff.filled);
+    syncPoint.toLoad = MIN(input.size - input.pos, mtctx->targetSectionSize - filled);
     syncPoint.flush = 0;
-    if (!mtctx->params.rsyncable)
-        /* Rsync is disabled. */
+    if (!mtctx->params.rsyncable || start > syncPoint.toLoad)
         return syncPoint;
-    if (mtctx->inBuff.filled + input.size - input.pos < RSYNC_MIN_BLOCK_SIZE)
-        /* We don't emit synchronization points if it would produce too small blocks.
-         * We don't have enough input to find a synchronization point, so don't look.
-         */
-        return syncPoint;
-    if (mtctx->inBuff.filled + syncPoint.toLoad < RSYNC_LENGTH)
-        /* Not enough to compute the hash.
-         * We will miss any synchronization points in this RSYNC_LENGTH byte
-         * window. However, since it depends only in the internal buffers, if the
-         * state is already synchronized, we will remain synchronized.
-         * Additionally, the probability that we miss a synchronization point is
-         * low: RSYNC_LENGTH / targetSectionSize.
-         */
-        return syncPoint;
-    /* Initialize the loop variables. */
-    if (mtctx->inBuff.filled < RSYNC_MIN_BLOCK_SIZE) {
-        /* We don't need to scan the first RSYNC_MIN_BLOCK_SIZE positions
-         * because they can't possibly be a sync point. So we can start
-         * part way through the input buffer.
-         */
-        pos = RSYNC_MIN_BLOCK_SIZE - mtctx->inBuff.filled;
-        if (pos >= RSYNC_LENGTH) {
-            prev = istart + pos - RSYNC_LENGTH;
-            hash = ZSTD_rollingHash_compute(prev, RSYNC_LENGTH);
-        } else {
-            assert(mtctx->inBuff.filled >= RSYNC_LENGTH);
-            prev = (BYTE const*)mtctx->inBuff.buffer.start + mtctx->inBuff.filled - RSYNC_LENGTH;
-            hash = ZSTD_rollingHash_compute(prev + pos, (RSYNC_LENGTH - pos));
-            hash = ZSTD_rollingHash_append(hash, istart, pos);
+
+    if (start) {
+        /* Seed the hash at the first eligible boundary of this job. Its
+         * 64-byte window can straddle two input buffers. Later calls resume
+         * from the hash of the bytes actually loaded. */
+        size_t const fromInput = MIN(start, RSYNC_LENGTH);
+        size_t const fromBuffer = RSYNC_LENGTH - fromInput;
+        if (fromBuffer) {
+            BYTE const* const end = (BYTE const*)mtctx->inBuff.buffer.start + filled;
+            assert(filled >= fromBuffer);
+            ZSTD_ldm_gear_reset(&mtctx->rsync, end - fromBuffer, fromBuffer);
         }
-    } else {
-        /* We have enough bytes buffered to initialize the hash,
-         * and have processed enough bytes to find a sync point.
-         * Start scanning at the beginning of the input.
-         */
-        assert(mtctx->inBuff.filled >= RSYNC_MIN_BLOCK_SIZE);
-        assert(RSYNC_MIN_BLOCK_SIZE >= RSYNC_LENGTH);
-        pos = 0;
-        prev = (BYTE const*)mtctx->inBuff.buffer.start + mtctx->inBuff.filled - RSYNC_LENGTH;
-        hash = ZSTD_rollingHash_compute(prev, RSYNC_LENGTH);
-        if ((hash & hitMask) == hitMask) {
-            /* We're already at a sync point so don't load any more until
-             * we're able to flush this sync point.
-             * This likely happened because the job table was full so we
-             * couldn't add our job.
-             */
-            syncPoint.toLoad = 0;
-            syncPoint.flush = 1;
-            return syncPoint;
-        }
+        ZSTD_ldm_gear_reset(&mtctx->rsync, istart + (start - fromInput), fromInput);
     }
-    /* Starting with the hash of the previous RSYNC_LENGTH bytes, roll
-     * through the input. If we hit a synchronization point, then cut the
-     * job off, and tell the compressor to flush the job. Otherwise, load
-     * all the bytes and continue as normal.
-     * If we go too long without a synchronization point (targetSectionSize)
-     * then a block will be emitted anyways, but this is okay, since if we
-     * are already synchronized we will remain synchronized.
-     */
-    assert(pos < RSYNC_LENGTH || ZSTD_rollingHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
-    for (; pos < syncPoint.toLoad; ++pos) {
-        BYTE const toRemove = pos < RSYNC_LENGTH ? prev[pos] : istart[pos - RSYNC_LENGTH];
-        /* This assert is very expensive, and Debian compiles with asserts enabled.
-         * So disable it for now. We can get similar coverage by checking it at the
-         * beginning & end of the loop.
-         * assert(pos < RSYNC_LENGTH || ZSTD_rollingHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
-         */
-        hash = ZSTD_rollingHash_rotate(hash, toRemove, istart[pos], primePower);
-        assert(mtctx->inBuff.filled + pos >= RSYNC_MIN_BLOCK_SIZE);
-        if ((hash & hitMask) == hitMask) {
-            syncPoint.toLoad = pos + 1;
-            syncPoint.flush = 1;
-            ++pos; /* for assert */
-            break;
-        }
+    if ((mtctx->rsync.rolling & mtctx->rsync.stopMask) == 0) {
+        /* Also retry a split that could not be flushed on the last call. */
+        syncPoint.toLoad = start;
+        syncPoint.flush = 1;
+        return syncPoint;
     }
-    assert(pos < RSYNC_LENGTH || ZSTD_rollingHash_compute(istart + pos - RSYNC_LENGTH, RSYNC_LENGTH) == hash);
+    split = ZSTD_ldm_gear_firstSplit(&mtctx->rsync, istart + start, syncPoint.toLoad - start);
+    if (split) {
+        syncPoint.toLoad = start + split;
+        syncPoint.flush = 1;
+    }
     return syncPoint;
 }
 

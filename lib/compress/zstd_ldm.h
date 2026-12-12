@@ -25,11 +25,15 @@ typedef struct {
     U64 stopMask;
 } ldmRollingHashState_t;
 
+void ZSTD_ldm_gear_init(ldmRollingHashState_t* state, unsigned windowLength, unsigned hashRateLog);
 void ZSTD_ldm_gear_reset(ldmRollingHashState_t* state,
                         BYTE const* data, size_t minMatchLength);
 size_t ZSTD_ldm_gear_feed(ldmRollingHashState_t* state,
                          BYTE const* data, size_t size,
                          size_t* splits, unsigned* numSplits);
+
+/* Return the number of bytes through the first split, or zero if there is none. */
+size_t ZSTD_ldm_gear_firstSplit(ldmRollingHashState_t* state, BYTE const* data, size_t size);
 
 void ZSTD_ldm_fillHashTable(
             ldmState_t* state, const BYTE* ip,
