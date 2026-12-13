@@ -281,6 +281,9 @@ size_t COVER_sum(const size_t *samplesSizes, unsigned nbSamples) {
   size_t sum = 0;
   unsigned i;
   for (i = 0; i < nbSamples; ++i) {
+    if (samplesSizes[i] > SIZE_MAX - sum) {
+      return ERROR(srcSize_wrong); /* sum would overflow */
+    }
     sum += samplesSizes[i];
   }
   return sum;
@@ -657,6 +660,14 @@ static size_t COVER_ctx_init(COVER_ctx_t *ctx, const void *samplesBuffer,
   if (trainingSamplesSize < MAX(d, sizeof(U64))) {
     DISPLAYLEVEL(1, "Training samples size is too small (%u), minimum size is %u\n",
                  (unsigned)trainingSamplesSize, (unsigned)MAX(d, sizeof(U64)));
+    return ERROR(srcSize_wrong);
+  }
+
+  /* COVER_sum() overflows into an error code when the sample sizes overflow
+   * size_t; surface that as a normal training error rather than continuing
+   * with a corrupted size. */
+  if (ZDICT_isError(trainingSamplesSize) || ZDICT_isError(testSamplesSize)) {
+    DISPLAYLEVEL(1, "Total samples size is too large to represent\n");
     return ERROR(srcSize_wrong);
   }
   /* Check if there are at least 5 training samples */
