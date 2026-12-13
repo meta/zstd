@@ -6613,6 +6613,132 @@ static int basicUnitTests(U32 const seed, double compressibility)
     }
     DISPLAYLEVEL(3, "OK \n");
 
+    DISPLAYLEVEL(3, "test%3i : extreme parameters at experimental API boundary : ", testNb++);
+    {   /* Out-of-range cParams passed by value must be clamped (like
+         * ZSTD_adjustCParams()), not reach shift/table-index arithmetic.
+         * Estimates for extreme values must match the clamped values. */
+        ZSTD_compressionParameters extreme = ZSTD_getCParams(3, 0, 0);
+        ZSTD_compressionParameters clamped = extreme;
+        ZSTD_compressionParameters wrapped = extreme;
+        ZSTD_compressionParameters clampedMin = extreme;
+        static const char dict[] = "hello dictionary hello dictionary hello";
+        ZSTD_CDict* cdictExtreme;
+        ZSTD_CDict* cdictClamped;
+        extreme.windowLog = 100;
+        extreme.hashLog = 100;
+        extreme.chainLog = 100;
+        extreme.searchLog = 100;
+        extreme.minMatch = 100;
+        extreme.targetLength = ~0U;
+        extreme.strategy = (ZSTD_strategy)100;
+        clamped.windowLog = ZSTD_WINDOWLOG_MAX;
+        clamped.hashLog = ZSTD_HASHLOG_MAX;
+        clamped.chainLog = ZSTD_CHAINLOG_MAX;
+        clamped.searchLog = ZSTD_SEARCHLOG_MAX;
+        clamped.minMatch = ZSTD_MINMATCH_MAX;
+        clamped.targetLength = ZSTD_TARGETLENGTH_MAX;
+        clamped.strategy = ZSTD_STRATEGY_MAX;
+        CHECK_EQ(ZSTD_estimateCCtxSize_usingCParams(extreme),
+                 ZSTD_estimateCCtxSize_usingCParams(clamped));
+        CHECK_EQ(ZSTD_estimateCStreamSize_usingCParams(extreme),
+                 ZSTD_estimateCStreamSize_usingCParams(clamped));
+        CHECK_EQ(ZSTD_estimateCDictSize_advanced(1024, extreme, ZSTD_dlm_byCopy),
+                 ZSTD_estimateCDictSize_advanced(1024, clamped, ZSTD_dlm_byCopy));
+        /* Values that wrap to negative when cast to int clamp to the minimum. */
+        wrapped.windowLog = ~0U;
+        wrapped.hashLog = ~0U;
+        wrapped.chainLog = ~0U;
+        wrapped.searchLog = ~0U;
+        wrapped.minMatch = ~0U;
+        wrapped.targetLength = ~0U;
+        wrapped.strategy = (ZSTD_strategy)-1;
+        clampedMin.windowLog = ZSTD_WINDOWLOG_MIN;
+        clampedMin.hashLog = ZSTD_HASHLOG_MIN;
+        clampedMin.chainLog = ZSTD_CHAINLOG_MIN;
+        clampedMin.searchLog = ZSTD_SEARCHLOG_MIN;
+        clampedMin.minMatch = ZSTD_MINMATCH_MIN;
+        clampedMin.targetLength = ZSTD_TARGETLENGTH_MIN;
+        clampedMin.strategy = ZSTD_STRATEGY_MIN;
+        CHECK_EQ(ZSTD_estimateCCtxSize_usingCParams(wrapped),
+                 ZSTD_estimateCCtxSize_usingCParams(clampedMin));
+        CHECK_EQ(ZSTD_estimateCDictSize_advanced(sizeof(dict), wrapped, ZSTD_dlm_byCopy),
+                 ZSTD_estimateCDictSize_advanced(sizeof(dict), clampedMin, ZSTD_dlm_byCopy));
+        /* CDict creation with extreme cParams behaves like the clamped ones. */
+        cdictExtreme = ZSTD_createCDict_advanced(dict, sizeof(dict),
+                ZSTD_dlm_byCopy, ZSTD_dct_auto, extreme, ZSTD_defaultCMem);
+        cdictClamped = ZSTD_createCDict_advanced(dict, sizeof(dict),
+                ZSTD_dlm_byCopy, ZSTD_dct_auto, clamped, ZSTD_defaultCMem);
+        CHECK(cdictExtreme != NULL);
+        CHECK(cdictClamped != NULL);
+        CHECK_EQ(ZSTD_sizeof_CDict(cdictExtreme), ZSTD_sizeof_CDict(cdictClamped));
+        {   ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+            CHECK(cctx != NULL);
+            CHECK_Z(ZSTD_compress_usingCDict(cctx, compressedBuffer, compressedBufferSize,
+                                             CNBuffer, 1024, cdictExtreme));
+            ZSTD_freeCCtx(cctx);
+        }
+        ZSTD_freeCDict(cdictExtreme);
+        ZSTD_freeCDict(cdictClamped);
+        {   size_t const workspaceSize = ZSTD_estimateCDictSize_advanced(sizeof(dict), wrapped, ZSTD_dlm_byCopy);
+            void* workspace;
+            const ZSTD_CDict* cdict;
+            CHECK(!ZSTD_isError(workspaceSize));
+            workspace = malloc(workspaceSize);
+            CHECK(workspace != NULL);
+            cdict = ZSTD_initStaticCDict(workspace, workspaceSize, dict, sizeof(dict),
+                                         ZSTD_dlm_byCopy, ZSTD_dct_auto, wrapped);
+            CHECK(cdict != NULL);
+            free(workspace);
+        }
+        /* ZSTD_compressBegin_advanced must return an error, not assert, on bad cParams. */
+        {   ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+            ZSTD_parameters badParams = ZSTD_getParams(3, 0, 0);
+            size_t res;
+            CHECK(cctx != NULL);
+            badParams.cParams = extreme;
+            res = ZSTD_compressBegin_advanced(cctx, NULL, 0, badParams, 0);
+            CHECK(ZSTD_isError(res));
+            CHECK_EQ(ZSTD_getErrorCode(res), ZSTD_error_parameter_outOfBound);
+            ZSTD_freeCCtx(cctx);
+        }
+        /* Levels above the maximum are clamped, not iterated over. */
+        CHECK_EQ(ZSTD_estimateCCtxSize(INT_MAX), ZSTD_estimateCCtxSize(ZSTD_maxCLevel()));
+        CHECK_EQ(ZSTD_estimateCStreamSize(INT_MAX), ZSTD_estimateCStreamSize(ZSTD_maxCLevel()));
+        /* Decoding buffer estimates must not wrap around or collide with error codes. */
+        {   size_t const rbOverhead =
+                ZSTD_decodingBufferSize_min(ZSTD_BLOCKSIZE_MAX, ZSTD_CONTENTSIZE_UNKNOWN) - ZSTD_BLOCKSIZE_MAX;
+            size_t const dstreamWindowCollision =
+                (size_t)-1 - ZSTD_estimateDCtxSize() - ZSTD_BLOCKSIZE_MAX - rbOverhead - 19;
+            size_t const rbWindowCollision = (size_t)-20 - rbOverhead;
+            CHECK_EQ(ZSTD_getErrorCode(ZSTD_decodingBufferSize_min(~0ULL, ZSTD_CONTENTSIZE_UNKNOWN)),
+                     ZSTD_error_frameParameter_windowTooLarge);
+            CHECK_EQ(ZSTD_getErrorCode(ZSTD_decodingBufferSize_min(~0ULL, (unsigned long long)(size_t)-20)),
+                     ZSTD_error_frameParameter_windowTooLarge);
+            CHECK_EQ(ZSTD_getErrorCode(ZSTD_decodingBufferSize_min(rbWindowCollision, ZSTD_CONTENTSIZE_UNKNOWN)),
+                     ZSTD_error_frameParameter_windowTooLarge);
+            CHECK_EQ(ZSTD_decodingBufferSize_min(~0ULL, 100), 100);
+            CHECK_EQ(ZSTD_getErrorCode(ZSTD_estimateDStreamSize((size_t)-1)),
+                     ZSTD_error_frameParameter_windowTooLarge);
+            CHECK_EQ(ZSTD_getErrorCode(ZSTD_estimateDStreamSize(dstreamWindowCollision)),
+                     ZSTD_error_frameParameter_windowTooLarge);
+        }
+#ifdef ZSTD_MULTITHREAD
+        /* rsyncable is a boolean: clamp to 0..1, not to overlapLog bounds. */
+        {   ZSTD_CCtx_params* const params = ZSTD_createCCtxParams();
+            int value = -1;
+            CHECK(params != NULL);
+            CHECK_EQ(ZSTD_CCtxParams_setParameter(params, ZSTD_c_rsyncable, 99), 1);
+            CHECK_Z(ZSTD_CCtxParams_getParameter(params, ZSTD_c_rsyncable, &value));
+            CHECK_EQ(value, 1);
+            CHECK_EQ(ZSTD_CCtxParams_setParameter(params, ZSTD_c_rsyncable, -5), 0);
+            CHECK_Z(ZSTD_CCtxParams_getParameter(params, ZSTD_c_rsyncable, &value));
+            CHECK_EQ(value, 0);
+            ZSTD_freeCCtxParams(params);
+        }
+#endif
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
 
     /* ZSTDMT simple MT compression test */
     DISPLAYLEVEL(3, "test%3i : create ZSTDMT CCtx : ", testNb++);

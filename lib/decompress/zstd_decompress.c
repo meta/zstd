@@ -2094,11 +2094,19 @@ static size_t ZSTD_decodingBufferSize_internal(unsigned long long windowSize, un
     size_t const blockSize = MIN((size_t)MIN(windowSize, ZSTD_BLOCKSIZE_MAX), blockSizeMax);
     /* Keep a full history window between the next block's output space and the
      * previous lap. A wrap leaves up to one block's output space unused at the
-     * end, so reserve that space at both ends of the ring. */
-    unsigned long long const neededRBSize = windowSize + 2 * ZSTD_blockOutputSpace(blockSize);
+     * end, so reserve that space at both ends of the ring.
+     * Saturate instead of wrapping when windowSize is close to
+     * ZSTD_CONTENTSIZE_UNKNOWN: a small frameContentSize can still cap
+     * the result below, but an unknown content size then requires a
+     * buffer too large to represent, which is an error. */
+    unsigned long long const overhead = 2 * (unsigned long long)ZSTD_blockOutputSpace(blockSize);
+    unsigned long long const neededRBSize = (windowSize > ZSTD_CONTENTSIZE_UNKNOWN - overhead)
+                                         ? ZSTD_CONTENTSIZE_UNKNOWN
+                                         : windowSize + overhead;
     unsigned long long const neededSize = MIN(frameContentSize, neededRBSize);
     size_t const minRBSize = (size_t) neededSize;
-    RETURN_ERROR_IF((unsigned long long)minRBSize != neededSize,
+    RETURN_ERROR_IF((unsigned long long)minRBSize != neededSize
+                 || ZSTD_isError(minRBSize),
                     frameParameter_windowTooLarge, "");
     return minRBSize;
 }
@@ -2113,7 +2121,11 @@ size_t ZSTD_estimateDStreamSize(size_t windowSize)
     size_t const blockSize = MIN(windowSize, ZSTD_BLOCKSIZE_MAX);
     size_t const inBuffSize = blockSize;  /* no block can be larger */
     size_t const outBuffSize = ZSTD_decodingBufferSize_min(windowSize, ZSTD_CONTENTSIZE_UNKNOWN);
-    return ZSTD_estimateDCtxSize() + inBuffSize + outBuffSize;
+    size_t const dctxSize = ZSTD_estimateDCtxSize();
+    if (ZSTD_isError(outBuffSize)) return outBuffSize;
+    RETURN_ERROR_IF(outBuffSize > ERROR(maxCode) - dctxSize - inBuffSize,
+                    frameParameter_windowTooLarge, "");
+    return dctxSize + inBuffSize + outBuffSize;
 }
 
 size_t ZSTD_estimateDStreamSize_fromFrame(const void* src, size_t srcSize)
