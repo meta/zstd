@@ -4789,6 +4789,19 @@ static size_t ZSTD_compressContinue_internal (ZSTD_CCtx* cctx,
     RETURN_ERROR_IF(cctx->stage==ZSTDcs_created, stage_wrong,
                     "missing init (ZSTD_compressBegin)");
 
+    /* control src size before compressing anything :
+     * internal buffers were sized for the pledged src size, so compressing
+     * more than that would report misleading errors (e.g. dstSize_tooSmall) */
+    if (cctx->pledgedSrcSizePlusOne != 0) {
+        ZSTD_STATIC_ASSERT(ZSTD_CONTENTSIZE_UNKNOWN == (unsigned long long)-1);
+        RETURN_ERROR_IF(
+            (cctx->consumedSrcSize + 1 > cctx->pledgedSrcSizePlusOne) || (srcSize > cctx->pledgedSrcSizePlusOne - 1 - cctx->consumedSrcSize),
+            srcSize_wrong,
+            "error : pledgedSrcSize = %u, while realSrcSize >= %u",
+            (unsigned)cctx->pledgedSrcSizePlusOne-1,
+            (unsigned)(cctx->consumedSrcSize + srcSize));
+    }
+
     if (frame && (cctx->stage==ZSTDcs_init)) {
         fhSize = ZSTD_writeFrameHeader(dst, dstCapacity, &cctx->appliedParams,
                                        cctx->pledgedSrcSizePlusOne-1, cctx->dictID);
@@ -4824,15 +4837,9 @@ static size_t ZSTD_compressContinue_internal (ZSTD_CCtx* cctx,
         cctx->consumedSrcSize += srcSize;
         cctx->producedCSize += (cSize + fhSize);
         assert(!(cctx->appliedParams.fParams.contentSizeFlag && cctx->pledgedSrcSizePlusOne == 0));
-        if (cctx->pledgedSrcSizePlusOne != 0) {  /* control src size */
-            ZSTD_STATIC_ASSERT(ZSTD_CONTENTSIZE_UNKNOWN == (unsigned long long)-1);
-            RETURN_ERROR_IF(
-                cctx->consumedSrcSize+1 > cctx->pledgedSrcSizePlusOne,
-                srcSize_wrong,
-                "error : pledgedSrcSize = %u, while realSrcSize >= %u",
-                (unsigned)cctx->pledgedSrcSizePlusOne-1,
-                (unsigned)cctx->consumedSrcSize);
-        }
+        /* src size was controlled before compression, see above */
+        assert(cctx->pledgedSrcSizePlusOne == 0
+            || cctx->consumedSrcSize+1 <= cctx->pledgedSrcSizePlusOne);
         return cSize + fhSize;
     }
 }
