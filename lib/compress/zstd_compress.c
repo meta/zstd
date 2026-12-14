@@ -1406,6 +1406,9 @@ size_t ZSTD_CCtx_refPrefix_advanced(
  *  Also dumps dictionary */
 size_t ZSTD_CCtx_reset(ZSTD_CCtx* cctx, ZSTD_ResetDirective reset)
 {
+    RETURN_ERROR_IF((U32)reset < (U32)ZSTD_reset_session_only
+                 || (U32)reset > (U32)ZSTD_reset_session_and_parameters,
+                    parameter_outOfBound, "invalid resetDirective");
     if ( (reset == ZSTD_reset_session_only)
       || (reset == ZSTD_reset_session_and_parameters) ) {
 #ifdef ZSTD_MULTITHREAD

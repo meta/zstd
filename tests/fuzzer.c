@@ -4366,6 +4366,35 @@ static int basicUnitTests(U32 const seed, double compressibility)
     }
     DISPLAYLEVEL(3, "OK \n");
 
+    DISPLAYLEVEL(3, "test%3u : invalid resetDirective : ", testNb++);
+    {   ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+        int level = 0;
+        int windowLogMax = 0;
+        if (cctx==NULL || dctx==NULL) goto _output_error;
+        CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, 7) );
+        CHECK_Z( ZSTD_DCtx_setParameter(dctx, ZSTD_d_windowLogMax, 20) );
+        CHECK_EQ( ZSTD_getErrorCode(ZSTD_CCtx_reset(cctx, (ZSTD_ResetDirective)0)), ZSTD_error_parameter_outOfBound );
+        CHECK_EQ( ZSTD_getErrorCode(ZSTD_CCtx_reset(cctx, (ZSTD_ResetDirective)4)), ZSTD_error_parameter_outOfBound );
+        CHECK_EQ( ZSTD_getErrorCode(ZSTD_DCtx_reset(dctx, (ZSTD_ResetDirective)0)), ZSTD_error_parameter_outOfBound );
+        CHECK_EQ( ZSTD_getErrorCode(ZSTD_DCtx_reset(dctx, (ZSTD_ResetDirective)4)), ZSTD_error_parameter_outOfBound );
+        /* a rejected directive resets nothing */
+        CHECK_Z( ZSTD_CCtx_getParameter(cctx, ZSTD_c_compressionLevel, &level) );
+        CHECK_EQ( level, 7 );
+        CHECK_Z( ZSTD_DCtx_getParameter(dctx, ZSTD_d_windowLogMax, &windowLogMax) );
+        CHECK_EQ( windowLogMax, 20 );
+        /* valid directives still work */
+        CHECK_Z( ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only) );
+        CHECK_Z( ZSTD_CCtx_reset(cctx, ZSTD_reset_parameters) );
+        CHECK_Z( ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters) );
+        CHECK_Z( ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only) );
+        CHECK_Z( ZSTD_DCtx_reset(dctx, ZSTD_reset_parameters) );
+        CHECK_Z( ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters) );
+        ZSTD_freeCCtx(cctx);
+        ZSTD_freeDCtx(dctx);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     DISPLAYLEVEL(3, "test%3i : ZSTD_checkCParams : ", testNb++);
     {
         ZSTD_parameters params = ZSTD_getParams(3, 0, 0);

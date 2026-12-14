@@ -2045,6 +2045,9 @@ size_t ZSTD_DCtx_setParameter(ZSTD_DCtx* dctx, ZSTD_dParameter dParam, int value
 
 size_t ZSTD_DCtx_reset(ZSTD_DCtx* dctx, ZSTD_ResetDirective reset)
 {
+    RETURN_ERROR_IF((U32)reset < (U32)ZSTD_reset_session_only
+                 || (U32)reset > (U32)ZSTD_reset_session_and_parameters,
+                    parameter_outOfBound, "invalid resetDirective");
     if ( (reset == ZSTD_reset_session_only)
       || (reset == ZSTD_reset_session_and_parameters) ) {
         ZSTD_DCtx_resetSession(dctx);
