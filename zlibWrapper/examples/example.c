@@ -574,6 +574,47 @@ void test_dict_inflate(Byte *compr, uLong comprLen, Byte *uncompr,
 }
 
 /* ===========================================================================
+ * Test inflateBackInit() with uninitialized reserved/state fields and NULL
+ */
+static void test_inflate_back(void) {
+    int err;
+    z_stream back_stream;
+    unsigned char *window = (unsigned char *)malloc(1U << 15);
+    if (window == Z_NULL) {
+        fprintf(stderr, "out of memory\n");
+        exit(1);
+    }
+
+    if (inflateBackInit(Z_NULL, 15, window) != Z_STREAM_ERROR) {
+        fprintf(stderr, "inflateBackInit(NULL) should fail with Z_STREAM_ERROR\n");
+        free(window);
+        exit(1);
+    }
+
+    /* Per zlib.h, callers only initialize zalloc, zfree, and opaque before
+     * inflateBackInit(); fill the rest with non-zero bytes to catch reads of
+     * uninitialized strm->reserved or frees of uninitialized strm->state. */
+    memset(&back_stream, 0xA5, sizeof(back_stream));
+    back_stream.zalloc = zalloc;
+    back_stream.zfree = zfree;
+    back_stream.opaque = (voidpf)0;
+
+    err = inflateBackInit(&back_stream, 15, window);
+    CHECK_ERR(err, "inflateBackInit");
+
+    if (ZWRAP_isUsingZSTDdecompression(&back_stream)) {
+        fprintf(stderr, "inflateBackInit should use zlib decompression\n");
+        free(window);
+        exit(1);
+    }
+
+    err = inflateBackEnd(&back_stream);
+    CHECK_ERR(err, "inflateBackEnd");
+
+    free(window);
+}
+
+/* ===========================================================================
  * Usage:  example [output.gz  [input.gz]]
  */
 
@@ -628,6 +669,8 @@ int main(int argc, char *argv[]) {
 
     test_dict_deflate(compr, comprLen);
     test_dict_inflate(compr, comprLen, uncompr, uncomprLen);
+
+    test_inflate_back();
 
     free(compr);
     free(uncompr);
