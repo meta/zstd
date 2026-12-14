@@ -206,18 +206,28 @@ static void ZSTD_ldm_insertEntry(ldmState_t* ldmState,
 /** ZSTD_ldm_countBackwardsMatch() :
  *  Returns the number of bytes that match backwards before pIn and pMatch.
  *
- *  We count only bytes where pMatch >= pBase and pIn >= pAnchor. */
+ *  Precondition: pIn >= pAnchor and pMatch >= pMatchBase. */
 static size_t ZSTD_ldm_countBackwardsMatch(
             const BYTE* pIn, const BYTE* pAnchor,
             const BYTE* pMatch, const BYTE* pMatchBase)
 {
-    size_t matchLength = 0;
-    while (pIn > pAnchor && pMatch > pMatchBase && pIn[-1] == pMatch[-1]) {
+    const BYTE* const pStart = pIn;
+    const BYTE* pInLimit;
+    assert(pIn >= pAnchor);
+    assert(pMatch >= pMatchBase);
+    pInLimit = pIn - MIN((size_t)(pIn - pAnchor), (size_t)(pMatch - pMatchBase));
+    while ((size_t)(pIn - pInLimit) >= sizeof(size_t)) {
+        size_t const diff = MEM_readST(pIn - sizeof(size_t)) ^ MEM_readST(pMatch - sizeof(size_t));
+        if (diff != 0)
+            return (size_t)(pStart - pIn) + ZSTD_NbCommonBytes(MEM_swapST(diff));
+        pIn -= sizeof(size_t);
+        pMatch -= sizeof(size_t);
+    }
+    while (pIn > pInLimit && pIn[-1] == pMatch[-1]) {
         pIn--;
         pMatch--;
-        matchLength++;
     }
-    return matchLength;
+    return (size_t)(pStart - pIn);
 }
 
 /** ZSTD_ldm_countBackwardsMatch_2segments() :
