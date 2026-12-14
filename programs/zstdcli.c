@@ -1527,7 +1527,7 @@ int main(int argCount, const char* argv[])
 #ifndef ZSTD_NODICT
         ZDICT_params_t zParams;
         zParams.compressionLevel = dictCLevel;
-        zParams.notificationLevel = (unsigned)g_displayLevel;
+        zParams.notificationLevel = (unsigned)MAX(0, g_displayLevel);
         zParams.dictID = dictID;
         if (nbWorkers == NBWORKERS_UNSET) nbWorkers = init_nbWorkers(ZSTDCLI_NBTHREADS_DEFAULT);
         if (dict == cover) {
