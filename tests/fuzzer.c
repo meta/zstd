@@ -6585,6 +6585,39 @@ static int basicUnitTests(U32 const seed, double compressibility)
         }
         DISPLAYLEVEL(3, "OK \n");
 
+        DISPLAYLEVEL(3, "test%3i : COVER_map_init rejects overflowing dmer map sizes : ", testNb++);
+        /* COVER_map_init() must reject sizes that would shift by >= 32 or
+         * overflow size_t on 32-bit platforms before COVER_buildDictionary()
+         * touches dictBuffer. */
+        {   size_t const tinySampleSizes[8] = { 16, 16, 16, 16, 16, 16, 16, 16 };
+            unsigned const badK[2] = { (1U << 30) + 8, 0xFFFFFFFFU };
+            unsigned const badD[2] = { 8, 1 };
+            unsigned idx;
+            for (idx = 0; idx < 2; idx++) {
+                ZDICT_cover_params_t coverParams;
+                size_t res;
+                memset(&coverParams, 0, sizeof(coverParams));
+                coverParams.k = badK[idx];
+                coverParams.d = badD[idx];
+                res = ZDICT_trainFromBuffer_cover(dictBuffer, (size_t)badK[idx],
+                                                  CNBuffer, tinySampleSizes, 8,
+                                                  coverParams);
+                if (ZSTD_getErrorCode(res) != ZSTD_error_memory_allocation) goto _output_error;
+            }
+            if (MEM_32bits()) {
+                ZDICT_cover_params_t coverParams;
+                size_t res;
+                memset(&coverParams, 0, sizeof(coverParams));
+                coverParams.k = (1U << 27) + 8;
+                coverParams.d = 8;
+                res = ZDICT_trainFromBuffer_cover(dictBuffer, (size_t)coverParams.k,
+                                                  CNBuffer, tinySampleSizes, 8,
+                                                  coverParams);
+                if (ZSTD_getErrorCode(res) != ZSTD_error_memory_allocation) goto _output_error;
+            }
+        }
+        DISPLAYLEVEL(3, "OK \n");
+
         DISPLAYLEVEL(3, "test%3i : check dictID : ", testNb++);
         dictID = ZDICT_getDictID(dictBuffer, dictSize);
         if (dictID==0) goto _output_error;

@@ -144,7 +144,7 @@ typedef struct COVER_map_s {
  * Clear the map.
  */
 static void COVER_map_clear(COVER_map_t *map) {
-  memset(map->data, MAP_EMPTY_VALUE, map->size * sizeof(COVER_map_pair_t));
+  memset(map->data, MAP_EMPTY_VALUE, (size_t)map->size * sizeof(COVER_map_pair_t));
 }
 
 /**
@@ -154,14 +154,35 @@ static void COVER_map_clear(COVER_map_t *map) {
  * The map is only guaranteed to be large enough to hold size elements.
  */
 static int COVER_map_init(COVER_map_t *map, U32 size) {
-  map->sizeLog = ZSTD_highbit32(size) + 2;
-  map->size = (U32)1 << map->sizeLog;
-  map->sizeMask = map->size - 1;
-  map->data = (COVER_map_pair_t *)malloc(map->size * sizeof(COVER_map_pair_t));
-  if (!map->data) {
-    map->sizeLog = 0;
-    map->size = 0;
+  map->data = NULL;
+  map->sizeLog = 0;
+  map->size = 0;
+  map->sizeMask = 0;
+  if (size == 0) {
     return 0;
+  }
+  {
+    const U32 sizeLog = ZSTD_highbit32(size) + 2;
+    if (sizeLog >= 32) {
+      return 0;
+    }
+    {
+      const U32 mapSize = (U32)1 << sizeLog;
+      const size_t allocSize = (size_t)mapSize * sizeof(COVER_map_pair_t);
+      if (allocSize / sizeof(COVER_map_pair_t) != (size_t)mapSize) {
+        return 0;
+      }
+      map->sizeLog = sizeLog;
+      map->size = mapSize;
+      map->sizeMask = mapSize - 1;
+      map->data = (COVER_map_pair_t *)malloc(allocSize);
+      if (!map->data) {
+        map->sizeLog = 0;
+        map->size = 0;
+        map->sizeMask = 0;
+        return 0;
+      }
+    }
   }
   COVER_map_clear(map);
   return 1;
