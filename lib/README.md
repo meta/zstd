@@ -205,6 +205,13 @@ The file structure is designed to make this selection manually achievable for an
   `ZSTD_DCtx` decompression contexts,
   but might also result in a small decompression speed cost.
 
+- The build macro `ZSTD_RISCV_CACHE_TUNED` can be set to 1 to use cache-aware
+  match-finder tables for levels 9 and 19 on sources above 256 KB. On RV64
+  cores with a small shared L2 it trades a small amount of compressed size for
+  compression throughput. It has no effect on other levels or targets and is
+  disabled by default. Build with
+  `MOREFLAGS="-DZSTD_RISCV_CACHE_TUNED=1"`.
+
 - The C compiler macros `ZSTDLIB_VISIBLE`, `ZSTDERRORLIB_VISIBLE` and `ZDICTLIB_VISIBLE`
   can be overridden to control the visibility of zstd's API. Additionally,
   `ZSTDLIB_STATIC_API` and `ZDICTLIB_STATIC_API` can be overridden to control the visibility
