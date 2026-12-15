@@ -11,6 +11,58 @@ This directory contains the following programs and scripts:
 - `zstreamtest` : Fuzzer test tool for zstd streaming API
 - `legacy` : Test tool to test decoding of legacy zstd frames
 - `decodecorpus` : Tool to generate valid Zstandard frames, for verifying decoder implementations
+- `adapt_bench.py` : script measuring end-to-end throughput of `zstd --adapt` under I/O constraints
+
+
+#### `adapt_bench.py` - script for measuring `--adapt` throughput
+
+`--adapt` selects a compression level depending on I/O conditions,
+so its result depends on timing, and can't be checked by a deterministic test.
+This script streams the same input through `zstd` with a limited input rate,
+and drains its output with a limited output rate, or into a real file on a real device.
+It compares `--adapt` with fixed levels, and optionally several `zstd` binaries.
+
+For each run, it reports average throughput (input size / wall time), compression ratio,
+and the levels selected over time.
+It also reports the I/O limit : the time the run would take if compression was never the bottleneck,
+given the compressed size it achieved.
+`effic.` is the I/O limit divided by wall time.
+A good adaptive run stays close to 100%, while compressing about as well as
+the strongest fixed level which also stays close to 100%.
+
+Timing varies between runs, so compare several of them :
+`--repeat N` runs each binary in adaptive mode N times, alternating binaries,
+and summarizes each with its median average throughput, and its range.
+
+`--report FILE.html` writes a self-contained HTML page (no dependency) graphing,
+for each run, input processed, input throughput and compression level over time.
+`--save FILE.json` keeps raw results, and `--load` re-renders them without running anything.
+Several saved scenarios can be combined in one report,
+which starts with the average throughput of each `--adapt` run, per scenario.
+
+Input is made of sections, cached in `--workdir` so that all runs read identical data :
+`zeros:SIZE` (low entropy, very fast to compress), `datagen:SIZE[:COMPRESSIBILITY]`
+(requires `make datagen`), and `file:PATH`.
+
+```
+# low entropy data, then harder data, with input limited to 50 MiB/s (issue #2200)
+./adapt_bench.py --data zeros:512M,datagen:1G --in-rate 50 --levels 6,12 --trace
+
+# slow output device, comparing a new build with a reference build
+./adapt_bench.py --zstd new=../programs/zstd --zstd old=/path/to/zstd --in-rate 0 --out-rate 20
+
+# real system : real input, written to a real disk (fsync'ed, included in wall time)
+./adapt_bench.py --data file:backup.tar --in-rate 0 --out-file /mnt/hdd/adapt_bench.zst
+
+# graphs : save each scenario, then combine them in one report
+./adapt_bench.py --zstd new=../programs/zstd --zstd old=/path/to/zstd --title "input 50 MiB/s" --save in.json
+./adapt_bench.py --zstd new=../programs/zstd --zstd old=/path/to/zstd --title "output 20 MiB/s" \
+    --in-rate 0 --out-rate 20 --save out.json
+./adapt_bench.py --load in.json out.json --report adapt.html
+```
+
+Use `--verify` to decompress each result and compare it with the input.
+Run `./adapt_bench.py -h` for all options.
 
 
 #### `test-zstd-versions.py` - script for testing zstd interoperability between versions
