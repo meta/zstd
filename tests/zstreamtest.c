@@ -1450,6 +1450,23 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
       DISPLAYLEVEL(3, "OK (%s)\n", ZSTD_getErrorName(r)); }
     ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);   /* leave zd in good shape for next tests */
 
+    DISPLAYLEVEL(3, "test%3i : maxWindowSize enforced on single-pass shortcut : ", testNb++);
+    {   /* Window_Size = 2 GiB, Frame_Content_Size = 256, one RLE block :
+         * whole frame fits in one call, which takes the single-pass shortcut */
+        static const BYTE frame2G[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x40, 0xa8, 0x00, 0x00, 0x03, 0x08, 0x00, 0x42 };
+        CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_windowLogMax, 10) );
+        outBuff.dst = decodedBuffer;
+        outBuff.size = CNBufferSize;
+        outBuff.pos = 0;
+        inBuff.src = frame2G;
+        inBuff.size = sizeof(frame2G);
+        inBuff.pos = 0;
+        {   size_t const r = ZSTD_decompressStream(zd, &outBuff, &inBuff);
+            if (ZSTD_getErrorCode(r) != ZSTD_error_frameParameter_windowTooLarge) goto _output_error;
+            DISPLAYLEVEL(3, "OK (%s)\n", ZSTD_getErrorName(r));
+    }   }
+    ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);   /* leave zd in good shape for next tests */
+
     DISPLAYLEVEL(3, "test%3i : dictionary source size and level : ", testNb++);
     {   ZSTD_DCtx* const dctx = ZSTD_createDCtx();
         int const maxLevel = 16;   /* first level with zstd_opt */
