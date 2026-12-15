@@ -219,9 +219,55 @@ BMK_advancedParams_t BMK_initAdvancedParams(void)
         0,                      /* ldmBuckSizeLog */
         0,                      /* ldmHashRateLog */
         ZSTD_ps_auto,           /* literalCompressionMode */
-        0                       /* useRowMatchFinder */
+        0,                      /* useRowMatchFinder */
+        0                       /* perfCounters */
     };
     return res;
+}
+
+static void BMK_displayPerfCounters(
+        const char* label,
+        const BMK_perfCounters_t* counters,
+        size_t srcSize,
+        int displayLevel)
+{
+    int printed = 0;
+    if (displayLevel < 2 || counters->availableMask == 0 || srcSize == 0) {
+        return;
+    }
+    OUTPUTLEVEL(2, "   %-10s :", label);
+    if (counters->availableMask & BMK_PERF_CYCLES) {
+        OUTPUTLEVEL(2, " %6.2f cycles/B", counters->cyclesPerRun / (double)srcSize);
+        printed = 1;
+    }
+    if (counters->availableMask & BMK_PERF_INSTRUCTIONS) {
+        OUTPUTLEVEL(2, "%s %6.2f insns/B",
+                    printed ? "," : "",
+                    counters->instructionsPerRun / (double)srcSize);
+        printed = 1;
+    }
+    if ((counters->availableMask & (BMK_PERF_CYCLES | BMK_PERF_INSTRUCTIONS))
+            == (BMK_PERF_CYCLES | BMK_PERF_INSTRUCTIONS)
+        && counters->cyclesPerRun > 0.0) {
+        OUTPUTLEVEL(2, "%s %5.2f IPC",
+                    printed ? "," : "",
+                    counters->instructionsPerRun / counters->cyclesPerRun);
+        printed = 1;
+    }
+    if (counters->availableMask & BMK_PERF_BRANCH_MISSES) {
+        if ((counters->availableMask & BMK_PERF_BRANCHES)
+                && counters->branchesPerRun > 0.0) {
+            OUTPUTLEVEL(2, "%s %5.2f%% branch-miss (%.2f/kB)",
+                        printed ? "," : "",
+                        100.0 * counters->branchMissesPerRun / counters->branchesPerRun,
+                        1000.0 * counters->branchMissesPerRun / (double)srcSize);
+        } else {
+            OUTPUTLEVEL(2, "%s %.2f branch-miss/kB",
+                        printed ? "," : "",
+                        1000.0 * counters->branchMissesPerRun / (double)srcSize);
+        }
+    }
+    OUTPUTLEVEL(2, "\n");
 }
 
 /* ********************************************************
@@ -624,8 +670,10 @@ static BMK_benchOutcome_t BMK_benchMemAdvancedNoAlloc(
                                 (U64)((double)srcSize * TIMELOOP_NANOSEC
                                       / cResult.nanoSecPerRun);
                         benchResult.cSize = cSize;
-                        if (newResult.cSpeed > benchResult.cSpeed)
+                        if (newResult.cSpeed > benchResult.cSpeed) {
                             benchResult.cSpeed = newResult.cSpeed;
+                            benchResult.cCounters = cResult.counters;
+                        }
                     }
                 }
 
@@ -661,8 +709,10 @@ static BMK_benchOutcome_t BMK_benchMemAdvancedNoAlloc(
                     U64 const newDSpeed =
                             (U64)((double)srcSize * TIMELOOP_NANOSEC
                                   / dResult.nanoSecPerRun);
-                    if (newDSpeed > benchResult.dSpeed)
+                    if (newDSpeed > benchResult.dSpeed) {
                         benchResult.dSpeed = newDSpeed;
+                        benchResult.dCounters = dResult.counters;
+                    }
                 }
 
                 {
@@ -765,6 +815,14 @@ static BMK_benchOutcome_t BMK_benchMemAdvancedNoAlloc(
         }
 
         OUTPUTLEVEL(2, "%2i#\n", cLevel);
+        if (adv->perfCounters) {
+            if (adv->mode != BMK_decodeOnly) {
+                BMK_displayPerfCounters("compress", &benchResult.cCounters, srcSize, displayLevel);
+            }
+            if (adv->mode != BMK_compressOnly) {
+                BMK_displayPerfCounters("decompress", &benchResult.dCounters, srcSize, displayLevel);
+            }
+        }
     } /* Bench */
 
     benchResult.cMem =
@@ -837,6 +895,22 @@ BMK_benchOutcome_t BMK_benchMemAdvanced(
             || !resultBuffer;
 
     if (!allocationincomplete && !dstParamsError) {
+        if (adv->perfCounters) {
+            BMK_perfStatus_e perfStatus = BMK_perf_ok;
+            if (adv->mode != BMK_decodeOnly) {
+                perfStatus = BMK_timedFnState_enablePerfCounters(timeStateCompress);
+            }
+            if (perfStatus == BMK_perf_ok && adv->mode != BMK_compressOnly) {
+                perfStatus = BMK_timedFnState_enablePerfCounters(timeStateDecompress);
+            }
+            if (perfStatus == BMK_perf_permissionDenied) {
+                DISPLAYLEVEL(1, "Warning: performance counters unavailable (permission denied; check /proc/sys/kernel/perf_event_paranoid) \n");
+            } else if (perfStatus == BMK_perf_unsupported) {
+                DISPLAYLEVEL(1, "Warning: performance counters are not supported on this platform/environment \n");
+            } else if (perfStatus != BMK_perf_ok) {
+                DISPLAYLEVEL(1, "Warning: failed to initialize performance counters \n");
+            }
+        }
         outcome = BMK_benchMemAdvancedNoAlloc(
                 srcPtrs,
                 srcSizes,
