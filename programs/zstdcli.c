@@ -318,6 +318,7 @@ static void usageAdvanced(const char* programName)
     DISPLAYOUT("  -S                            Output one benchmark result per input file. [Default: Consolidated result]\n");
     DISPLAYOUT("  -D dictionary                 Benchmark using dictionary \n");
     DISPLAYOUT("  --priority=rt                 Set process priority to real-time.\n");
+    DISPLAYOUT("  --perf-counters               Collect CPU hardware performance counters (Linux).\n");
 #endif
 
 }
@@ -920,6 +921,7 @@ int main(int argCount, const char* argv[])
         operationResult = 0,
         separateFiles = 0,
         setRealTimePrio = 0,
+        perfCounters = 0,
         singleThread = 0,
         defaultLogicalCores = 0,
         showDefaultCParams = 0,
@@ -1052,6 +1054,7 @@ int main(int argCount, const char* argv[])
                 if (!strcmp(argument, "--keep")) { removeSrcFile=0; continue; }
                 if (!strcmp(argument, "--rm")) { removeSrcFile=1; continue; }
                 if (!strcmp(argument, "--priority=rt")) { setRealTimePrio = 1; continue; }
+                if (!strcmp(argument, "--perf-counters")) { perfCounters = 1; continue; }
                 if (!strcmp(argument, "--show-default-cparams")) { showDefaultCParams = 1; continue; }
                 if (!strcmp(argument, "--content-size")) { contentSize = 1; continue; }
                 if (!strcmp(argument, "--no-content-size")) { contentSize = 0; continue; }
@@ -1468,6 +1471,10 @@ int main(int argCount, const char* argv[])
 #ifndef ZSTD_NOBENCH
         int benchThreadsMsgLevel = 2;
         if (nbWorkers == NBWORKERS_UNSET) nbWorkers = 1;
+        if (perfCounters && nbWorkers > 1) {
+            DISPLAYLEVEL(2, "Warning: --perf-counters requires single-threaded mode, forcing -T1 \n");
+            nbWorkers = 1;
+        }
         if (nbWorkers <= 1) benchThreadsMsgLevel = 3;
         if (cType != FIO_zstdCompression) {
             DISPLAYLEVEL(1, "benchmark mode is only compatible with zstd format \n");
@@ -1477,6 +1484,7 @@ int main(int argCount, const char* argv[])
         benchParams.targetCBlockSize = targetCBlockSize;
         benchParams.nbWorkers = (int)nbWorkers;
         benchParams.realTime = (unsigned)setRealTimePrio;
+        benchParams.perfCounters = perfCounters;
         benchParams.nbSeconds = bench_nbSeconds;
         benchParams.ldmFlag = ldmFlag;
         benchParams.ldmMinMatch = (int)g_ldmMinMatch;
@@ -1517,7 +1525,7 @@ int main(int argCount, const char* argv[])
         }
 
 #else
-        (void)bench_nbSeconds; (void)chunkSize; (void)setRealTimePrio; (void)separateFiles; (void)compressibility;
+        (void)bench_nbSeconds; (void)chunkSize; (void)setRealTimePrio; (void)perfCounters; (void)separateFiles; (void)compressibility;
 #endif
         goto _end;
     }

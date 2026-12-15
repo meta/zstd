@@ -721,6 +721,8 @@ Benchmarking will employ 1 worker thread by default. Use `-T#` to benchmark with
     benchmark using dictionary
 * `--priority=rt`:
     set process priority to real-time (Windows)
+* `--perf-counters`:
+    collect CPU hardware performance counters (cycles/B, instructions/B, IPC, branch-miss rate) separately for compression and decompression during benchmark mode (Linux `perf_event_open`, requires single-threaded mode and appropriate `perf_event_paranoid` permissions)
 
 Beyond compression levels, benchmarking is also compatible with other parameters, such as number of threads (`-T#`), advanced compression parameters (`--zstd=###`), dictionary compression (`-D dictionary`), or even disabling checksum verification for example.
 

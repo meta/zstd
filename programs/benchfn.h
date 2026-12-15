@@ -23,11 +23,33 @@
 
 /* ====  Benchmark any function, iterated on a set of blocks  ==== */
 
+/* Hardware performance counter results per benchmark run */
+typedef enum {
+    BMK_perf_ok = 0,
+    BMK_perf_unsupported = 1,
+    BMK_perf_permissionDenied = 2,
+    BMK_perf_error = 3
+} BMK_perfStatus_e;
+
+#define BMK_PERF_CYCLES        (1U << 0)
+#define BMK_PERF_INSTRUCTIONS  (1U << 1)
+#define BMK_PERF_BRANCHES      (1U << 2)
+#define BMK_PERF_BRANCH_MISSES (1U << 3)
+
+typedef struct {
+    unsigned availableMask;     /* bitmask of BMK_PERF_* counters collected */
+    double cyclesPerRun;        /* CPU cycles per run */
+    double instructionsPerRun;  /* retired instructions per run */
+    double branchesPerRun;      /* retired branches per run */
+    double branchMissesPerRun;  /* branch mispredictions per run */
+} BMK_perfCounters_t;
+
 /* BMK_runTime_t: valid result return type */
 
 typedef struct {
     double nanoSecPerRun;  /* time per iteration (over all blocks) */
-    size_t sumOfReturn;         /* sum of return values */
+    size_t sumOfReturn;    /* sum of return values */
+    BMK_perfCounters_t counters; /* hardware counters (zeroed when disabled) */
 } BMK_runTime_t;
 
 
@@ -154,6 +176,15 @@ BMK_timedFnState_t* BMK_createTimedFnState(unsigned total_ms, unsigned run_ms);
 void BMK_resetTimedFnState(BMK_timedFnState_t* timedFnState, unsigned total_ms, unsigned run_ms);
 void BMK_freeTimedFnState(BMK_timedFnState_t* state);
 
+/* BMK_timedFnState_enablePerfCounters() :
+ * Opt-in hardware performance counter collection (Linux perf_event_open)
+ * for runs executed through BMK_benchTimedFn() with this state.
+ * File descriptors are closed automatically by BMK_freeTimedFnState().
+ * Note: do not use with BMK_initStatic_timedFnState() unless freed via
+ * BMK_timedFnState_disablePerfCounters(). */
+BMK_perfStatus_e BMK_timedFnState_enablePerfCounters(BMK_timedFnState_t* timedFnState);
+void BMK_timedFnState_disablePerfCounters(BMK_timedFnState_t* timedFnState);
+
 
 /* BMK_timedFnState_shell and BMK_initStatic_timedFnState() :
  * Makes it possible to statically allocate a BMK_timedFnState_t on stack.
@@ -163,7 +194,7 @@ void BMK_freeTimedFnState(BMK_timedFnState_t* state);
  * It will check if provided buffer is large enough and is correctly aligned,
  * and will return NULL if conditions are not respected.
  */
-#define BMK_TIMEDFNSTATE_SIZE 64
+#define BMK_TIMEDFNSTATE_SIZE 128
 typedef union {
     char never_access_space[BMK_TIMEDFNSTATE_SIZE];
     long long alignment_enforcer;  /* must be aligned on 8-bytes boundaries */

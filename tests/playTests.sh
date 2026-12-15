@@ -1430,6 +1430,10 @@ zstd -rqi0b1e2 tmp1
 println "benchmark decompression only"
 zstd -f tmp1
 zstd -b -d -i0 tmp1.zst
+println "benchmark with --perf-counters"
+zstd -bi0 --perf-counters tmp1
+zstd -bi0 --perf-counters -T2 tmp1
+zstd -b -d -i0 --perf-counters tmp1.zst
 println "benchmark can fail - decompression on invalid data"
 zstd -b -d -i0 tmp1 && die "invalid .zst data => benchmark should have failed"
 println "benchmark decompression of several frames whose content is smaller than the frame"
