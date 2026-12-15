@@ -789,7 +789,8 @@ jobs:
         make -j zstd CC=${{ matrix.cc }} MOREFLAGS=-Werror V=1
         # Fail if the compiler or the assembler is too old to build the APX code.
         nm zstd | grep -q 'asm_loop_apx$'
-        nm zstd | grep -q ' ZSTD_decompressSequences_apxf'
+        nm zstd | grep -q ' ZSTD_decompressSequencesLoop_apxf'
+        nm zstd | grep -q ' ZSTD_decompressSequencesLoop_prefetch_apxf'
     - name: Get Intel SDE
       run: |
         curl -fsSL -o sde.tar.xz "$SDE_URL"

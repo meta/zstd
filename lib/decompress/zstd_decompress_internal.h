@@ -107,20 +107,14 @@ typedef struct {
     size_t ddictPtrCount;
 } ZSTD_DDictHashSet;
 
-#ifndef ZSTD_DECODER_INTERNAL_BUFFER
-#  define ZSTD_DECODER_INTERNAL_BUFFER  (1 << 16)
+/* Literals up to this size are stored in dctx->litBuffer. Larger literals are stored in dst. */
+#ifndef ZSTD_LITBUFFER_SIZE
+#  define ZSTD_LITBUFFER_SIZE (4 * 1024)
 #endif
 
-#define ZSTD_LBMIN 64
-#define ZSTD_LBMAX (128 << 10)
-
-/* extra buffer, compensates when dst is not large enough to store litBuffer */
-#define ZSTD_LITBUFFEREXTRASIZE  BOUNDED(ZSTD_LBMIN, ZSTD_DECODER_INTERNAL_BUFFER, ZSTD_LBMAX)
-
 typedef enum {
-    ZSTD_not_in_dst = 0,  /* Stored entirely within litExtraBuffer */
-    ZSTD_in_dst = 1,           /* Stored entirely within dst (in memory after current output write) */
-    ZSTD_split = 2            /* Split between litExtraBuffer and dst */
+    ZSTD_not_in_dst = 0,  /* Stored in litBuffer, or referenced directly in the compressed input */
+    ZSTD_in_dst = 1       /* Stored at the end of the dstCapacity given to the block decoder */
 } ZSTD_litLocation_e;
 
 struct ZSTD_DCtx_s
@@ -133,7 +127,7 @@ struct ZSTD_DCtx_s
     U32 workspace[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];   /* space needed when building huffman tables */
     const void* previousDstEnd;   /* detect continuity */
     const void* prefixStart;      /* start of current segment */
-    const void* virtualStart;     /* virtual start of previous segment if it was just before current one */
+    size_t extDictSize;           /* extDict is [dictEnd - extDictSize, dictEnd). <= PTRDIFF_MAX. */
     const void* dictEnd;          /* end of previous segment */
     size_t expected;
     ZSTD_FrameHeader fParams;
@@ -197,10 +191,8 @@ struct ZSTD_DCtx_s
     ZSTD_outBuffer expectedOutBuffer;
 
     /* workspace */
-    BYTE* litBuffer;
-    const BYTE* litBufferEnd;
     ZSTD_litLocation_e litBufferLocation;
-    BYTE litExtraBuffer[ZSTD_LITBUFFEREXTRASIZE + WILDCOPY_OVERLENGTH]; /* literal buffer can be split between storage within dst and within this scratch buffer */
+    BYTE litBuffer[ZSTD_LITBUFFER_SIZE + WILDCOPY_OVERLENGTH]; /* scratch buffer for small literals, and the end of large ones */
     BYTE headerBuffer[ZSTD_FRAMEHEADERSIZE_MAX];
 
     size_t oversizedDuration;
@@ -255,6 +247,14 @@ MEM_STATIC int ZSTD_DCtx_get_apxf(const struct ZSTD_DCtx_s *dctx) {
  * @return : size of dictionary header (size of magic number + dict ID + entropy tables) */
 size_t ZSTD_loadDEntropy(ZSTD_entropyDTables_t* entropy,
                    const void* const dict, size_t const dictSize);
+
+/*! ZSTD_segmentSize() :
+ *  @return end - start, for two pointers into the same object.
+ *  Also defines NULL - NULL == 0, which the decoder uses for "no history". */
+MEM_STATIC size_t ZSTD_segmentSize(const void* end, const void* start)
+{
+    return end == start ? 0 : (size_t)((const char*)end - (const char*)start);
+}
 
 /*! ZSTD_checkContinuity() :
  *  check if next `dst` follows previous position, where decompression ended.
