@@ -1450,6 +1450,42 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
       DISPLAYLEVEL(3, "OK (%s)\n", ZSTD_getErrorName(r)); }
     ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);   /* leave zd in good shape for next tests */
 
+    /* Memory restriction must also apply when the whole frame is
+     * available in a single call (single-pass shortcut). */
+    DISPLAYLEVEL(3, "test%3i : maxWindowSize < frame requirement, single call : ", testNb++);
+    {   /* single-segment frame, FCS = 1025, windowSize = 1025 */
+        static const BYTE frame1[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x60, 0x01, 0x03, 0x0b, 0x20, 0x00, 0x41 };
+        /* windowSize = 2 GiB, FCS = 256 */
+        static const BYTE frame2[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x40, 0xa8, 0x00, 0x00, 0x03, 0x08, 0x00, 0x42 };
+        size_t f;
+        for (f = 0; f < 2; f++) {
+            ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+            CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_windowLogMax, 10) );
+            outBuff.dst = decodedBuffer;
+            outBuff.size = CNBufferSize;
+            outBuff.pos = 0;
+            inBuff.src = f == 0 ? frame1 : frame2;
+            inBuff.size = f == 0 ? sizeof(frame1) : sizeof(frame2);
+            inBuff.pos = 0;
+            { size_t const r = ZSTD_decompressStream(zd, &outBuff, &inBuff);
+              if (ZSTD_getErrorCode(r) != ZSTD_error_frameParameter_windowTooLarge) goto _output_error; }
+        }
+        /* The same frame within the limit must still decode in one call. */
+        ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+        CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_windowLogMax, 11) );
+        outBuff.dst = decodedBuffer;
+        outBuff.size = CNBufferSize;
+        outBuff.pos = 0;
+        inBuff.src = frame1;
+        inBuff.size = sizeof(frame1);
+        inBuff.pos = 0;
+        { size_t const r = ZSTD_decompressStream(zd, &outBuff, &inBuff);
+          if (r != 0 || outBuff.pos != 1025 || inBuff.pos != inBuff.size)
+              goto _output_error; }
+        ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+        DISPLAYLEVEL(3, "OK \n");
+    }
+
     DISPLAYLEVEL(3, "test%3i : dictionary source size and level : ", testNb++);
     {   ZSTD_DCtx* const dctx = ZSTD_createDCtx();
         int const maxLevel = 16;   /* first level with zstd_opt */
