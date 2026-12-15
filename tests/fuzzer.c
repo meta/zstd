@@ -4417,6 +4417,26 @@ static void test_decoderPointerBoundaries(unsigned tnb)
             }
         }
     }
+    {   BYTE input[sizeof(BitContainerType)];
+        size_t srcSize;
+        memset(input, 0x80, sizeof(input));
+        for (srcSize = 1; srcSize <= sizeof(input); ++srcSize) {
+            BIT_DStream_t bit;
+            CHECK_Z(BIT_initDStream(&bit, input, srcSize));
+            /* limitPtr must never point past the end of the stream:
+             * one-past-the-end is the furthest it may go. */
+            CHECK(bit.limitPtr >= bit.start);
+            CHECK(bit.limitPtr <= bit.start + srcSize);
+            if (srcSize < sizeof(BitContainerType)) {
+                /* Short stream: no fast/internal reload is possible. */
+                CHECK(bit.ptr == bit.start);
+                CHECK_EQ(BIT_reloadDStreamFast(&bit), BIT_DStream_overflow);
+                CHECK_EQ(BIT_reloadDStream(&bit), BIT_DStream_endOfBuffer);
+            } else {
+                CHECK(bit.limitPtr == bit.start + sizeof(BitContainerType));
+            }
+        }
+    }
     {   static const BYTE header[] = { 128, 0x10 };
         HUF_CREATE_STATIC_CTABLE(ctable, HUF_SYMBOLVALUE_MAX);
         U32 workspace[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];
