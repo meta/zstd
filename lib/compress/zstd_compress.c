@@ -2729,6 +2729,14 @@ static void ZSTD_reduceIndex (ZSTD_MatchState_t* ms, ZSTD_CCtx_params const* par
  * Requires a little-endian 64-bit target (longOffsets can't happen there).
  * NEON only: an SSE2 version measured slower than the scalar loop on x86 (no vector lzcnt, 4 lanes). */
 
+/* SeqDef (U32 offBase, U16 litLength, U16 mlBase) is loaded as 16-bit lanes:
+ * may_alias keeps that access within the strict aliasing rules */
+#if defined(__GNUC__)
+typedef U16 __attribute__((may_alias)) ZSTD_aliasedU16;
+#else
+typedef U16 ZSTD_aliasedU16;
+#endif
+
 /* adds 1 to acc for each lane where x >= t */
 #define ZSTD_COUNT_GE(acc, x, t) acc = vsubq_u16(acc, vcgeq_u16(x, vdupq_n_u16(t)))
 
@@ -2736,7 +2744,7 @@ FORCE_INLINE_TEMPLATE void
 ZSTD_seqToCodes_8(const SeqDef* seqs, BYTE* llCode, BYTE* ofCode, BYTE* mlCode)
 {
     /* de-interleave: offBase low half, offBase high half, litLength, mlBase */
-    uint16x8x4_t const s = vld4q_u16((const U16*)(const void*)seqs);
+    uint16x8x4_t const s = vld4q_u16((const ZSTD_aliasedU16*)(const void*)seqs);
     uint16x8_t const ll = s.val[2];
     uint16x8_t const ml = s.val[3];
 
@@ -2777,6 +2785,11 @@ int ZSTD_seqToCodes(const SeqStore_t* seqStorePtr)
     assert(nbSeq <= seqStorePtr->maxNbSeq);
 #if defined(ZSTD_ARCH_ARM_NEON)
     if (MEM_64bits() && MEM_isLittleEndian()) {
+        /* ZSTD_seqToCodes_8() de-interleaves SeqDef fields from their exact layout */
+        ZSTD_STATIC_ASSERT(sizeof(SeqDef) == 8);
+        ZSTD_STATIC_ASSERT(offsetof(SeqDef, offBase) == 0);
+        ZSTD_STATIC_ASSERT(offsetof(SeqDef, litLength) == 4);
+        ZSTD_STATIC_ASSERT(offsetof(SeqDef, mlBase) == 6);
         for (; u + 8 <= nbSeq; u += 8)
             ZSTD_seqToCodes_8(sequences + u, llCodeTable + u, ofCodeTable + u, mlCodeTable + u);
     }

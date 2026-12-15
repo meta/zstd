@@ -908,10 +908,12 @@ MEM_STATIC size_t ZSTD_countShort(const BYTE* pIn, const BYTE* pMatch, const BYT
         U64 const d0 = MEM_read64(pMatch) ^ MEM_read64(pIn);
         U64 const d1 = MEM_read64(pMatch + 8) ^ MEM_read64(pIn + 8);
         if (d0 | d1) {
-            /* first differing word, and its byte offset; bit 63 keeps ctz defined without changing the result */
+            /* first differing word (m != 0), and its byte offset.
+             * ZSTD_NbCommonBytes() handles both endiannesses: trailing zeros
+             * only locate the first differing byte on little-endian CPUs */
             U64 const m = d0 ? d0 : d1;
             size_t const base = d0 ? 0 : 8;
-            return base + (ZSTD_countTrailingZeros64(m | ((U64)1 << 63)) >> 3);
+            return base + ZSTD_NbCommonBytes((size_t)m);
         }
         return 16 + ZSTD_count(pIn + 16, pMatch + 16, pInLimit);
     }

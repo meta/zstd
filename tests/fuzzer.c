@@ -522,6 +522,68 @@ static void test_compressBound(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+static void test_countShort(unsigned tnb)
+{
+    /* inputs start 16 bytes into their buffers, so ZSTD_count()'s loop limit stays inside them */
+    BYTE bufIn[16 + 64 + 16], bufMatch[16 + 64 + 16];
+    BYTE* const in = bufIn + 16;
+    BYTE* const match = bufMatch + 16;
+    U32 seed = 0x5EED;
+    size_t firstDiff, limit, i;
+
+    DISPLAYLEVEL(3, "test%3u : ZSTD_countShort() matches ZSTD_count() : ", tnb);
+    for (i = 0; i < sizeof(bufIn); i++) bufIn[i] = (BYTE)FUZ_rand(&seed);
+    for (firstDiff = 0; firstDiff <= 64; firstDiff++) {
+        for (limit = 0; limit <= 64; limit++) {
+            memcpy(bufMatch, bufIn, sizeof(bufIn));
+            /* first difference at firstDiff, random ones after it */
+            for (i = firstDiff; i < 64 + 16; i++) {
+                if (i == firstDiff || (FUZ_rand(&seed) & 1))
+                    match[i] ^= (BYTE)(1 + FUZ_rand(&seed) % 255);
+            }
+            CHECK_EQ(ZSTD_countShort(in, match, in + limit), ZSTD_count(in, match, in + limit));
+        }
+    }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
+static void test_seqToCodes(unsigned tnb)
+{
+    /* every litLength and mlBase value, every offBase bit width,
+     * and a final group of fewer than 8 sequences */
+    U32 const nbSeq = 65536 + 5;
+    SeqDef* const seqs = (SeqDef*)malloc(nbSeq * sizeof(SeqDef));
+    BYTE* const codes = (BYTE*)malloc(3 * (size_t)nbSeq);
+    SeqStore_t seqStore;
+    U32 u;
+
+    DISPLAYLEVEL(3, "test%3u : ZSTD_seqToCodes() matches the code tables : ", tnb);
+    CHECK(seqs != NULL && codes != NULL);
+    for (u = 0; u < nbSeq; u++) {
+        U32 const ofBits = u % 32;
+        seqs[u].offBase = (1U << ofBits) | (u & ((1U << ofBits) - 1));
+        seqs[u].litLength = (U16)u;
+        seqs[u].mlBase = (U16)(0xFFFF - u);
+    }
+    memset(&seqStore, 0, sizeof(seqStore));
+    seqStore.sequencesStart = seqs;
+    seqStore.sequences = seqs + nbSeq;
+    seqStore.llCode = codes;
+    seqStore.mlCode = codes + nbSeq;
+    seqStore.ofCode = codes + 2 * (size_t)nbSeq;
+    seqStore.maxNbSeq = nbSeq;
+    seqStore.longLengthType = ZSTD_llt_none;
+    (void)ZSTD_seqToCodes(&seqStore);
+    for (u = 0; u < nbSeq; u++) {
+        CHECK_EQ((U32)seqStore.llCode[u], ZSTD_LLcode(seqs[u].litLength));
+        CHECK_EQ((U32)seqStore.mlCode[u], ZSTD_MLcode(seqs[u].mlBase));
+        CHECK_EQ((U32)seqStore.ofCode[u], ZSTD_highbit32(seqs[u].offBase));
+    }
+    free(seqs);
+    free(codes);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_decompressBound(unsigned tnb)
 {
     DISPLAYLEVEL(3, "test%3u : decompressBound : ", tnb);
@@ -1023,6 +1085,10 @@ static int basicUnitTests(U32 const seed, double compressibility)
     }
 
     test_compressBound(testNb++);
+
+    test_countShort(testNb++);
+
+    test_seqToCodes(testNb++);
 
     test_decompressBound(testNb++);
 

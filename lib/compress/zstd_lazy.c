@@ -1459,7 +1459,7 @@ size_t ZSTD_RowFindBestMatch(
  * search is inlined into the lazy parsers there. Measured neutral on aarch64, so it stays outlined
  * on other targets, as do the other modes, to limit code size. */
 #if defined(__x86_64__) || defined(_M_X64)
-#define ZSTD_ROW_SEARCH_FN_ATTRS_noDict FORCE_INLINE_ATTR
+#define ZSTD_ROW_SEARCH_FN_ATTRS_noDict FORCE_INLINE_TEMPLATE
 #else
 #define ZSTD_ROW_SEARCH_FN_ATTRS_noDict ZSTD_SEARCH_FN_ATTRS
 #endif
