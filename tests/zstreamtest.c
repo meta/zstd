@@ -1803,6 +1803,36 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
     if (ZSTD_findDecompressedSize(compressedBuffer, cSize) != ZSTD_CONTENTSIZE_UNKNOWN) goto _output_error;
     DISPLAYLEVEL(3, "OK \n");
 
+    /* Regression test for #5127 : exceeding a small pledged src size must
+     * report srcSize_wrong whatever the output buffer capacity. */
+    DISPLAYLEVEL(3, "test%3i : exceeding pledgedSrcSize reports srcSize_wrong : ", testNb++);
+    {   static const size_t capacities[] = { 16, 128, 1024 };
+        size_t n;
+        for (n = 0; n < sizeof(capacities)/sizeof(capacities[0]); n++) {
+            size_t result;
+            CHECK_Z( ZSTD_CCtx_reset(zc, ZSTD_reset_session_only) );
+            CHECK_Z( ZSTD_CCtx_setPledgedSrcSize(zc, 0) );
+            outBuff.dst = compressedBuffer;
+            outBuff.size = compressedBufferSize;
+            outBuff.pos = 0;
+            inBuff.src = CNBuffer;
+            inBuff.size = 0;
+            inBuff.pos = 0;
+            CHECK_Z( ZSTD_compressStream2(zc, &outBuff, &inBuff, ZSTD_e_continue) );
+            outBuff.size = capacities[n];
+            outBuff.pos = 0;
+            inBuff.src = CNBuffer;
+            inBuff.size = 50;
+            inBuff.pos = 0;
+            result = ZSTD_compressStream2(zc, &outBuff, &inBuff, ZSTD_e_end);
+            CHECK(!ZSTD_isError(result) || ZSTD_getErrorCode(result) != ZSTD_error_srcSize_wrong,
+                  "out_cap=%u : expected srcSize_wrong, got %s ",
+                  (unsigned)capacities[n], ZSTD_getErrorName(result));
+        }
+        CHECK_Z( ZSTD_CCtx_reset(zc, ZSTD_reset_session_only) );  /* leave zc ready for next tests */
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     /* Basic multithreading compression test */
     DISPLAYLEVEL(3, "test%3i : compress %u bytes with multiple threads : ", testNb++, COMPRESSIBLE_NOISE_LENGTH);
     {   int jobSize;
