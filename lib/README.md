@@ -199,6 +199,13 @@ The file structure is designed to make this selection manually achievable for an
 - The build macro `ZSTD_NO_INTRINSICS` can be defined to disable all explicit intrinsics.
   Compiler builtins are still used.
 
+- The build macro `ZSTD_RISCV_PREFETCH_MIN_FRAME` sets the minimum known frame
+  content size, in bytes, at which the RISC-V + Zicbop build selects the long
+  (prefetch) decoder. It defaults to 4 MiB (4194304 bytes); frames with an
+  unknown content size keep the upstream decoder heuristic, and the macro has
+  no effect on other targets. Override it at build time, e.g.
+  `-DZSTD_RISCV_PREFETCH_MIN_FRAME=2097152`.
+
 - The build macro `ZSTD_DECODER_INTERNAL_BUFFER` can be set to control
   the amount of extra memory used during decompression to store literals.
   This defaults to 64kB.  Reducing this value reduces the memory footprint of
