@@ -9290,6 +9290,84 @@ static int longUnitTests(U32 const seed, double compressibility)
     }
     DISPLAYLEVEL(3, "OK \n");
 
+    DISPLAYLEVEL(3, "test%3i : fast repcode1 backward extension (noDict, dictMatchState, extDict) : ", testNb++);
+    {   ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+        size_t const recordLen = 64;
+        size_t const nbRecords = 512;
+        size_t const srcSize = recordLen * nbRecords;
+        size_t const dictSize = recordLen * 64;
+        BYTE* const srcBuf = (BYTE*)malloc(srcSize);
+        BYTE* const dictBuf = (BYTE*)malloc(dictSize);
+        size_t i, j;
+        CHECK(cctx != NULL && dctx != NULL && srcBuf != NULL && dictBuf != NULL);
+
+        /* Fixed-stride 64-byte records: 2-byte changing header + 62-byte constant payload.
+         * At --fast=10 (step=11), repcode1 hits land up to 10 bytes past the real match start. */
+        for (i = 0; i < nbRecords; i++) {
+            srcBuf[i * recordLen + 0] = (BYTE)(i & 0xFF);
+            srcBuf[i * recordLen + 1] = (BYTE)((i >> 8) & 0xFF);
+            for (j = 2; j < recordLen; j++) {
+                srcBuf[i * recordLen + j] = (BYTE)('A' + ((j * 7) % 26));
+            }
+        }
+        memcpy(dictBuf, srcBuf, dictSize);
+
+        /* 1. noDict path at level -10 (--fast=10) */
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, -10));
+        cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, srcBuf, srcSize);
+        CHECK_Z(cSize);
+        CHECK_Z(ZSTD_decompressDCtx(dctx, decodedBuffer, srcSize, compressedBuffer, cSize));
+        CHECK(memcmp(srcBuf, decodedBuffer, srcSize) == 0);
+        if (cSize >= 3000) {
+            DISPLAY("fast noDict repcode1 backward extension regression: cSize=%u (>= 3000)\n", (U32)cSize);
+            testResult = 1;
+            free(srcBuf); free(dictBuf); ZSTD_freeCCtx(cctx); ZSTD_freeDCtx(dctx);
+            goto _end;
+        }
+
+        /* 2. dictMatchState path at level -10 (--fast=10) */
+        {   ZSTD_CDict* const cdict = ZSTD_createCDict(dictBuf, dictSize, -10);
+            CHECK(cdict != NULL);
+            CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_CCtx_refCDict(cctx, cdict));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_forceAttachDict, (int)ZSTD_dictForceAttach));
+            cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, srcBuf, srcSize);
+            CHECK_Z(cSize);
+            CHECK_Z(ZSTD_decompress_usingDict(dctx, decodedBuffer, srcSize, compressedBuffer, cSize, dictBuf, dictSize));
+            CHECK(memcmp(srcBuf, decodedBuffer, srcSize) == 0);
+            ZSTD_freeCDict(cdict);
+            if (cSize >= 3000) {
+                DISPLAY("fast dictMatchState repcode1 backward extension regression: cSize=%u (>= 3000)\n", (U32)cSize);
+                testResult = 1;
+                free(srcBuf); free(dictBuf); ZSTD_freeCCtx(cctx); ZSTD_freeDCtx(dctx);
+                goto _end;
+            }
+        }
+
+        /* 3. extDict path at level -10 (--fast=10) */
+        {   CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, -10));
+            CHECK_Z(ZSTD_CCtx_refPrefix(cctx, dictBuf, dictSize));
+            cSize = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, srcBuf, srcSize);
+            CHECK_Z(cSize);
+            CHECK_Z(ZSTD_decompress_usingDict(dctx, decodedBuffer, srcSize, compressedBuffer, cSize, dictBuf, dictSize));
+            CHECK(memcmp(srcBuf, decodedBuffer, srcSize) == 0);
+            if (cSize >= 3000) {
+                DISPLAY("fast extDict repcode1 backward extension regression: cSize=%u (>= 3000)\n", (U32)cSize);
+                testResult = 1;
+                free(srcBuf); free(dictBuf); ZSTD_freeCCtx(cctx); ZSTD_freeDCtx(dctx);
+                goto _end;
+            }
+        }
+
+        free(srcBuf);
+        free(dictBuf);
+        ZSTD_freeCCtx(cctx);
+        ZSTD_freeDCtx(dctx);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     DISPLAYLEVEL(3, "longtest%3i : testing cdict compression with different attachment strategies : ", testNb++);
     {   ZSTD_CCtx* const cctx = ZSTD_createCCtx();
         ZSTD_DCtx* const dctx = ZSTD_createDCtx();

@@ -269,19 +269,13 @@ _start: /* Requires: ip0 */
         /* check repcode at ip[2] */
         if ((MEM_read32(ip2) == rval) & (rep_offset1 > 0)) {
             ip0 = ip2;
-            match0 = ip0 - rep_offset1;
-            mLength = ip0[-1] == match0[-1];
-            ip0 -= mLength;
-            match0 -= mLength;
-            offcode = REPCODE1_TO_OFFBASE;
-            mLength += 4;
 
             /* Write next hash table entry: it's already calculated.
              * This write is known to be safe because ip1 is before the
              * repcode (ip2). */
             hashTable[hash1] = (U32)(ip1 - base);
 
-            goto _match;
+            goto _rep_match;
         }
 
          if (matchFound(ip0, base, matchIdx, prefixStartIndex)) {
@@ -383,6 +377,44 @@ _offset: /* Requires: ip0, idx */
         ip0--;
         match0--;
         mLength++;
+    }
+
+    goto _match;
+
+_rep_match: /* Requires: ip0 (== ip2), rep_offset1 > 0 */
+    match0 = ip0 - rep_offset1;
+    offcode = REPCODE1_TO_OFFBASE;
+    mLength = 4;
+    if (UNLIKELY(step > 2)) {
+        /* Guarantee litLength = ip0 - anchor >= 1 so REPCODE1_TO_OFFBASE decodes as rep[0].
+         * Since rep_offset1 <= maxRep at block start (and <= ip_prev - prefixStart thereafter),
+         * match0 - maxBack = (anchor + 1) - rep_offset1 >= base + windowLow >= base + lowLimit. */
+        size_t const maxBack = (size_t)(ip0 - (anchor + 1));
+        size_t back = 0;
+        assert(ip0 > anchor);
+        assert(match0 >= base + ms->window.lowLimit + maxBack);
+        if (MEM_64bits() && MEM_isLittleEndian()) {
+            while (back + 8 <= maxBack) {
+                U64 const diff = MEM_readLE64(ip0 - back - 8) ^ MEM_readLE64(match0 - back - 8);
+                if (diff != 0) {
+                    back += (size_t)(ZSTD_countLeadingZeros64(diff) >> 3);
+                    goto _rep_back_done;
+                }
+                back += 8;
+            }
+        }
+        while ((back < maxBack) && (ip0[-1 - (ptrdiff_t)back] == match0[-1 - (ptrdiff_t)back])) {
+            back++;
+        }
+_rep_back_done:
+        ip0 -= back;
+        match0 -= back;
+        mLength += back;
+    } else {
+        size_t const back = ip0[-1] == match0[-1];
+        ip0 -= back;
+        match0 -= back;
+        mLength += back;
     }
 
 _match: /* Requires: ip0, match0, offcode */
@@ -564,6 +596,15 @@ size_t ZSTD_compressBlock_fast_dictMatchState_generic(
                 const BYTE* const repMatchEnd = repIndex < prefixStartIndex ? dictEnd : iend;
                 mLength = ZSTD_count_2segments(ip0 + 1 + 4, repMatch + 4, iend, repMatchEnd, prefixStart) + 4;
                 ip0++;
+                if (UNLIKELY(step > 1)) {
+                    const BYTE* const repLowLimit = repIndex < prefixStartIndex ? dictStart : prefixStart;
+                    while (((ip0 > anchor + 1) & (repMatch > repLowLimit))
+                           && (ip0[-1] == repMatch[-1])) {
+                        ip0--;
+                        repMatch--;
+                        mLength++;
+                    }
+                }
                 ZSTD_storeSeq(seqStore, (size_t) (ip0 - anchor), anchor, iend, REPCODE1_TO_OFFBASE, mLength);
                 break;
             }
@@ -803,15 +844,7 @@ _start: /* Requires: ip0 */
             /* check repcode at ip[2] */
             if (MEM_read32(ip2) == rval) {
                 ip0 = ip2;
-                match0 = repBase + repIndex;
-                matchEnd = repIndex < prefixStartIndex ? dictEnd : iend;
-                assert((match0 != prefixStart) & (match0 != dictStart));
-                mLength = ip0[-1] == match0[-1];
-                ip0 -= mLength;
-                match0 -= mLength;
-                offcode = REPCODE1_TO_OFFBASE;
-                mLength += 4;
-                goto _match;
+                goto _rep_match;
         }   }
 
         {   /* load match for ip[0] */
@@ -910,6 +943,30 @@ _offset: /* Requires: ip0, idx, idxBase */
             match0--;
             mLength++;
     }   }
+
+    goto _match;
+
+_rep_match: /* Requires: ip0 (== ip2), offset_1 > 0 */
+    {   U32 const repIndex = (U32)(ip0 - base) - offset_1;
+        const BYTE* const repBase = repIndex < prefixStartIndex ? dictBase : base;
+        match0 = repBase + repIndex;
+        matchEnd = repIndex < prefixStartIndex ? dictEnd : iend;
+        assert((match0 != prefixStart) & (match0 != dictStart));
+        mLength = ip0[-1] == match0[-1];
+        ip0 -= mLength;
+        match0 -= mLength;
+        if (UNLIKELY(step > 2) && mLength) {
+            const BYTE* const lowMatchPtr = repIndex < prefixStartIndex ? dictStart : prefixStart;
+            while (((ip0 > anchor + 1) & (match0 > lowMatchPtr))
+                   && (ip0[-1] == match0[-1])) {
+                ip0--;
+                match0--;
+                mLength++;
+            }
+        }
+        offcode = REPCODE1_TO_OFFBASE;
+        mLength += 4;
+    }
 
 _match: /* Requires: ip0, match0, offcode, matchEnd */
 
