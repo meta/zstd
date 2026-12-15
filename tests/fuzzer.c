@@ -2244,7 +2244,7 @@ static unsigned test_blockSplitLimit(unsigned testNb)
 
 static unsigned test_validateSequencesOffsetOverflow(unsigned testNb)
 {
-    static const U32 badOffsets[] = { 0xFFFFFFFD, 0xFFFFFFFE, 0xFFFFFFFF };
+    static const U32 badOffsets[] = { 0, 0xFFFFFFFD, 0xFFFFFFFE, 0xFFFFFFFF };
     BYTE src[100];
     BYTE dst[1024];
     BYTE decoded[sizeof(src)];
