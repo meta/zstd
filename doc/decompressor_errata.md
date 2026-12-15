@@ -95,6 +95,27 @@ block.
 https://github.com/facebook/zstd/blob/8814aa5bfa74f05a86e55e9d508da177a893ceeb/lib/compress/zstd_compress.c#L3527-L3535
 
 
+Streaming with a raw content dictionary smaller than 8 bytes
+------------------------------------------------------------
+
+**Last affected version**: v1.4.3
+
+**Affected decompressor component(s)**: Library & CLI (streaming decompression)
+
+**Produced by the reference compressor**: No. The compressor ignores a dictionary smaller than 8 bytes, and the frame does not refer to it.
+
+**Example Dictionary**: `63`
+
+**Example Frame**: `28b5 2ffd 2006 3500 0000 0100 0c0e 08`
+
+Raw content dictionaries have no minimum size, and a dictionary smaller than 8 bytes is always raw content.
+
+The streaming decompression API of v1.1.3 through v1.4.3 silently discarded a dictionary smaller than 8 bytes,
+so the frame is decoded as if no dictionary was provided,
+and fails when it refers to the dictionary.
+This affects `ZSTD_initDStream_usingDict()`, `ZSTD_DCtx_loadDictionary()`, `ZSTD_DCtx_refPrefix()`, and the CLI `-D` option.
+Single-pass decompression and `ZSTD_DDict` were not affected, nor were v1.0.0 through v1.1.2.
+
 Tiny FSE Table & Block
 ----------------------
 

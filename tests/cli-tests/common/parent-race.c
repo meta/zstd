@@ -20,15 +20,20 @@
  *   unless ZSTD_TEST_PARENT_RACE_MATCH_PARENT names that directory ;
  * - ZSTD_TEST_PARENT_RACE_WHEN=closedir : right after the target directory
  *   is closed. PARENT may be that directory or one of its ancestors ;
- * - ZSTD_TEST_PARENT_RACE_WHEN=opendir : right after that directory is opened.
+ * - ZSTD_TEST_PARENT_RACE_WHEN=opendir : right after that directory is opened ;
+ * - ZSTD_TEST_PARENT_RACE_WHEN=parent-open-error : after a real directory-open
+ *   failure. TARGET is the exact pathname passed to open(), including any
+ *   trailing slash. PARENT may be an ancestor of that pathname.
  * Streams and directories are matched by file identity, so this also works
  * for files opened with open() / openat() then fdopen(). */
+#undef _FORTIFY_SOURCE
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +46,7 @@ typedef int (*fclose_fn)(FILE*);
 typedef DIR* (*opendir_fn)(const char*);
 typedef DIR* (*fdopendir_fn)(int);
 typedef int (*closedir_fn)(DIR*);
+typedef int (*open_fn)(const char*, int, ...);
 typedef int (*stat_fn)(const char*, struct stat*);
 typedef int (*fstatat_fn)(int, const char*, struct stat*, int);
 typedef void (*signal_handler_fn)(int);
@@ -92,6 +98,58 @@ static void changeParent(const char* when)
     }
     fprintf(stderr, "parent-race: changed parent on %s\n", when);
 }
+
+static int openPath(const char* symbol, const char* path, int flags, mode_t mode)
+{
+    int const entryErrno = errno;
+    open_fn const realOpen = (open_fn)dlsym(RTLD_NEXT, symbol);
+    int result;
+    int savedErrno;
+    if (realOpen == NULL) {
+        fprintf(stderr, "parent-race: cannot resolve %s\n", symbol);
+        _exit(91);
+    }
+    errno = entryErrno;
+    result = realOpen(path, flags, mode);
+    savedErrno = errno;
+    if (result < 0 && (flags & O_DIRECTORY) && !done
+     && !strcmp(configuredTrigger(), "parent-open-error")) {
+        const char* const target = getenv("ZSTD_TEST_PARENT_RACE_TARGET");
+        if (target != NULL && !strcmp(path, target)) {
+            fprintf(stderr, "parent-race: parent open failed: %s\n", strerror(savedErrno));
+            changeParent("parent-open-error");
+        }
+    }
+    errno = savedErrno;
+    return result;
+}
+
+static int openNeedsMode(int flags)
+{
+    if (flags & O_CREAT) return 1;
+#ifdef O_TMPFILE
+    if ((flags & O_TMPFILE) == O_TMPFILE) return 1;
+#endif
+    return 0;
+}
+
+#define DEFINE_OPEN(name)                                      \
+    int name(const char* path, int flags, ...)                  \
+    {                                                          \
+        mode_t mode = 0;                                       \
+        if (openNeedsMode(flags)) {                            \
+            va_list args;                                      \
+            va_start(args, flags);                             \
+            mode = (mode_t)va_arg(args, int);                   \
+            va_end(args);                                      \
+        }                                                      \
+        return openPath(#name, path, flags, mode);              \
+    }
+
+DEFINE_OPEN(open)
+#if !defined(open64)
+DEFINE_OPEN(open64)
+#endif
 
 static int swapParent(FILE* stream, const char* when)
 {

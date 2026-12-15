@@ -1921,6 +1921,20 @@ then
     println "\n===>   rsyncable mode "
     roundTripTest -g10M " --rsyncable"
     roundTripTest -g10M " --rsyncable --split=100K"
+    println "===>   test: --rsyncable output resynchronizes after an edit"
+    datagen -g8M -P50 > tmp
+    dd if=tmp of=tmp2 bs=1000000 count=1 2>/dev/null
+    printf 'zstd' >> tmp2
+    tail -c +1000001 tmp >> tmp2
+    rsyncTail() {  # compress $1 with options $2, keep its last (tmp.zst size / 4) bytes
+        zstd -q -f $2 --no-content-size --no-check "$1" -o "$1.zst"
+        tail -c $(($(wc -c < tmp.zst) / 4)) "$1.zst" > "$1.tail"
+    }
+    rsyncTail tmp "--rsyncable -T2 -B1M"; rsyncTail tmp2 "--rsyncable -T2 -B1M"
+    $DIFF -q tmp.tail tmp2.tail || die "--rsyncable output should resynchronize after an edit"
+    rsyncTail tmp "-T2 -B1M"; rsyncTail tmp2 "-T2 -B1M"
+    $DIFF -q tmp.tail tmp2.tail > $INTOVOID && die "without --rsyncable, the output should not resynchronize"
+    rm -f tmp2 tmp2.zst tmp.tail tmp2.tail
     println "===>   test: --rsyncable must fail with --single-thread"
     zstd -f -vv --rsyncable --single-thread tmp && die "--rsyncable must fail with --single-thread"
 fi

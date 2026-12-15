@@ -566,7 +566,13 @@ static void parse_frame_header(frame_header_t *const header,
         const int bytes_array[] = {1, 2, 4, 8};
         const int bytes = bytes_array[frame_content_size_flag];
 
-        header->frame_content_size = IO_read_bits(in, bytes * 8);
+        const u64 content_size = IO_read_bits(in, bytes * 8);
+        if (content_size >= UINT64_MAX - 1) {
+            // "The values 2^64-2 and 2^64-1 are reserved, they are not valid
+            // Frame_Content_Size."
+            CORRUPTION();
+        }
+        header->frame_content_size = content_size;
         if (bytes == 2) {
             // "When Field_Size is 2, the offset of 256 is added."
             header->frame_content_size += 256;
@@ -1433,7 +1439,6 @@ void free_dictionary(dictionary_t *const dict) {
 
 
 #if !defined(ZDEC_NO_DICTIONARY)
-#define DICT_SIZE_ERROR() ERROR("Dictionary size cannot be less than 8 bytes")
 #define NULL_SRC() ERROR("Tried to create dictionary with pointer to null src");
 
 static void init_dictionary_content(dictionary_t *const dict,
@@ -1446,11 +1451,15 @@ void parse_dictionary(dictionary_t *const dict, const void *src,
     if (src == NULL) { /* cannot initialize dictionary with null src */
         NULL_SRC();
     }
-    if (src_len < 8) {
-        DICT_SIZE_ERROR();
-    }
 
     istream_t in = IO_make_istream(byte_src, src_len);
+
+    if (src_len < 8) {
+        // Too small to be a formatted dictionary, which starts with a magic
+        // number and a dictionary id, so it is always a raw content dict
+        init_dictionary_content(dict, &in);
+        return;
+    }
 
     const u32 magic_number = IO_read_bits(&in, 32);
     if (magic_number != 0xEC30A437) {
@@ -1497,6 +1506,11 @@ static void init_dictionary_content(dictionary_t *const dict,
                                     istream_t *const in) {
     // Copy in the content
     dict->content_size = IO_istream_len(in);
+    if (dict->content_size == 0) {
+        // Empty content, malloc(0) may return NULL, and content == NULL is
+        // treated as no dictionary
+        return;
+    }
     dict->content = malloc(dict->content_size);
     if (!dict->content) {
         BAD_ALLOC();

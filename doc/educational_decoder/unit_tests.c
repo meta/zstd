@@ -69,6 +69,23 @@ static void invalid_sequence_bits(unsigned length)
     decode_input(frame, sizeof(frame) - 1 + length);
 }
 
+static void reserved_content_size(unsigned which)
+{
+    /* An 8-byte Frame_Content_Size of 2^64-1 or 2^64-2, then a last raw block of 3 bytes */
+    const unsigned single_segment = which & 1;
+    u8 frame[] = {
+        0x28,0xb5,0x2f,0xfd,0xc0,0,
+        0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+        0x19,0,0,'A','B','C'
+    };
+    if (which & 2) frame[6] = 0xfe;
+    if (single_segment) {
+        memmove(frame + 5, frame + 6, sizeof(frame) - 6);
+        frame[4] = 0xe0;
+    }
+    decode_input(frame, sizeof(frame) - (single_segment ? 1 : 0));
+}
+
 static void invalid_entropy_bits(unsigned which)
 {
     static const u8 zero = 0;
@@ -190,6 +207,35 @@ static void valid_tests(void)
         CHECK(memcmp(dst, "AAA", 3) == 0);
         free_dictionary(dict);
     }
+    /* Dictionaries smaller than 8 bytes are raw content, even if they start
+     * with the magic number. Each frame is a single match into the dictionary. */
+    {   static const u8 frame1[] = {
+            0x28,0xb5,0x2f,0xfd,0x20,6,0x35,0,0,0,1,0,0x0c,0x0e,0x08
+        };
+        static const u8 frame7[] = {
+            0x28,0xb5,0x2f,0xfd,0x20,9,0x35,0,0,0,1,0,0x17,0x0e,0x08
+        };
+        static const struct {
+            const char* dict; size_t dict_size;
+            const u8* frame; size_t frame_size;
+            const char* expected;
+        } tiny[] = {
+            {"c", 1, frame1, sizeof(frame1), "cccccc"},
+            {"\x37\xa4\x30\xec" "dfc", 7, frame7, sizeof(frame7),
+             "\xec" "dfc\xec" "dfc\xec"},
+        };
+        for (size_t i = 0; i < sizeof(tiny) / sizeof(tiny[0]); ++i) {
+            u8 out[16];
+            size_t const expected_size = strlen(tiny[i].expected);
+            dictionary_t* dict = create_dictionary();
+            parse_dictionary(dict, tiny[i].dict, tiny[i].dict_size);
+            CHECK(ZSTD_decompress_with_dict(out, sizeof(out), tiny[i].frame,
+                                            tiny[i].frame_size, dict)
+                  == expected_size);
+            CHECK(memcmp(out, tiny[i].expected, expected_size) == 0);
+            free_dictionary(dict);
+        }
+    }
 #endif
 }
 
@@ -203,6 +249,10 @@ static const struct {
     {"offset32", oversized_offset, 32, CORRUPTION_MESSAGE},
     {"offset35", oversized_offset, 35, CORRUPTION_MESSAGE},
     {"offset255", oversized_offset, 255, CORRUPTION_MESSAGE},
+    {"reserved-content-size", reserved_content_size, 0, CORRUPTION_MESSAGE},
+    {"reserved-content-size-single-segment", reserved_content_size, 1, CORRUPTION_MESSAGE},
+    {"error-content-size", reserved_content_size, 2, CORRUPTION_MESSAGE},
+    {"error-content-size-single-segment", reserved_content_size, 3, CORRUPTION_MESSAGE},
     {"empty-sequence-bits", invalid_sequence_bits, 0, CORRUPTION_MESSAGE},
     {"zero-sequence-stop-bit", invalid_sequence_bits, 1, CORRUPTION_MESSAGE},
     {"empty-huffman-bits", invalid_entropy_bits, 0, CORRUPTION_MESSAGE},

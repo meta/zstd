@@ -86,6 +86,29 @@ for source in "$@"; do
     [ ! -e "missing-dec/${name%.zst}" ] || die 'missing source created a decompressed output'
 done
 
+# Deriving a destination from "dir/.zst" yields "dir/", which has no final
+# filename. Its parent-open failure must release the source directory too.
+mkdir rejected-parent
+zstd -q payload -o rejected-parent/input.zst
+set --
+i=1
+while [ "$i" -le 64 ]; do
+    name=$(printf 'dir%03d' "$i")
+    mkdir "rejected-parent/$name"
+    cp rejected-parent/input.zst "rejected-parent/$name/.zst"
+    set -- "$@" "rejected-parent/$name/.zst"
+    i=$((i + 1))
+done
+cp rejected-parent/input.zst rejected-parent/z-good.zst
+status=0
+zstd -qd --rm "$@" rejected-parent/z-good.zst 2> rejected-parent.stderr || status=$?
+[ "$status" -eq 1 ] || die 'invalid destination names should have been rejected'
+cmp payload rejected-parent/z-good
+[ ! -e rejected-parent/z-good.zst ] || die 'valid decompression source remained'
+for source in "$@"; do
+    cmp rejected-parent/input.zst "$source"
+done
+
 # Recursive expansion must not retain one descriptor per input directory.
 # Long directory names also cross several filename-buffer growth thresholds.
 mkdir recursive

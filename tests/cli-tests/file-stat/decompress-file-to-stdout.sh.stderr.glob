@@ -12,5 +12,3 @@ Trace:FileStat: > UTIL_stat*(*, file.zst)
 Trace:FileStat: < 1
 Trace:FileStat: > UTIL_stat(*, file.zst)
 Trace:FileStat: < 1
-Trace:FileStat: > UTIL_isSameFileStat(file.zst, file.zst)
-Trace:FileStat: < 1

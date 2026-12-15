@@ -162,9 +162,11 @@ int UTIL_utime(const char* filename, const stat_t *statbuf);
 ******************************************/
 /* Open filename's parent, or borrow refDir if refName has a byte-for-byte
  * identical directory prefix. Equivalent paths are not canonicalized.
- * Returns -1 if unavailable or the parent cannot be opened.
+ * Store the descriptor in *dirfd. Return 0 on success, non-zero on error
+ * (errno is set and *dirfd is -1). Platforms without directory-relative
+ * operations return success with *dirfd == -1 for the pathname fallback.
  * Close with the same refDir, so a borrowed descriptor is not closed. */
-int UTIL_openParentDir(const char* filename, int refDir, const char* refName);
+int UTIL_openParentDir(int* dirfd, const char* filename, int refDir, const char* refName);
 void UTIL_closeParentDir(int dirfd, int refDir);
 
 /* These operations always take the full filename. With a parent descriptor,
@@ -222,11 +224,15 @@ typedef struct {
     U64 inode;
     int valid;
 } UTIL_fileIdentity_t;
-/* Windows stat_t carries no file identity : there, UTIL_isSameFileIdentity()
- * imposes no check, and UTIL_isSameOpenedFileIdentity() reads the identity
- * of the file open as `fd` from its handle. */
-int UTIL_isSameFileIdentity(const UTIL_fileIdentity_t* expected, const stat_t* actual);
-int UTIL_isSameOpenedFileIdentity(const UTIL_fileIdentity_t* expected, int fd, const stat_t* fdStat);
+/* UTIL_getFileIdentity() : identity of the file `fileName`, `statbuf` being its stat().
+ * Windows stat_t carries no file identity : there, it is read from the file,
+ * opened for its attributes, and only if it is a regular file. */
+UTIL_fileIdentity_t UTIL_getFileIdentity(const char* fileName, const stat_t* statbuf);
+/* UTIL_getOpenedFileIdentity() : identity of the file open as `fd`, `fdStat` being its fstat(). */
+UTIL_fileIdentity_t UTIL_getOpenedFileIdentity(int fd, const stat_t* fdStat);
+/* UTIL_isSameFileIdentity() : 1 if `actual` is the file `expected` identifies,
+ * or if `expected` is NULL or invalid. */
+int UTIL_isSameFileIdentity(const UTIL_fileIdentity_t* expected, const UTIL_fileIdentity_t* actual);
 int UTIL_isCompressedFile(const char* infilename, const char *extensionList[]);
 int UTIL_isLink(const char* infilename);
 int UTIL_isFIFO(const char* infilename);

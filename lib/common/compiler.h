@@ -117,9 +117,25 @@
 #  endif
 #endif
 
+/* portable `restrict` qualifier
+ * __GNUC__ is tested first : the Linux kernel import (contrib/linux-kernel) hardwires it. */
+#ifndef ZSTD_RESTRICT
+#  if defined(__GNUC__) || defined(__clang__)
+#    define ZSTD_RESTRICT __restrict__
+#  elif defined(_MSC_VER)
+#    define ZSTD_RESTRICT __restrict
+#  elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L) && !defined(__cplusplus)
+#    define ZSTD_RESTRICT restrict
+#  else
+#    define ZSTD_RESTRICT
+#  endif
+#endif
 
-/* target attribute */
-#if defined(__GNUC__) || defined(__IAR_SYSTEMS_ICC__)
+
+/* target attribute
+ * Must be enabled wherever DYNAMIC_BMI2 is (see portability_macros.h).
+ * clang-cl supports it, but doesn't define __GNUC__. */
+#if __has_attribute(__target__) || defined(__GNUC__) || defined(__IAR_SYSTEMS_ICC__)
 #  define TARGET_ATTRIBUTE(target) __attribute__((__target__(target)))
 #else
 #  define TARGET_ATTRIBUTE(target)
@@ -130,6 +146,17 @@
  * We test for bmi1 & bmi2. lzcnt is included in bmi1.
  */
 #define BMI2_TARGET_ATTRIBUTE TARGET_ATTRIBUTE("lzcnt,bmi,bmi2")
+
+/* Target attribute for APXF dynamic dispatch.
+ * Includes BMI2 features as well.
+ */
+#if defined(__clang__) && (__clang_major__ >= 20)
+#  define APXF_TARGET_ATTRIBUTE TARGET_ATTRIBUTE("egpr,push2pop2,ppx,ndd,ccmp,nf,cf,zu,lzcnt,bmi,bmi2")
+#elif !defined(__clang__) && defined(__GNUC__) && (__GNUC__ >= 15)
+#  define APXF_TARGET_ATTRIBUTE TARGET_ATTRIBUTE("apxf,lzcnt,bmi,bmi2")
+#else
+#  define APXF_TARGET_ATTRIBUTE TARGET_ATTRIBUTE("lzcnt,bmi,bmi2")
+#endif
 
 /* prefetch
  * PREFETCH_L1(ptr) / PREFETCH_L2(ptr) take a `const void*`.
@@ -191,7 +218,7 @@
  * If you can remove a LIKELY/UNLIKELY annotation without speed changes in gcc
  * and clang, please do.
  */
-#if defined(__GNUC__)
+#if __has_builtin(__builtin_expect) || defined(__GNUC__)
 #define LIKELY(x) (__builtin_expect((x), 1))
 #define UNLIKELY(x) (__builtin_expect((x), 0))
 #else

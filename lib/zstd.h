@@ -433,6 +433,8 @@ ZSTDLIB_API size_t     ZSTD_freeCCtx(ZSTD_CCtx* cctx);  /* compatible with NULL 
  *  __ignoring any other advanced parameter__ .
  *  If any advanced parameter was set using the advanced API,
  *  they will all be reset. Only @compressionLevel remains.
+ *  The streaming session of @cctx is reset first, as with
+ *  ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only).
  */
 ZSTDLIB_API size_t ZSTD_compressCCtx(ZSTD_CCtx* cctx,
                                      void* dst, size_t dstCapacity,
@@ -731,6 +733,8 @@ ZSTDLIB_API size_t ZSTD_CCtx_setParameter(ZSTD_CCtx* cctx, ZSTD_cParameter param
  *           for example with ZSTD_compress2(),
  *           or invoking immediately ZSTD_compressStream2(,,,ZSTD_e_end),
  *           this value is automatically overridden by srcSize instead.
+ *  Note 4 : 2^64-2 (ZSTD_CONTENTSIZE_ERROR) is not a size, and is rejected with an error.
+ *           It is reserved in the Frame_Content_Size field, like ZSTD_CONTENTSIZE_UNKNOWN.
  */
 ZSTDLIB_API size_t ZSTD_CCtx_setPledgedSrcSize(ZSTD_CCtx* cctx, unsigned long long pledgedSrcSize);
 
@@ -968,10 +972,13 @@ typedef enum {
  *            Before starting a new compression job, or changing compression parameters,
  *            it is required to fully flush internal buffers.
  *  - note: if an operation ends with an error, it may leave @cctx in an undefined state.
- *          Therefore, it's UB to invoke ZSTD_compressStream2() of ZSTD_compressStream() on such a state.
+ *          Therefore, it's UB to invoke ZSTD_compressStream2() or ZSTD_compressStream() on such a state.
  *          In order to be re-employed after an error, a state must be reset,
- *          which can be done explicitly (ZSTD_CCtx_reset()),
- *          or is sometimes implied by methods starting a new compression job (ZSTD_initCStream(), ZSTD_compressCCtx())
+ *          which can be done explicitly (`ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only)`),
+ *          or is implied by methods starting a new compression job
+ *          (`ZSTD_initCStream()`, `ZSTD_compress2()`, `ZSTD_compressCCtx()`, `ZSTD_compress_usingDict()`, `ZSTD_compress_usingCDict()`).
+ *          The single-shot functions also leave the session clean:
+ *          streaming can start a new frame afterwards without an explicit reset.
  */
 ZSTDLIB_API size_t ZSTD_compressStream2( ZSTD_CCtx* cctx,
                                          ZSTD_outBuffer* output,
@@ -1118,7 +1125,9 @@ ZSTDLIB_API size_t ZSTD_DStreamOutSize(void);   /*!< recommended size for output
  *  or a buffer with specified information (see zdict.h).
  *  Note : This function loads the dictionary, resulting in significant startup delay.
  *         It's intended for a dictionary used only once.
- *  Note 2 : When `dict == NULL || dictSize < 8` no dictionary is used. */
+ *  Note 2 : When `dict == NULL || dictSize < 8` no dictionary is used.
+ *  Note 3 : The streaming session of @ctx is reset first, as with
+ *           ZSTD_CCtx_reset(ctx, ZSTD_reset_session_only). */
 ZSTDLIB_API size_t ZSTD_compress_usingDict(ZSTD_CCtx* ctx,
                                            void* dst, size_t dstCapacity,
                                      const void* src, size_t srcSize,
@@ -1130,7 +1139,7 @@ ZSTDLIB_API size_t ZSTD_compress_usingDict(ZSTD_CCtx* ctx,
  *  Dictionary must be identical to the one used during compression.
  *  Note : This function loads the dictionary, resulting in significant startup delay.
  *         It's intended for a dictionary used only once.
- *  Note : When `dict == NULL || dictSize < 8` no dictionary is used.
+ *  Note : When `dict == NULL || dictSize == 0` no dictionary is used.
  *  Note : The streaming session of @dctx is reset first, as with
  *         ZSTD_DCtx_reset(dctx, ZSTD_reset_session_only).
  *  Note : like ZSTD_decompress(), the whole `dst` buffer may be used as workspace. */
@@ -1169,7 +1178,9 @@ ZSTDLIB_API size_t      ZSTD_freeCDict(ZSTD_CDict* CDict);
  *  Compression using a digested Dictionary.
  *  Recommended when same dictionary is used multiple times.
  *  Note : compression level is _decided at dictionary creation time_,
- *     and frame parameters are hardcoded (dictID=yes, contentSize=yes, checksum=no) */
+ *     and frame parameters are hardcoded (dictID=yes, contentSize=yes, checksum=no)
+ *  Note 2 : The streaming session of @cctx is reset first, as with
+ *           ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only). */
 ZSTDLIB_API size_t ZSTD_compress_usingCDict(ZSTD_CCtx* cctx,
                                             void* dst, size_t dstCapacity,
                                       const void* src, size_t srcSize,
@@ -2977,7 +2988,7 @@ ZSTDLIB_STATIC_API size_t ZSTD_toFlushNow(ZSTD_CCtx* cctx);
  *     ZSTD_DCtx_reset(zds, ZSTD_reset_session_only);
  *     ZSTD_DCtx_loadDictionary(zds, dict, dictSize);
  *
- * note: no dictionary will be used if dict == NULL or dictSize < 8
+ * note: no dictionary will be used if dict == NULL or dictSize == 0
  */
 ZSTD_DEPRECATED("use ZSTD_DCtx_reset + ZSTD_DCtx_loadDictionary, see zstd.h for detailed instructions")
 ZSTDLIB_STATIC_API size_t ZSTD_initDStream_usingDict(ZSTD_DStream* zds, const void* dict, size_t dictSize);
