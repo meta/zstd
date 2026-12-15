@@ -1257,11 +1257,60 @@ static ZSTD_DDict const* ZSTD_getDDict(ZSTD_DCtx* dctx)
     }
 }
 
+/* A complete single-segment frame with one raw block needs no entropy
+ * decoding. Return zero without consuming anything for all other layouts.
+ * The regular decoder handles empty frames, errors and concatenated frames. */
+FORCE_INLINE_TEMPLATE size_t
+ZSTD_tryDecompressRawFrame(ZSTD_DCtx* dctx, void* dst, size_t dstCapacity,
+                           const void* src, size_t srcSize)
+{
+    const BYTE* const ip = (const BYTE*)src;
+    size_t headerSize;
+    size_t size;
+
+    if (srcSize < 6 + ZSTD_blockHeaderSize + 1 ||
+        srcSize > 9 + ZSTD_blockHeaderSize + ZSTD_BLOCKSIZE_MAX)
+        return 0;
+    if (dctx != NULL && (dctx->format != ZSTD_f_zstd1 || dctx->maxBlockSizeParam != 0
+                      || dctx->dictUses != ZSTD_dont_use || dctx->ddict != NULL || dctx->ddictSet != NULL))
+        return 0;
+#if ZSTD_TRACE
+    /* A trace callback needs a real context even for a one-shot decode. */
+    if (dctx == NULL && ZSTD_trace_decompress_begin != NULL) return 0;
+#endif
+
+    if (MEM_readLE32(ip) != ZSTD_MAGICNUMBER) return 0;
+    /* Single segment, no dictionary ID or checksum, 1/2/4-byte content size. */
+    switch (ip[4]) {
+    case 0x20: headerSize = 6; size = ip[5]; break;
+    case 0x60: headerSize = 7; size = MEM_readLE16(ip + 5) + 256; break;
+    case 0xA0: headerSize = 9; size = MEM_readLE32(ip + 5); break;
+    default: return 0;
+    }
+    if (size == 0 || size > ZSTD_BLOCKSIZE_MAX || size > dstCapacity || dst == NULL)
+        return 0;
+    if (srcSize != headerSize + ZSTD_blockHeaderSize + size) return 0;
+    /* The block must be raw, last, and exactly the declared frame size. */
+    if (MEM_readLE24(ip + headerSize) != (size << 3) + 1) return 0;
+
+    /* Preserve the frame initialization and trace events of a single-pass decode. */
+    if (dctx != NULL) {
+        ZSTD_decompressBegin(dctx);
+        ZSTD_checkContinuity(dctx, dst, dstCapacity);
+    }
+    ZSTD_memmove(dst, ip + headerSize + ZSTD_blockHeaderSize, size);
+    if (dctx != NULL) ZSTD_DCtx_trace_end(dctx, size, srcSize, /* streaming */ 0);
+    return size;
+}
+
 size_t ZSTD_decompressDCtx(ZSTD_DCtx* dctx, void* dst, size_t dstCapacity, const void* src, size_t srcSize)
 {
     /* Reset first: this may discard a prefix abandoned by an unfinished
      * stream, which must happen before the dictionary is resolved. */
     ZSTD_DCtx_resetSession(dctx);
+    {   size_t const size = ZSTD_tryDecompressRawFrame(dctx, dst, dstCapacity, src, srcSize);
+        if (size != 0) return size;
+    }
     if (dctx->refMultipleDDicts && dctx->ddictSet)
         return ZSTD_decompressMultiFrame(dctx, dst, dstCapacity, src, srcSize,
                                          NULL, 0, NULL, 1);
@@ -1274,17 +1323,23 @@ size_t ZSTD_decompressDCtx(ZSTD_DCtx* dctx, void* dst, size_t dstCapacity, const
 
 size_t ZSTD_decompress(void* dst, size_t dstCapacity, const void* src, size_t srcSize)
 {
+    size_t const size = ZSTD_tryDecompressRawFrame(NULL, dst, dstCapacity, src, srcSize);
+    if (size != 0) return size;
+
+    /* A fresh context has no dictionary or session to reset. */
 #if defined(ZSTD_HEAPMODE) && (ZSTD_HEAPMODE>=1)
-    size_t regenSize;
-    ZSTD_DCtx* const dctx =  ZSTD_createDCtx_internal(ZSTD_defaultCMem);
-    RETURN_ERROR_IF(dctx==NULL, memory_allocation, "NULL pointer!");
-    regenSize = ZSTD_decompressDCtx(dctx, dst, dstCapacity, src, srcSize);
-    ZSTD_freeDCtx(dctx);
-    return regenSize;
+    {   size_t regenSize;
+        ZSTD_DCtx* const dctx = ZSTD_createDCtx_internal(ZSTD_defaultCMem);
+        RETURN_ERROR_IF(dctx==NULL, memory_allocation, "NULL pointer!");
+        regenSize = ZSTD_decompressMultiFrame(dctx, dst, dstCapacity, src, srcSize, NULL, 0, NULL, 0);
+        ZSTD_freeDCtx(dctx);
+        return regenSize;
+    }
 #else   /* stack mode */
-    ZSTD_DCtx dctx;
-    ZSTD_initDCtx_internal(&dctx, ZSTD_defaultCMem);
-    return ZSTD_decompressDCtx(&dctx, dst, dstCapacity, src, srcSize);
+    {   ZSTD_DCtx dctx;
+        ZSTD_initDCtx_internal(&dctx, ZSTD_defaultCMem);
+        return ZSTD_decompressMultiFrame(&dctx, dst, dstCapacity, src, srcSize, NULL, 0, NULL, 0);
+    }
 #endif
 }
 
@@ -2235,13 +2290,23 @@ size_t ZSTD_decompressStream(ZSTD_DStream* zds, ZSTD_outBuffer* output, ZSTD_inB
         {
         case zdss_init :
             DEBUGLOG(5, "stage zdss_init => transparent reset ");
-            zds->streamStage = zdss_loadHeader;
             zds->lhSize = zds->inPos = zds->outStart = zds->outEnd = 0;
 #if defined(ZSTD_LEGACY_SUPPORT) && (ZSTD_LEGACY_SUPPORT>=1)
             zds->legacyVersion = 0;
 #endif
             zds->hostageByte = 0;
             zds->expectedOutBuffer = *output;
+            {   size_t const size = ZSTD_tryDecompressRawFrame(zds,
+                    op, output->size - output->pos, ip, input->size - input->pos);
+                if (size != 0) {
+                    ip = iend;
+                    op += size;
+                    zds->expected = 0;
+                    someMoreWork = 0;
+                    break;
+                }
+            }
+            zds->streamStage = zdss_loadHeader;
             ZSTD_FALLTHROUGH;
 
         case zdss_loadHeader : {

@@ -866,6 +866,63 @@ static size_t FUZ_decompressStreamBytewise(ZSTD_DCtx* dctx, void* dst, size_t ds
     return ret == 0 ? out.pos : (size_t)-1;
 }
 
+static void test_decompressSingleRawBlock(unsigned tnb)
+{
+    /* Single-segment descriptors and content sizes at each encoding boundary. */
+    static const struct {
+        U32 size;
+        size_t fieldSize;
+        BYTE fields[5];
+    } cases[] = {
+        {      1, 2, { 0x20, 0x01 } },
+        {    255, 2, { 0x20, 0xFF } },
+        {    256, 3, { 0x60, 0, 0 } },
+        {  65791, 3, { 0x60, 0xFF, 0xFF } },
+        {  65792, 5, { 0xA0, 0, 1, 1, 0 } },
+        { 131072, 5, { 0xA0, 0, 0, 2, 0 } },
+    };
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    BYTE* const frame = (BYTE*)malloc(ZSTD_BLOCKSIZE_MAX + 12);
+    BYTE* const dst = (BYTE*)malloc(ZSTD_BLOCKSIZE_MAX);
+    size_t i;
+    CHECK(dctx && frame && dst);
+    DISPLAYLEVEL(3, "test%3u : single raw block frames : ", tnb);
+
+    for (i = 0; i < COUNTOF(cases); ++i) {
+        U32 const size = cases[i].size;
+        size_t const headerSize = 4 + cases[i].fieldSize;
+        BYTE* const payload = frame + headerSize + 3;
+        size_t const frameSize = headerSize + 3 + size;
+        ZSTD_inBuffer in = { frame, frameSize, 0 };
+        ZSTD_outBuffer out = { dst, size, 0 };
+        MEM_writeLE32(frame, ZSTD_MAGICNUMBER);
+        memcpy(frame + 4, cases[i].fields, cases[i].fieldSize);
+        MEM_writeLE24(frame + headerSize, (size << 3) | 1);
+        RDG_genBuffer(payload, size, 0, 0, 1);
+
+        CHECK_EQ(ZSTD_decompress(dst, size, frame, frameSize), size);
+        CHECK_EQ(memcmp(dst, payload, size), 0);
+        memset(dst, 0, size);
+        CHECK_EQ(ZSTD_decompressDCtx(dctx, dst, size, frame, frameSize), size);
+        CHECK_EQ(memcmp(dst, payload, size), 0);
+        memset(dst, 0, size);
+        CHECK_EQ(ZSTD_decompressStream(dctx, &out, &in), 0);
+        CHECK_EQ(in.pos, frameSize);
+        CHECK_EQ(out.pos, size);
+        CHECK_EQ(memcmp(dst, payload, size), 0);
+
+        CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress(dst, size - 1, frame, frameSize)),
+                 ZSTD_error_dstSize_tooSmall);
+        /* A raw block without the last-block bit needs another block. */
+        frame[headerSize] &= 0xFE;
+        CHECK(ZSTD_isError(ZSTD_decompressDCtx(dctx, dst, size, frame, frameSize)));
+    }
+    ZSTD_freeDCtx(dctx);
+    free(frame);
+    free(dst);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_decompressBlockMaximumSize(unsigned tnb)
 {
     /* Magic number, then a header with only a Window_Descriptor: Window_Size = 1 KB */
@@ -4639,6 +4696,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decoderPointerBoundaries(testNb++);
 
     test_huffmanCodeLength(testNb++);
+
+    test_decompressSingleRawBlock(testNb++);
 
     test_decompressBlockMaximumSize(testNb++);
 
