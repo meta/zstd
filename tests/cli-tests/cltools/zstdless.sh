@@ -12,4 +12,5 @@ zstdless -- -file.zst
 println "+ standard input"
 zstdless < file.zst
 println "+ bad path"
+# less < 710 exits 0 on missing files, while less >= 710 exits 1
 zstdless bad.zst >&2 || true
