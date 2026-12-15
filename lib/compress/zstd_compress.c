@@ -6665,9 +6665,10 @@ ZSTD_validateSequence(U32 rawOffset, U32 matchLength, U32 minMatch,
      * larger than the total length of output decoded in order to reference the dict, even larger than
      * window size. After output surpasses windowSize, we're limited to windowSize offsets again.
      */
-    size_t const offsetBound = posInSrc > windowSize ? (size_t)windowSize : posInSrc + (size_t)dictSize;
+    size_t const maxValidOffset = (U32)(-1) - ZSTD_REP_NUM;
+    size_t const offsetBound = posInSrc > windowSize ? (size_t)windowSize : MIN(posInSrc + (size_t)dictSize, maxValidOffset);
     size_t const matchLenLowerBound = (minMatch == 3 || useSequenceProducer) ? 3 : 4;
-    RETURN_ERROR_IF(rawOffset > offsetBound, externalSequences_invalid, "Offset too large!");
+    RETURN_ERROR_IF(rawOffset == 0 || rawOffset > offsetBound, externalSequences_invalid, "Invalid offset!");
     /* Validate maxNbSeq is large enough for the given matchLength and minMatch */
     RETURN_ERROR_IF(matchLength < matchLenLowerBound, externalSequences_invalid, "Matchlength too small for the minMatch");
     return 0;
