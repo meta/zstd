@@ -157,7 +157,9 @@ the last one takes effect.
     When using a default amount of threads via `-T0`, choose the default based on the number
     of detected physical or logical cores.
 * `--adapt[=min=#,max=#]`:
-    `zstd` will dynamically adapt compression level to perceived I/O conditions.
+    `zstd` will dynamically adapt compression level to perceived I/O conditions:
+    the level is raised while input or output is the bottleneck,
+    and lowered while compression is the bottleneck.
     Compression level adaptation can be observed live by using command `-v`.
     Adaptation can be constrained between supplied `min` and `max` levels.
     The feature works when combined with multi-threading and `--long` mode.
@@ -165,8 +167,9 @@ the last one takes effect.
     It sets window size to 8 MiB by default (can be changed manually, see `wlog`).
     Due to the chaotic nature of dynamic adaptation, compressed result is not reproducible.
 
-    _Note_: at the time of this writing, `--adapt` can remain stuck at low speed
-    when combined with multiple worker threads (>=2).
+    _Note_: a new level only applies to jobs started after the change,
+    so adaptation reacts more slowly at high levels, where each job takes longer to compress.
+    Limiting `max` reduces this delay.
 * `--long[=#]`:
     enables long distance matching with `#` `windowLog`, if `#` is not
     present it defaults to `27`. The highest possible value is 31.
