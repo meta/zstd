@@ -2980,6 +2980,61 @@ static void test_fseTableWithOneSymbol(unsigned tnb)
     ZSTD_freeDCtx(dctx);
 }
 
+/* An FSE table description must fit in the bytes available for it: reading
+ * counts past the end of the description is a corruption error (RFC 8878,
+ * section 4.1.1). */
+static void test_fseTruncatedTableDescription(unsigned tnb)
+{
+    unsigned i;
+
+    DISPLAYLEVEL(3, "test%3u : FSE table descriptions must fit in their input : ", tnb);
+
+    /* Truncated descriptions, read directly. The full descriptions are
+     * the controls and must still be read. */
+    {   static const struct {
+            BYTE bytes[21];
+            BYTE size;
+            unsigned maxSymbol;
+            unsigned tableLog;
+        } descriptions[] = {
+            /* Accuracy_Log 5: count 7 for symbol 0, count 1 for symbols 1 to 25 */
+            { { 0x80, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x24, 0x49, 0x92, 0x74 }, 12, 25, 5 },
+            /* Accuracy_Log 9: count 0 for symbols 0 to 199, count 256 for symbols 200 and 201 */
+            { { 0x14, 0xE0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x0B, 0xF8, 0x1F }, 21, 201, 9 },
+        };
+        short readNorm[256];
+        for (i = 0; i < COUNTOF(descriptions); ++i) {
+            unsigned readMax = 255, readLog = 0;
+            size_t trunc;
+            CHECK_EQ(FSE_readNCount(readNorm, &readMax, &readLog,
+                                    descriptions[i].bytes, descriptions[i].size),
+                     descriptions[i].size);
+            CHECK_EQ(readMax, descriptions[i].maxSymbol);
+            CHECK_EQ(readLog, descriptions[i].tableLog);
+            for (trunc = 0; trunc < descriptions[i].size; ++trunc) {
+                readMax = 255;
+                CHECK_EQ(ZSTD_getErrorCode(FSE_readNCount(readNorm, &readMax, &readLog,
+                                                          descriptions[i].bytes, trunc)),
+                         ZSTD_error_corruption_detected);
+            }
+        }
+    }
+
+    /* A repeat run that passes the symbol limit in a single chunk, with
+     * ones following it, is an error. */
+    {   static const BYTE description[] = { 0x50, 0x2B, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+        short readNorm[256];
+        unsigned readMax = MaxML, readLog = 0;
+        CHECK_EQ(ZSTD_getErrorCode(FSE_readNCount(readNorm, &readMax, &readLog,
+                                                  description, sizeof(description))),
+                 ZSTD_error_corruption_detected);
+    }
+
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 /* Layout of FUZ_mdict_makeDict(): 28-byte header, then 16 bytes of content. */
 #define FUZ_DH_HEADER   28
 #define FUZ_DH_CONTENT  16
@@ -4787,6 +4842,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decompressHuffmanTable(testNb++);
 
     test_fseTableWithOneSymbol(testNb++);
+
+    test_fseTruncatedTableDescription(testNb++);
 
     test_decompressDDictHeader(testNb++);
 

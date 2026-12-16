@@ -46,6 +46,39 @@ symbol is corrupted, even if the stream never outputs that symbol.
 A dictionary table naming symbol 12 is accepted.
 
 
+FSE table descriptions that run past their input
+------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frames**: `28b5 2ffd 0000 2000 0061 6263 6475 0000 0001 9480 4444 4444 4444 4400 152a` and `28b5 2ffd 0000 7d00 0012 c002 0911 3004 3801 27f0 02d6 0300`
+
+An FSE table description (RFC 8878, section 4.1.1) ends when the counts that
+it reads bring the remaining probability to 1, so it has no length of its own.
+Reading it must not use bits past the end of the input that is available for
+it, in a Sequences section or in the FSE stream that carries Huffman weights.
+
+`FSE_readNCount()` reads descriptions through a sliding 4-byte window. When
+the window neared the end of the input, it clamped the window to the last
+4 bytes and masked the bit position with `& 31`. That discarded any overrun
+past the end: the reader re-read the last bytes, the counts it invented from
+them could still bring the remaining probability to 1, and the final check
+for a bit position past the end could no longer see that it had happened.
+
+The first example frame has a Literals_Length table in its Sequences section
+that needs 12 bytes, but only 11 bytes remain in the block from the start of
+the table. The reference decompressor up to v1.6.0 accepts it and decodes
+`abcdabcdabcdabcdabcdabcdabcd` (28 bytes). The second example frame has a
+Huffman tree whose FSE weights stream is 9 bytes, but whose table description
+runs past the end of that stream. It decodes to a single byte `03`.
+
+In newer versions, a table description that runs past its input is reported
+as a corruption error, in a Sequences section and in FSE-compressed Huffman
+weights.
+
+
 Frame_Content_Size of 2^64-2 or 2^64-1
 --------------------------------------
 
