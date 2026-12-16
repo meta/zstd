@@ -266,6 +266,15 @@ _start: /* Requires: ip0 */
         current0 = (U32)(ip0 - base);
         hashTable[hash0] = current0;
 
+        if (matchFound(ip0, base, matchIdx, prefixStartIndex)) {
+            /* Write next hash table entry (it's already calculated).
+            * This write is known to be safe because the ip1 == ip0 + 1,
+            * so searching will resume after ip1 */
+            hashTable[hash1] = (U32)(ip1 - base);
+
+            goto _offset;
+        }
+
         /* check repcode at ip[2] */
         if ((MEM_read32(ip2) == rval) & (rep_offset1 > 0)) {
             ip0 = ip2;
@@ -282,15 +291,6 @@ _start: /* Requires: ip0 */
             hashTable[hash1] = (U32)(ip1 - base);
 
             goto _match;
-        }
-
-         if (matchFound(ip0, base, matchIdx, prefixStartIndex)) {
-            /* Write next hash table entry (it's already calculated).
-            * This write is known to be safe because the ip1 == ip0 + 1,
-            * so searching will resume after ip1 */
-            hashTable[hash1] = (U32)(ip1 - base);
-
-            goto _offset;
         }
 
         /* lookup ip[1] */
