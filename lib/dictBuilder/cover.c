@@ -733,11 +733,20 @@ static size_t COVER_ctx_init(COVER_ctx_t *ctx, const void *samplesBuffer,
   ctx->nbTestSamples = nbTestSamples;
   /* Partial suffix array */
   ctx->suffixSize = trainingSamplesSize - readLength + 1;
-  ctx->suffix = (U32 *)malloc(ctx->suffixSize * sizeof(U32));
-  /* Maps index to the dmerID */
-  ctx->dmerAt = (U32 *)malloc(ctx->suffixSize * sizeof(U32));
-  /* The offsets of each file */
-  ctx->offsets = (size_t *)malloc((nbSamples + 1) * sizeof(size_t));
+  {
+    size_t const nbOffsets = (size_t)nbSamples + 1;
+    if (ctx->suffixSize > ((size_t)-1) / sizeof(U32) ||
+        nbOffsets == 0 || nbOffsets > ((size_t)-1) / sizeof(size_t)) {
+      DISPLAYLEVEL(1, "Allocation size overflow in COVER_ctx_init\n");
+      COVER_ctx_destroy(ctx);
+      return ERROR(memory_allocation);
+    }
+    ctx->suffix = (U32 *)malloc(ctx->suffixSize * sizeof(U32));
+    /* Maps index to the dmerID */
+    ctx->dmerAt = (U32 *)malloc(ctx->suffixSize * sizeof(U32));
+    /* The offsets of each file */
+    ctx->offsets = (size_t *)malloc(nbOffsets * sizeof(size_t));
+  }
   if (!ctx->suffix || !ctx->dmerAt || !ctx->offsets) {
     DISPLAYLEVEL(1, "Failed to allocate scratch buffers\n");
     COVER_ctx_destroy(ctx);
@@ -748,9 +757,9 @@ static size_t COVER_ctx_init(COVER_ctx_t *ctx, const void *samplesBuffer,
 
   /* Fill offsets from the samplesSizes */
   {
-    U32 i;
+    size_t i;
     ctx->offsets[0] = 0;
-    for (i = 1; i <= nbSamples; ++i) {
+    for (i = 1; i <= (size_t)nbSamples; ++i) {
       ctx->offsets[i] = ctx->offsets[i - 1] + samplesSizes[i - 1];
     }
   }
@@ -800,18 +809,25 @@ void COVER_warnOnSmallCorpus(size_t maxDictSize, size_t nbDmers, int displayLeve
 COVER_epoch_info_t COVER_computeEpochs(U32 maxDictSize,
                                        U32 nbDmers, U32 k, U32 passes)
 {
-  const U32 minEpochSize = k * 10;
   COVER_epoch_info_t epochs;
-  epochs.num = MAX(1, maxDictSize / k / passes);
-  epochs.size = nbDmers / epochs.num;
-  if (epochs.size >= minEpochSize) {
+  if (nbDmers == 0 || k == 0 || passes == 0) {
+    epochs.num = 0;
+    epochs.size = 0;
+    return epochs;
+  }
+  {
+    const U32 minEpochSize = (k > nbDmers / 10) ? nbDmers : k * 10;
+    epochs.num = MAX(1, maxDictSize / k / passes);
+    epochs.size = nbDmers / epochs.num;
+    if (epochs.size >= minEpochSize) {
       assert(epochs.size * epochs.num <= nbDmers);
       return epochs;
+    }
+    epochs.size = MIN(minEpochSize, nbDmers);
+    epochs.num = nbDmers / epochs.size;
+    assert(epochs.size * epochs.num <= nbDmers);
+    return epochs;
   }
-  epochs.size = MIN(minEpochSize, nbDmers);
-  epochs.num = nbDmers / epochs.size;
-  assert(epochs.size * epochs.num <= nbDmers);
-  return epochs;
 }
 
 /**
@@ -825,7 +841,7 @@ static size_t COVER_buildDictionary(const COVER_ctx_t *ctx, U32 *freqs,
   size_t tail = dictBufferCapacity;
   /* Divide the data into epochs. We will select one segment from each epoch. */
   const COVER_epoch_info_t epochs = COVER_computeEpochs(
-      (U32)dictBufferCapacity, (U32)ctx->suffixSize, parameters.k, 4);
+      (U32)MIN(dictBufferCapacity, (size_t)(U32)-1), (U32)ctx->suffixSize, parameters.k, 4);
   const size_t maxZeroScoreRun = MAX(10, MIN(100, epochs.num >> 3));
   size_t zeroScoreRun = 0;
   size_t epoch;
@@ -952,6 +968,9 @@ size_t COVER_checkTotalCompressedSize(const ZDICT_cover_params_t parameters,
       maxSampleSize = MAX(samplesSizes[i], maxSampleSize);
     }
     dstCapacity = ZSTD_compressBound(maxSampleSize);
+    if (ZSTD_isError(dstCapacity)) {
+      return dstCapacity;
+    }
     dst = malloc(dstCapacity);
   }
   /* Create the cctx and cdict */
@@ -970,6 +989,11 @@ size_t COVER_checkTotalCompressedSize(const ZDICT_cover_params_t parameters,
         samplesSizes[i], cdict);
     if (ZSTD_isError(size)) {
       totalCompressedSize = size;
+      goto _compressCleanup;
+    }
+    if (size > ((size_t)-1) - totalCompressedSize ||
+        ZSTD_isError(totalCompressedSize + size)) {
+      totalCompressedSize = ERROR(srcSize_wrong);
       goto _compressCleanup;
     }
     totalCompressedSize += size;
@@ -1060,29 +1084,31 @@ void COVER_best_finish(COVER_best_t* best,
     ZSTD_pthread_mutex_lock(&best->mutex);
     --best->liveJobs;
     liveJobs = best->liveJobs;
-    /* If the new dictionary is better */
-    if (compressedSize < best->compressedSize) {
-      /* Allocate space if necessary */
+    /* If the new dictionary is valid and better */
+    if (dict && dictSize > 0 &&
+        !COVER_dictSelectionIsError(selection) &&
+        compressedSize < best->compressedSize) {
+      /* Allocate space before freeing previous best so OOM preserves it */
       if (!best->dict || best->dictSize < dictSize) {
-        if (best->dict) {
-          free(best->dict);
-        }
-        best->dict = malloc(dictSize);
-        if (!best->dict) {
-          best->compressedSize = ERROR(GENERIC);
-          best->dictSize = 0;
-          ZSTD_pthread_cond_signal(&best->cond);
+        void* const newDict = malloc(dictSize);
+        if (!newDict) {
+          if (!best->dict) {
+            best->compressedSize = ERROR(memory_allocation);
+          }
+          if (liveJobs == 0) {
+            ZSTD_pthread_cond_broadcast(&best->cond);
+          }
           ZSTD_pthread_mutex_unlock(&best->mutex);
           return;
         }
+        free(best->dict);
+        best->dict = newDict;
       }
       /* Save the dictionary, parameters, and size */
-      if (dict) {
-        memcpy(best->dict, dict, dictSize);
-        best->dictSize = dictSize;
-        best->parameters = parameters;
-        best->compressedSize = compressedSize;
-      }
+      memcpy(best->dict, dict, dictSize);
+      best->dictSize = dictSize;
+      best->parameters = parameters;
+      best->compressedSize = compressedSize;
     }
     if (liveJobs == 0) {
       ZSTD_pthread_cond_broadcast(&best->cond);
@@ -1129,7 +1155,7 @@ COVER_dictSelection_t COVER_selectDict(BYTE* customDictContent, size_t dictBuffe
   if (!largestDictbuffer || !candidateDictBuffer) {
     free(largestDictbuffer);
     free(candidateDictBuffer);
-    return COVER_dictSelectionError(dictContentSize);
+    return COVER_dictSelectionError(ERROR(memory_allocation));
   }
 
   /* Initial dictionary size and compressed size */
@@ -1274,14 +1300,17 @@ ZDICTLIB_STATIC_API size_t ZDICT_optimizeTrainFromBuffer_cover(
   const unsigned kMaxK = parameters->k == 0 ? 2000 : parameters->k;
   const unsigned kSteps = parameters->steps == 0 ? 40 : parameters->steps;
   const unsigned kStepSize = MAX((kMaxK - kMinK) / kSteps, 1);
-  const unsigned kIterations =
-      (1 + (kMaxD - kMinD) / 2) * (1 + (kMaxK - kMinK) / kStepSize);
+  const unsigned nbDSteps = 1 + (kMaxD - kMinD) / 2;
+  const unsigned nbKSteps = 1 + (kMaxK - kMinK) / kStepSize;
+  const unsigned kIterations = nbDSteps * nbKSteps;
   const unsigned shrinkDict = 0;
   /* Local variables */
   int displayLevel = (int)parameters->zParams.notificationLevel;
   unsigned iteration = 1;
   unsigned d;
   unsigned k;
+  unsigned dStep;
+  unsigned kStep;
   COVER_best_t best;
   POOL_ctx *pool = NULL;
   int warned = 0;
@@ -1316,9 +1345,10 @@ ZDICTLIB_STATIC_API size_t ZDICT_optimizeTrainFromBuffer_cover(
   /* Loop through d first because each new value needs a new context */
   DISPLAYLEVEL(2, "Trying %u different sets of parameters\n",
                     kIterations);
-  for (d = kMinD; d <= kMaxD; d += 2) {
+  for (dStep = 0; dStep < nbDSteps; ++dStep) {
     /* Initialize the context for this value of d */
     COVER_ctx_t ctx;
+    d = kMinD + dStep * 2;
     DISPLAYLEVEL(3, "d=%u\n", d);
     {
       /* Turn down global display level to clean up display at level 2 and below */
@@ -1336,10 +1366,11 @@ ZDICTLIB_STATIC_API size_t ZDICT_optimizeTrainFromBuffer_cover(
       warned = 1;
     }
     /* Loop through k reusing the same context */
-    for (k = kMinK; k <= kMaxK; k += kStepSize) {
+    for (kStep = 0; kStep < nbKSteps; ++kStep) {
       /* Prepare the arguments */
       COVER_tryParameters_data_t *data = (COVER_tryParameters_data_t *)malloc(
           sizeof(COVER_tryParameters_data_t));
+      k = kMinK + kStep * kStepSize;
       DISPLAYLEVEL(3, "k=%u\n", k);
       if (!data) {
         DISPLAYLEVEL(1, "Failed to allocate parameters\n");
