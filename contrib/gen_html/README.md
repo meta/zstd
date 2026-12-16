@@ -3,7 +3,7 @@ gen_html - a program for automatic generation of zstd manual
 
 #### Introduction
 
-This simple C++ program generates a single-page HTML manual from `zstd.h`.
+This simple C++ program generates a single-page HTML manual from `zstd.h` and `zstd_errors.h`.
 
 The format of recognized comment blocks is following:
 - comments of type `/*!` mean: this is a function declaration; switch comments with declarations
@@ -12,20 +12,20 @@ The format of recognized comment blocks is following:
 - comments of type `/*X` where `X` is different from above-mentioned are ignored
 
 Moreover:
-- `ZSTDLIB_API` is removed to improve readability
+- `ZSTDLIB_API` and `ZSTDERRORLIB_API` are removed to improve readability
 - `typedef` are detected and included even if uncommented
 - comments of type `/**<` and `/*!<` are detected and only function declaration is highlighted (bold)
 
 
 #### Usage
 
-The program requires 3 parameters:
+The program requires 3 parameters, and accepts additional input files, parsed after `input_file`:
 ```
-gen_html [zstd_version] [input_file] [output_html]
+gen_html [zstd_version] [input_file] [output_html] [additional_input_files...]
 ```
 
 To compile program and generate zstd manual we have used: 
 ```
 make
-./gen_html.exe 1.1.1 ../../lib/zstd.h zstd_manual.html
+./gen_html.exe 1.1.1 ../../lib/zstd.h zstd_manual.html ../../lib/zstd_errors.h
 ```

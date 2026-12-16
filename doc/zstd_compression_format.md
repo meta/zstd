@@ -16,7 +16,7 @@ Distribution of this document is unlimited.
 
 ### Version
 
-0.4.5 (2026-05-14)
+0.4.8 (2026-12-09)
 
 
 Introduction
@@ -240,7 +240,7 @@ This information is important for decoders to allocate enough memory.
 The `Window_Descriptor` byte is optional.
 When `Single_Segment_flag` is set, `Window_Descriptor` is not present.
 In this case, `Window_Size` is `Frame_Content_Size`,
-which can be any value from 0 to 2^64-1 bytes (16 ExaBytes).
+which can be any value from 0 to 2^64-3 bytes (16 ExaBytes).
 
 | Bit numbers |     7-3    |     2-0    |
 | ----------- | ---------- | ---------- |
@@ -309,12 +309,16 @@ This is the original (uncompressed) size. This information is optional.
 |        1         |   0 - 255  |
 |        2         | 256 - 65791|
 |        4         | 0 - 2^32-1 |
-|        8         | 0 - 2^64-1 |
+|        8         | 0 - 2^64-3 |
 
 `Frame_Content_Size` format is __little-endian__.
 When `FCS_Field_Size` is 1, 4 or 8 bytes, the value is read directly.
 When `FCS_Field_Size` is 2, _the offset of 256 is added_.
 It's allowed to represent a small size (for example `18`) using any compatible variant.
+
+The values 2^64-2 and 2^64-1 are reserved, they are not valid `Frame_Content_Size`.
+Decoders commonly use them to mean "error" and "unknown" (the field is not present),
+so an encoder must not write them, and a decoder must reject a frame that does.
 
 
 Blocks
@@ -489,7 +493,7 @@ __`Size_Format`__
 - For `Raw_Literals_Block` and `RLE_Literals_Block`,
   it's only necessary to decode `Regenerated_Size`.
   There is no `Compressed_Size` field.
-- For `Compressed_Block` and `Treeless_Literals_Block`,
+- For `Compressed_Literals_Block` and `Treeless_Literals_Block`,
   it's required to decode both `Compressed_Size`
   and `Regenerated_Size` (the decompressed size).
   It's also necessary to decode the number of streams (1 or 4).
@@ -919,7 +923,8 @@ in this case.
 The offset is defined as from the current position, so an offset of 6
 and a match length of 3 means that 3 bytes should be copied from 6 bytes back.
 Note that all offsets leading to previously decoded data
-must be smaller than `Window_Size` defined in `Frame_Header_Descriptor`.
+must be less than or equal to `Window_Size` defined in `Frame_Header_Descriptor`.
+In other words, an offset equal to `Window_Size` is valid.
 
 #### Repeat offsets
 As seen in [Sequence Execution](#sequence-execution),
@@ -1479,7 +1484,7 @@ Dictionary Format
 -----------------
 
 Zstandard is compatible with "raw content" dictionaries,
-free of any format restriction, except that they must be at least 8 bytes.
+free of any format restriction.
 These dictionaries function as if they were just the `Content` part
 of a formatted dictionary.
 
@@ -1525,12 +1530,14 @@ __`Entropy_Tables`__ : follow the same format as tables in [compressed blocks].
 __`Content`__ : The rest of the dictionary is its content.
               The content act as a "past" in front of data to compress or decompress,
               so it can be referenced in sequence commands.
-              As long as the amount of data decoded from this frame is less than or
-              equal to `Window_Size`, sequence commands may specify offsets longer
+              As long as the amount of data decoded from this frame is less than
+              `Window_Size`, sequence commands may specify offsets longer
               than the total length of decoded output so far to reference back to the
               dictionary, even parts of the dictionary with offsets larger than `Window_Size`.
-              After the total output has surpassed `Window_Size` however,
-              this is no longer allowed and the dictionary is no longer accessible.
+              Once `Window_Size` bytes have been decoded from this frame,
+              the dictionary is dropped: it is no longer accessible,
+              and sequence commands must not reference it.
+              From that point on, all offsets must be less than or equal to `Window_Size`.
 
 [compressed blocks]: #the-format-of-compressed_block
 
@@ -1746,6 +1753,9 @@ or at least provide a meaningful error code explaining for which reason it canno
 
 Version changes
 ---------------
+- 0.4.8 : `Frame_Content_Size` of 2^64-2 and 2^64-1 are reserved and must be rejected
+- 0.4.7 : raw content dictionaries have no minimum size, a dictionary smaller than 8 bytes is always raw content
+- 0.4.6 : clarifications for Window_Size: offsets equal to Window_Size are allowed, and the dictionary is dropped once Window_Size bytes have been decoded
 - 0.4.5 : minor clarification regarding Block_Maximum_Size
 - 0.4.4 : minor clarification for block size
 - 0.4.3 : clarifications for Huffman prefix code assignment example

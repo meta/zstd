@@ -1,0 +1,2 @@
++ zstd -q --output-dir-mirror dst/ "" file
+file.zst

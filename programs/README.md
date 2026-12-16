@@ -202,12 +202,13 @@ Advanced options:
 
 Advanced compression options:
   --ultra                       Enable levels beyond 19, up to 22; requires more memory.
+  --max                         Enable the maximum compression settings.
   --fast[=#]                    Use to very fast compression levels. [Default: 1]
   --adapt                       Dynamically adapt compression level to I/O conditions.
   --long[=#]                    Enable long distance matching with window log #. [Default: 27]
   --patch-from=REF              Use REF as the reference point for Zstandard's diff engine.
 
-  -T#                           Spawn # compression threads. [Default: 1; pass 0 for core count.]
+  -T#                           Spawn # compression threads. [Default: 1-4, depending on logical cores; pass 0 for core count.]
   --single-thread               Share a single thread for I/O and compression (slightly different than `-T1`).
   --auto-threads={physical|logical}
                                 Use physical/logical cores when using `-T0`. [Default: Physical]
@@ -237,7 +238,7 @@ Advanced compression options:
 Advanced decompression options:
   -l                            Print information about Zstandard-compressed files.
   --test                        Test compressed file integrity.
-  -M#                           Set the memory usage limit to # megabytes.
+  -M#                           Set the memory usage limit to # bytes (e.g. `-M256MB`).
   --[no-]sparse                 Enable sparse mode. [Default: Enabled for files, disabled for STDOUT.]
   --[no-]pass-through           Pass through uncompressed files as-is. [Default: Disabled]
 
@@ -253,6 +254,7 @@ Dictionary builder:
   -o NAME                       Use NAME as dictionary name. [Default: dictionary]
   --maxdict=#                   Limit dictionary to specified size #. [Default: 112640]
   --dictID=#                    Force dictionary ID to #. [Default: Random]
+  --raw-dict                    Save a raw dictionary: only its content, without the zstd header.
 
 Benchmark options:
   -b#                           Perform benchmarking with compression level #. [Default: 3]
@@ -267,7 +269,7 @@ Benchmark options:
 ### Passing parameters through Environment Variables
 There is no "generic" way to pass "any kind of parameter" to `zstd` in a pass-through manner.
 Using environment variables for this purpose has security implications.
-Therefore, this avenue is intentionally restricted and only supports `ZSTD_CLEVEL` and `ZSTD_NBTHREADS`.
+Therefore, this avenue is intentionally restricted and only supports `ZSTD_CLEVEL`, `ZSTD_NBTHREADS` and `ZSTD_MEMORY`.
 
 `ZSTD_CLEVEL` can be used to modify the default compression level of `zstd`
 (usually set to `3`) to another value between 1 and 19 (the "normal" range).
@@ -279,11 +281,19 @@ This functionality only exists when `zstd` is compiled with multithread support.
 The max # of threads is capped at `ZSTDMT_NBWORKERS_MAX`,
 which is either 64 in 32-bit mode, or 256 for 64-bit environments.
 
+`ZSTD_MEMORY` can be used to change the default memory limit of `zstd` (`128 MiB`),
+with the same syntax as `--memory=#` (for example `ZSTD_MEMORY=2GiB`).
+It can raise the limit, for example to decompress files compressed with `--long=31`, or lower it.
+This limit applies to decompression, including `.xz` and `.lzma` files,
+and to the dictionary size with `--patch-from`.
+
 This functionality can be useful when `zstd` CLI is invoked in a way that doesn't allow passing arguments.
 One such scenario is `tar --zstd`.
-As `ZSTD_CLEVEL` and `ZSTD_NBTHREADS` only replace the default compression level
-and number of threads respectively, they can both be overridden by corresponding command line arguments:
-`-#` for compression level and `-T#` for number of threads.
+Another one is a tool that decompresses with `zstd`, such as `rg -z`.
+As these variables only replace default values,
+they can be overridden by corresponding command line arguments:
+`-#` for compression level, `-T#` for number of threads,
+and `-M#`, `--memory=#` or `--long=#` for the memory limit.
 
 
 ### Long distance matching mode

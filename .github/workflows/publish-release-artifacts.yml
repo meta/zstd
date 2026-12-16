@@ -4,6 +4,17 @@ on:
   release:
     types:
       - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to (re)publish artifacts for, e.g. v1.5.7'
+        required: true
+        type: string
+      clobber:
+        description: 'Overwrite assets that already exist on the release'
+        required: false
+        type: boolean
+        default: false
 
 permissions: read-all
 
@@ -11,13 +22,21 @@ jobs:
   publish-release-artifacts:
     permissions:
       contents: write # to fetch code and upload artifacts
+      id-token: write # to sign provenance attestations
+      attestations: write # to store provenance attestations
 
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+
+    env:
+      # On release events the tag comes from the release; on manual dispatch it
+      # comes from the input. Passed via env to avoid script injection.
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
 
       - name: Archive
         env:
@@ -25,9 +44,12 @@ jobs:
           RELEASE_SIGNING_KEY_PASSPHRASE: ${{ secrets.RELEASE_SIGNING_KEY_PASSPHRASE }}
         run: |
           # compute file name
-          export TAG="$(echo "$GITHUB_REF" | sed -n 's_^refs/tags/__p')"
           if [ -z "$TAG" ]; then
-            echo "action must be run on a tag. GITHUB_REF is not a tag: $GITHUB_REF"
+            echo "No release tag provided"
+            exit 1
+          fi
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "Tag does not exist: $TAG"
             exit 1
           fi
           # Attempt to extract "1.2.3" from "v1.2.3" to maintain artifact name backwards compat.
@@ -36,7 +58,7 @@ jobs:
           export ZSTD_VERSION="zstd-$VERSION"
 
           # archive
-          git archive $TAG \
+          git archive "refs/tags/$TAG" \
               --prefix $ZSTD_VERSION/ \
               --format tar \
               -o $ZSTD_VERSION.tar
@@ -66,8 +88,17 @@ jobs:
           fi
 
       - name: Publish
-        uses: skx/github-action-publish-binaries@b9ca5643b2f1d7371a6cba7f35333f1461bbc703 # tag=release-2.0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOBBER: ${{ inputs.clobber && '--clobber' || '' }}
+        run: |
+          gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" $CLOBBER
+
+      # After Publish, so only the archives that were actually uploaded get attested.
+      # Verify with: gh attestation verify zstd-X.Y.Z.tar.zst --repo meta/zstd
+      - name: Attest source archive provenance
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # tag=v3
         with:
-          args: artifacts/*
+          subject-path: |
+            artifacts/*.tar.zst
+            artifacts/*.tar.gz

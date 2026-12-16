@@ -96,7 +96,7 @@ else
     CFLAGS += -Os
 endif
   CFLAGS += -fno-stack-protector -fomit-frame-pointer -fno-ident \
-            -DDYNAMIC_BMI2=0 -DNDEBUG
+            -DDYNAMIC_BMI2=0 -DDYNAMIC_APXF=0 -DNDEBUG
 else
   CFLAGS ?= -O3
 endif
@@ -134,6 +134,8 @@ endif
 ifeq ($(shell echo "int main(int argc, char* argv[]) { (void)argc; (void)argv; return 0; }" | $(CC) $(FLAGS) -z cet-report=error -x c -Werror - -o $(VOID) 2>$(VOID) && echo 1 || echo 0),1)
 LDFLAGS += -z cet-report=error
 endif
+# 32-bit system objects usually have no CET properties: 32-bit targets link with LDFLAGS_32
+LDFLAGS_32 = $(subst -z cet-report=error,,$(LDFLAGS))
 
 HAVE_COLORNEVER = $(shell echo a | grep --color=never a > /dev/null 2> /dev/null && echo 1 || echo 0)
 GREP_OPTIONS ?=
@@ -157,6 +159,11 @@ else
   # Unconditionally add the ASM files they are disabled by
   # macros in the .S file.
   ZSTD_DECOMPRESS_FILES += $(ZSTD_DECOMPRESS_AMD64_ASM_FILES)
+  # Build the APX version of the x86-64 assembly (selected at runtime)
+  # when the assembler supports APX (EGPR and NDD).
+  ifeq ($(shell printf '.text\n shrq $$53, %%rbp, %%r16\n btsq %%r20, %%rbp\n' | $(CC) $(FLAGS) -x assembler -c - -o $(VOID) 2>$(VOID) && echo 1 || echo 0),1)
+    CPPFLAGS += -DZSTD_ASM_APX_SUPPORTED=1
+  endif
 endif
 
 ifneq ($(HUF_FORCE_DECOMPRESS_X1), 0)
