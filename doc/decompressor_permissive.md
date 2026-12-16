@@ -18,6 +18,31 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+`Block_Size` of an `RLE_Block` larger than `Block_Maximum_Size`
+--------------------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 0040 0b00 1061`
+
+The `Block_Size` field of a `Block_Header` is 21 bits wide, and for an `RLE_Block`
+it is the size the block regenerates, up to 2,097,151 bytes. It must not exceed
+`Block_Maximum_Size`, which is itself capped at 128 KB. The example frame declares
+a `Window_Size` of 256 KB, so its `Block_Maximum_Size` is 128 KB, and holds a
+single `RLE_Block` that announces 131,073 bytes.
+
+Up to v1.6.0, `Block_Size` was only checked once the block had been regenerated:
+`ZSTD_setRleBlock()` wrote that many bytes into the output buffer before the size
+was compared to `Block_Maximum_Size`, and reported `dstSize_tooSmall` rather than
+a corruption error when the buffer could not hold them. `ZSTD_findFrameCompressedSize()`
+and `ZSTD_decompressBound()` accepted the frame.
+
+In newer versions, `Block_Size` is compared to `Block_Maximum_Size` as soon as the
+`Block_Header` is read, for all the decompression and frame inspection APIs.
+
+
 Huffman weights FSE tables naming symbols beyond the maximum weight
 --------------------------------------------------------------------
 
