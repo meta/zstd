@@ -3619,7 +3619,11 @@ static void FUZ_reset_testDirtyStream(unsigned api)
  * stableIn_notConsumed / MT state.
  * `api` selects the one-shot function:
  * 0: compressCCtx, 1: usingDict, 2: usingCDict, 3: compress_advanced,
- * 4: usingCDict_advanced. */
+ * 4: usingCDict_advanced, 5: compressSequences, 6: compressSequencesAndLiterals.
+ * The sequence APIs initialize @cctx through the streaming initializer, so they
+ * used to leave it mid-stream (zcss_load, stale pledged size): the next
+ * ZSTD_compressStream2() then failed with srcSize_wrong, or appended the new
+ * input to the abandoned frame. */
 static void FUZ_reset_testDirtyCompressStream(unsigned api)
 {
     ZSTD_CCtx* const cctx = ZSTD_createCCtx();
@@ -3629,8 +3633,17 @@ static void FUZ_reset_testDirtyCompressStream(unsigned api)
     const char dirtySrc[] = "abandoned-stream-input";
     const char oneShotSrc[] = "one-shot-payload";
     const char streamSrc[] = "stream-payload";
+    /* Sequence APIs: 8 literals then a match of 240 bytes at offset 8, so the block
+     * compresses, followed by the block delimiter. */
+    BYTE seqSrc[248];
+    BYTE const seqLiterals[16] = "ABCDEFGH";   /* the 8 literals, then 8 bytes of slack */
+    ZSTD_Sequence const seqs[2] = { { 8, 8, 240, 0 }, { 0, 0, 0, 0 } };
     BYTE cBuf[256], dBuf[256];
     unsigned dirty;
+    {   size_t i;
+        for (i = 0; i < 8; ++i) seqSrc[i] = seqLiterals[i];
+        for (i = 8; i < sizeof(seqSrc); ++i) seqSrc[i] = seqSrc[i - 8];
+    }
     CHECK(cctx != NULL && dctx != NULL);
     FUZ_mdict_makeDict(dict, 2222, 'B');
     cdict = ZSTD_createCDict(dict, sizeof(dict), 1);
@@ -3638,6 +3651,13 @@ static void FUZ_reset_testDirtyCompressStream(unsigned api)
 
     /* Sticky parameter should survive the session-only reset. */
     CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 1));
+    if (api >= 5) {
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_explicitBlockDelimiters));
+    }
+    if (api == 6) {
+        /* No frame checksum. */
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 0));
+    }
 
     for (dirty = 0; dirty < 5; ++dirty) {
         size_t r;
@@ -3691,6 +3711,15 @@ static void FUZ_reset_testDirtyCompressStream(unsigned api)
                                                   cdict, fParams);
             break;
         }
+        case 5:
+            r = ZSTD_compressSequences(cctx, cBuf, sizeof(cBuf),
+                                       seqs, 2, seqSrc, sizeof(seqSrc));
+            break;
+        case 6:
+            r = ZSTD_compressSequencesAndLiterals(cctx, cBuf, sizeof(cBuf),
+                                                  seqs, 2, seqLiterals, 8, sizeof(seqLiterals),
+                                                  sizeof(seqSrc));
+            break;
         default:
             r = ZSTD_compressCCtx(cctx, cBuf, sizeof(cBuf),
                                   oneShotSrc, sizeof(oneShotSrc) - 1, 1);
@@ -3699,18 +3728,40 @@ static void FUZ_reset_testDirtyCompressStream(unsigned api)
         CHECK_Z(r);
 
         /* Verify the one-shot frame decompresses cleanly. */
-        if (api == 0) {
+        if (api >= 5) {
             r = ZSTD_decompressDCtx(dctx, dBuf, sizeof(dBuf), cBuf, r);
+            CHECK_EQ(r, sizeof(seqSrc));
+            CHECK(memcmp(dBuf, seqSrc, sizeof(seqSrc)) == 0);
         } else {
-            r = ZSTD_decompress_usingDict(dctx, dBuf, sizeof(dBuf), cBuf, r,
-                                          dict, sizeof(dict));
+            if (api == 0) {
+                r = ZSTD_decompressDCtx(dctx, dBuf, sizeof(dBuf), cBuf, r);
+            } else {
+                r = ZSTD_decompress_usingDict(dctx, dBuf, sizeof(dBuf), cBuf, r,
+                                              dict, sizeof(dict));
+            }
+            CHECK_EQ(r, sizeof(oneShotSrc) - 1);
+            CHECK(memcmp(dBuf, oneShotSrc, sizeof(oneShotSrc) - 1) == 0);
         }
-        CHECK_EQ(r, sizeof(oneShotSrc) - 1);
-        CHECK(memcmp(dBuf, oneShotSrc, sizeof(oneShotSrc) - 1) == 0);
 
         /* Sticky parameters remain intact after session-only reset. */
         CHECK_Z(ZSTD_CCtx_getParameter(cctx, ZSTD_c_checksumFlag, &checksumFlag));
-        CHECK_EQ(checksumFlag, 1);
+        if (api == 6) {
+            /* The checksum must stay off for this API: check the delimiter mode instead. */
+            int blockDelimiters;
+            CHECK_EQ(checksumFlag, 0);
+            CHECK_Z(ZSTD_CCtx_getParameter(cctx, ZSTD_c_blockDelimiters, &blockDelimiters));
+            CHECK_EQ(blockDelimiters, ZSTD_sf_explicitBlockDelimiters);
+        } else {
+            CHECK_EQ(checksumFlag, 1);
+        }
+        {   /* Sticky across all APIs: the explicit delimiter mode was set above. */
+            int blockDelimiters = 0;
+            if (api >= 5) {
+                CHECK_Z(ZSTD_CCtx_getParameter(cctx, ZSTD_c_blockDelimiters, &blockDelimiters));
+                CHECK_EQ(blockDelimiters, ZSTD_sf_explicitBlockDelimiters);
+            }
+            (void)blockDelimiters;
+        }
 
         /* Start a fresh streaming frame immediately with no explicit reset. */
         {
@@ -3734,6 +3785,9 @@ static void FUZ_reset_testDirtyCompressStream(unsigned api)
         }
     }
 
+    if (api >= 5) {
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+    }
     CHECK_Z(ZSTD_freeCDict(cdict));
     CHECK_Z(ZSTD_freeDCtx(dctx));
     CHECK_Z(ZSTD_freeCCtx(cctx));
@@ -3747,7 +3801,7 @@ static unsigned test_sessionReset(unsigned testNb)
         {"prefix lifetime: reset and abandoned streams", FUZ_pfx_testReset, 2},
         {"prefix lifetime: replacement", FUZ_pfx_testReplacement, 2},
         {"one-shot decompression resets the streaming session", FUZ_reset_testDirtyStream, 4},
-        {"one-shot compression resets the streaming session", FUZ_reset_testDirtyCompressStream, 5},
+        {"one-shot compression resets the streaming session", FUZ_reset_testDirtyCompressStream, 7},
     };
     size_t i;
     unsigned param;

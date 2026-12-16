@@ -7150,7 +7150,7 @@ ZSTD_compressSequences_internal(ZSTD_CCtx* cctx,
     return cSize;
 }
 
-size_t ZSTD_compressSequences(ZSTD_CCtx* cctx,
+static size_t ZSTD_compressSequences_body(ZSTD_CCtx* cctx,
                               void* dst, size_t dstCapacity,
                               const ZSTD_Sequence* inSeqs, size_t inSeqsSize,
                               const void* src, size_t srcSize)
@@ -7197,6 +7197,22 @@ size_t ZSTD_compressSequences(ZSTD_CCtx* cctx,
     }
 
     DEBUGLOG(4, "Final compressed size: %zu", cSize);
+    return cSize;
+}
+
+/* One-shot, like ZSTD_compress2(): it starts by resetting the streaming session,
+ * and leaves the session clean, so a new frame can be streamed afterwards. */
+size_t ZSTD_compressSequences(ZSTD_CCtx* cctx,
+                              void* dst, size_t dstCapacity,
+                              const ZSTD_Sequence* inSeqs, size_t inSeqsSize,
+                              const void* src, size_t srcSize)
+{
+    size_t cSize;
+    FORWARD_IF_ERROR(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), "");
+    cSize = ZSTD_compressSequences_body(cctx, dst, dstCapacity, inSeqs, inSeqsSize, src, srcSize);
+    /* ZSTD_CCtx_init_compressStream2() set up a streaming session (pledged size,
+     * streamStage, buffers). Discard it on success and on error alike. */
+    FORWARD_IF_ERROR(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), "");
     return cSize;
 }
 
@@ -8176,8 +8192,8 @@ ZSTD_compressSequencesAndLiterals_internal(ZSTD_CCtx* cctx,
     return cSize;
 }
 
-size_t
-ZSTD_compressSequencesAndLiterals(ZSTD_CCtx* cctx,
+static size_t
+ZSTD_compressSequencesAndLiterals_body(ZSTD_CCtx* cctx,
                     void* dst, size_t dstCapacity,
                     const ZSTD_Sequence* inSeqs, size_t inSeqsSize,
                     const void* literals, size_t litSize, size_t litCapacity,
@@ -8226,6 +8242,23 @@ ZSTD_compressSequencesAndLiterals(ZSTD_CCtx* cctx,
     }
 
     DEBUGLOG(4, "Final compressed size: %zu", cSize);
+    return cSize;
+}
+
+size_t
+ZSTD_compressSequencesAndLiterals(ZSTD_CCtx* cctx,
+                    void* dst, size_t dstCapacity,
+                    const ZSTD_Sequence* inSeqs, size_t inSeqsSize,
+                    const void* literals, size_t litSize, size_t litCapacity,
+                    size_t decompressedSize)
+{
+    size_t cSize;
+    /* One-shot, like ZSTD_compressSequences(): reset the streaming session first,
+     * and leave it clean for the next frame. */
+    FORWARD_IF_ERROR(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), "");
+    cSize = ZSTD_compressSequencesAndLiterals_body(cctx, dst, dstCapacity, inSeqs, inSeqsSize,
+                                                   literals, litSize, litCapacity, decompressedSize);
+    FORWARD_IF_ERROR(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), "");
     return cSize;
 }
 
