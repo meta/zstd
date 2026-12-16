@@ -1480,6 +1480,8 @@ static ZSTD_outBuffer setOutBuffer(void* buf, size_t s, size_t pos)
 /* **********************************************************************
  *  Compression
  ************************************************************************/
+#include "fileio_adapt.h"   /* --adapt level controller */
+
 typedef struct {
     FIO_Dict_t dict;
     const char* dictFileName;
@@ -1908,23 +1910,17 @@ FIO_compressZstdFrame(FIO_ctx_t* const fCtx,
     ZSTD_EndDirective directive = ZSTD_e_continue;
     U64 pledgedSrcSize = ZSTD_CONTENTSIZE_UNKNOWN;
 
-    /* stats */
-    ZSTD_frameProgression previous_zfp_update = { 0, 0, 0, 0, 0, 0 };
-    ZSTD_frameProgression previous_zfp_correction = { 0, 0, 0, 0, 0, 0 };
-    typedef enum { noChange, slower, faster } speedChange_e;
-    speedChange_e speedChange = noChange;
-    unsigned flushWaiting = 0;
-    unsigned inputPresented = 0;
-    unsigned inputBlocked = 0;
-    unsigned lastJobID = 0;
+    /* adaptive mode */
+    FIO_adaptCtx adapt;
     UTIL_time_t lastAdaptTime = UTIL_getTime();
-    U64 const adaptEveryMicro = REFRESH_RATE;
 
     UTIL_HumanReadableSize_t const file_hrs = UTIL_makeHumanReadableSize(fileSize);
 
     DISPLAYLEVEL(6, "compression using zstd format \n");
 
     /* init */
+    FIO_adapt_init(&adapt, compressionLevel, prefs->minAdaptLevel,
+                   MIN(prefs->maxAdaptLevel, ZSTD_maxCLevel()), (unsigned)prefs->nbWorkers);
     if (fileSize != UTIL_FILESIZE_UNKNOWN) {
         pledgedSrcSize = fileSize;
         CHECK(ZSTD_CCtx_setPledgedSrcSize(ress->cctx, fileSize));
@@ -1954,8 +1950,10 @@ FIO_compressZstdFrame(FIO_ctx_t* const fCtx,
     do {
         size_t stillToFlush;
         /* Fill input Buffer */
+        UTIL_time_t const readStart = UTIL_getTime();
         size_t const inSize = FIO_SyncCompressIO_fillBuffer(syncIO, ZSTD_CStreamInSize());
         ZSTD_inBuffer inBuff = setInBuffer( syncIO->srcBuffer, syncIO->srcBufferLoaded, 0 );
+        FIO_adapt_record(&adapt, FIO_adapt_read, UTIL_clockSpanMicro(readStart));
         DISPLAYLEVEL(6, "fread %u bytes from source \n", (unsigned)inSize);
         *readsize += inSize;
 
@@ -1968,112 +1966,43 @@ FIO_compressZstdFrame(FIO_ctx_t* const fCtx,
 
             size_t const oldIPos = inBuff.pos;
             ZSTD_outBuffer outBuff = setOutBuffer( syncIO->outBuffer, syncIO->outCapacity, 0 );
-            size_t const toFlushNow = ZSTD_toFlushNow(ress->cctx);
+            UTIL_time_t const compressStart = UTIL_getTime();
             CHECK_V(stillToFlush, ZSTD_compressStream2(ress->cctx, &outBuff, &inBuff, directive));
             FIO_SyncCompressIO_consumeBytes(syncIO, inBuff.pos - oldIPos);
 
-            /* count stats */
-            inputPresented++;
-            if (oldIPos == inBuff.pos) inputBlocked++;  /* input buffer is full and can't take any more : input speed is faster than consumption rate */
-            if (!toFlushNow) flushWaiting = 1;
+            /* a call which can't ingest input waits for the oldest job to produce more output :
+             * this is time spent waiting for compression */
+            if (oldIPos == inBuff.pos) FIO_adapt_record(&adapt, FIO_adapt_wait, UTIL_clockSpanMicro(compressStart));
 
             /* Write compressed stream */
             DISPLAYLEVEL(6, "ZSTD_compress_generic(end:%u) => input pos(%u)<=(%u)size ; output generated %u bytes \n",
                          (unsigned)directive, (unsigned)inBuff.pos, (unsigned)inBuff.size, (unsigned)outBuff.pos);
             if (outBuff.pos) {
+                UTIL_time_t const writeStart = UTIL_getTime();
                 FIO_SyncCompressIO_commitOut(syncIO, syncIO->outBuffer, outBuff.pos);
+                FIO_adapt_record(&adapt, FIO_adapt_write, UTIL_clockSpanMicro(writeStart));
                 compressedfilesize += outBuff.pos;
             }
 
-            /* adaptive mode : statistics measurement and speed correction */
-            if (prefs->adaptiveMode && UTIL_clockSpanMicro(lastAdaptTime) > adaptEveryMicro) {
+            /* adaptive mode : see fileio_adapt.h */
+            if (prefs->adaptiveMode && UTIL_clockSpanMicro(lastAdaptTime) > REFRESH_RATE) {
+                UTIL_time_t const now = UTIL_getTime();
                 ZSTD_frameProgression const zfp = ZSTD_getFrameProgression(ress->cctx);
-
-                lastAdaptTime = UTIL_getTime();
-
-                /* check output speed */
-                if (zfp.currentJobID > 1) {  /* only possible if nbWorkers >= 1 */
-
-                    unsigned long long newlyProduced = zfp.produced - previous_zfp_update.produced;
-                    unsigned long long newlyFlushed = zfp.flushed - previous_zfp_update.flushed;
-                    assert(zfp.produced >= previous_zfp_update.produced);
-                    assert(prefs->nbWorkers >= 1);
-
-                    /* test if compression is blocked
-                        * either because output is slow and all buffers are full
-                        * or because input is slow and no job can start while waiting for at least one buffer to be filled.
-                        * note : exclude starting part, since currentJobID > 1 */
-                    if ( (zfp.consumed == previous_zfp_update.consumed)   /* no data compressed : no data available, or no more buffer to compress to, OR compression is really slow (compression of a single block is slower than update rate)*/
-                        && (zfp.nbActiveWorkers == 0)                       /* confirmed : no compression ongoing */
-                        ) {
-                        DISPLAYLEVEL(6, "all buffers full : compression stopped => slow down \n")
-                        speedChange = slower;
-                    }
-
-                    previous_zfp_update = zfp;
-
-                    if ( (newlyProduced > (newlyFlushed * 9 / 8))   /* compression produces more data than output can flush (though production can be spiky, due to work unit : (N==4)*block sizes) */
-                        && (flushWaiting == 0)                        /* flush speed was never slowed by lack of production, so it's operating at max capacity */
-                        ) {
-                        DISPLAYLEVEL(6, "compression faster than flush (%llu > %llu), and flushed was never slowed down by lack of production => slow down \n", newlyProduced, newlyFlushed);
-                        speedChange = slower;
-                    }
-                    flushWaiting = 0;
+                int const newLevel = FIO_adapt_update(&adapt, UTIL_getSpanTimeMicro(lastAdaptTime, now), zfp.currentJobID);
+                lastAdaptTime = now;
+                if (adapt.decided) {
+                    U64 const windowMicro = adapt.lastWindowMicro;
+                    DISPLAYLEVEL(6, "adapt : read %u%%, wait for compression %u%%, write %u%% of %.2f s => level %i \n",
+                                    (unsigned)(adapt.lastActivityMicro[FIO_adapt_read] * 100 / windowMicro),
+                                    (unsigned)(adapt.lastActivityMicro[FIO_adapt_wait] * 100 / windowMicro),
+                                    (unsigned)(adapt.lastActivityMicro[FIO_adapt_write] * 100 / windowMicro),
+                                    (double)windowMicro / 1000000, newLevel);
                 }
-
-                /* course correct only if there is at least one new job completed */
-                if (zfp.currentJobID > lastJobID) {
-                    DISPLAYLEVEL(6, "compression level adaptation check \n")
-
-                    /* check input speed */
-                    if (zfp.currentJobID > (unsigned)(prefs->nbWorkers+1)) {   /* warm up period, to fill all workers */
-                        if (inputBlocked <= 0) {
-                            DISPLAYLEVEL(6, "input is never blocked => input is slower than ingestion \n");
-                            speedChange = slower;
-                        } else if (speedChange == noChange) {
-                            unsigned long long newlyIngested = zfp.ingested - previous_zfp_correction.ingested;
-                            unsigned long long newlyConsumed = zfp.consumed - previous_zfp_correction.consumed;
-                            unsigned long long newlyProduced = zfp.produced - previous_zfp_correction.produced;
-                            unsigned long long newlyFlushed  = zfp.flushed  - previous_zfp_correction.flushed;
-                            previous_zfp_correction = zfp;
-                            assert(inputPresented > 0);
-                            DISPLAYLEVEL(6, "input blocked %u/%u(%.2f) - ingested:%u vs %u:consumed - flushed:%u vs %u:produced \n",
-                                            inputBlocked, inputPresented, (double)inputBlocked/inputPresented*100,
-                                            (unsigned)newlyIngested, (unsigned)newlyConsumed,
-                                            (unsigned)newlyFlushed, (unsigned)newlyProduced);
-                            if ( (inputBlocked > inputPresented / 8)     /* input is waiting often, because input buffers is full : compression or output too slow */
-                                && (newlyFlushed * 33 / 32 > newlyProduced)  /* flush everything that is produced */
-                                && (newlyIngested * 33 / 32 > newlyConsumed) /* input speed as fast or faster than compression speed */
-                            ) {
-                                DISPLAYLEVEL(6, "recommend faster as in(%llu) >= (%llu)comp(%llu) <= out(%llu) \n",
-                                                newlyIngested, newlyConsumed, newlyProduced, newlyFlushed);
-                                speedChange = faster;
-                            }
-                        }
-                        inputBlocked = 0;
-                        inputPresented = 0;
-                    }
-
-                    if (speedChange == slower) {
-                        DISPLAYLEVEL(6, "slower speed , higher compression \n")
-                        compressionLevel ++;
-                        if (compressionLevel > ZSTD_maxCLevel()) compressionLevel = ZSTD_maxCLevel();
-                        if (compressionLevel > prefs->maxAdaptLevel) compressionLevel = prefs->maxAdaptLevel;
-                        compressionLevel += (compressionLevel == 0);   /* skip 0 */
-                        ZSTD_CCtx_setParameter(ress->cctx, ZSTD_c_compressionLevel, compressionLevel);
-                    }
-                    if (speedChange == faster) {
-                        DISPLAYLEVEL(6, "faster speed , lighter compression \n")
-                        compressionLevel --;
-                        if (compressionLevel < prefs->minAdaptLevel) compressionLevel = prefs->minAdaptLevel;
-                        compressionLevel -= (compressionLevel == 0);   /* skip 0 */
-                        ZSTD_CCtx_setParameter(ress->cctx, ZSTD_c_compressionLevel, compressionLevel);
-                    }
-                    speedChange = noChange;
-
-                    lastJobID = zfp.currentJobID;
-                }  /* if (zfp.currentJobID > lastJobID) */
-            } /* if (prefs->adaptiveMode && UTIL_clockSpanMicro(lastAdaptTime) > adaptEveryMicro) */
+                if (newLevel != compressionLevel) {
+                    compressionLevel = newLevel;
+                    ZSTD_CCtx_setParameter(ress->cctx, ZSTD_c_compressionLevel, compressionLevel);
+                }
+            }
 
             /* display notification */
             if (SHOULD_DISPLAY_PROGRESS() && READY_FOR_UPDATE()) {
