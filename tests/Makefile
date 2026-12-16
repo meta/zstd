@@ -250,9 +250,12 @@ CLEAN += decodecorpus
 decodecorpus : LDLIBS += -lm
 decodecorpus : $(filter-out zstdc_zstd_compress.o, $(ZSTD_OBJECTS)) $(ZDICT_FILES) $(PRGDIR)/util.c $(PRGDIR)/timefn.c decodecorpus.c
 
-CLEAN += adaptTests
-adaptTests : CPPFLAGS += -I$(PRGDIR)
+CLEAN += adaptTests adaptSim
+adaptTests adaptSim : CPPFLAGS += -I$(PRGDIR)
 adaptTests : adaptTests.c $(PRGDIR)/fileio_adapt.h
+	$(LINK.c) $< -o $@$(EXT)
+
+adaptSim : adaptSim.c $(PRGDIR)/fileio_adapt.h
 	$(LINK.c) $< -o $@$(EXT)
 
 CLEAN += poolTests
@@ -462,8 +465,9 @@ test-decodecorpus-cli: decodecorpus
 test-pool: poolTests
 	$(QEMU_SYS) ./poolTests
 
-test-adapt: adaptTests
+test-adapt: adaptTests adaptSim
 	$(QEMU_SYS) ./adaptTests
+	$(QEMU_SYS) ./adaptSim
 
 test-lz4: ZSTD = $(PRGDIR)/zstd
 test-lz4: ZSTD_LZ4 = ./lz4
