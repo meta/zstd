@@ -1623,9 +1623,9 @@ ZSTD_loadDEntropy(ZSTD_entropyDTables_t* entropy,
         dictPtr += litlengthHeaderSize;
     }
 
-    RETURN_ERROR_IF(dictPtr+12 > dictEnd, dictionary_corrupted, "");
+    RETURN_ERROR_IF((size_t)(dictEnd - dictPtr) < 12, dictionary_corrupted, "");
     {   int i;
-        size_t const dictContentSize = (size_t)(dictEnd - (dictPtr+12));
+        size_t const dictContentSize = (size_t)(dictEnd - dictPtr) - 12;
         for (i=0; i<3; i++) {
             U32 const rep = MEM_readLE32(dictPtr); dictPtr += 4;
             RETURN_ERROR_IF(rep==0 || rep > dictContentSize,
