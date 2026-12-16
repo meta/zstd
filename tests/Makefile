@@ -250,6 +250,11 @@ CLEAN += decodecorpus
 decodecorpus : LDLIBS += -lm
 decodecorpus : $(filter-out zstdc_zstd_compress.o, $(ZSTD_OBJECTS)) $(ZDICT_FILES) $(PRGDIR)/util.c $(PRGDIR)/timefn.c decodecorpus.c
 
+CLEAN += adaptTests
+adaptTests : CPPFLAGS += -I$(PRGDIR)
+adaptTests : adaptTests.c $(PRGDIR)/fileio_adapt.h
+	$(LINK.c) $< -o $@$(EXT)
+
 CLEAN += poolTests
 poolTests : $(PRGDIR)/util.c $(PRGDIR)/timefn.c poolTests.c $(LIB_SRCDIR)/common/pool.c $(LIB_SRCDIR)/common/threading.c $(LIB_SRCDIR)/common/zstd_common.c $(LIB_SRCDIR)/common/error_private.c
 	$(LINK.c) $(MULTITHREAD) $^ -o $@$(EXT)
@@ -333,7 +338,7 @@ check: test-zstd
 fuzztest: test-fuzzer test-zstream test-decodecorpus
 
 .PHONY: test
-test: test-zstd test-cli-tests test-fullbench test-fuzzer test-zstream test-invalidDictionaries test-legacy test-decodecorpus
+test: test-zstd test-cli-tests test-fullbench test-fuzzer test-zstream test-invalidDictionaries test-legacy test-decodecorpus test-adapt
 ifeq ($(QEMU_SYS),)
 test: test-pool
 endif
@@ -456,6 +461,9 @@ test-decodecorpus-cli: decodecorpus
 
 test-pool: poolTests
 	$(QEMU_SYS) ./poolTests
+
+test-adapt: adaptTests
+	$(QEMU_SYS) ./adaptTests
 
 test-lz4: ZSTD = $(PRGDIR)/zstd
 test-lz4: ZSTD_LZ4 = ./lz4
