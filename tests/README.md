@@ -12,7 +12,26 @@ This directory contains the following programs and scripts:
 - `legacy` : Test tool to test decoding of legacy zstd frames
 - `decodecorpus` : Tool to generate valid Zstandard frames, for verifying decoder implementations
 - `adaptTests` : deterministic tests of the `--adapt` level controller (`programs/fileio_adapt.h`)
+- `adaptSim` : simulation tests of `--adapt`, under input, output and CPU limits which change over time
 
+
+#### `adaptSim` - simulation tests of `--adapt`
+
+`adaptSim` drives the real `--adapt` controller (`programs/fileio_adapt.h`) with a deterministic model
+of `zstd --adapt`, so it doesn't depend on timing, and runs in a fraction of a second :
+- the main thread reads 128 KB chunks from an input limited in rate, feeds the multi-threaded compressor,
+  and writes output to an output limited in rate. Its time is recorded as read, wait or write, as `fileio.c` does.
+- the multi-threaded compressor cuts input into jobs, a job is prepared with the current level then waits for a worker,
+  workers publish output every 512 KB, and output is flushed in job order.
+- each level has a speed and a ratio for hard and easy data, and workers share the available cores.
+- input rate, output rate and nb of cores change over time, and compressibility changes along the stream.
+
+Scenarios check the direction and delay of level changes after each change of conditions,
+throughput against the best fixed level, compression ratio against the strongest fixed level
+which keeps up, bounds, and stability.
+The previous controller is modeled too, and must reproduce issue #2200.
+`make test-adapt` runs it. `./adaptSim -v` prints a summary of each simulation,
+`./adaptSim -vv stability` also prints each decision of the controller for one scenario.
 
 #### `test-zstd-versions.py` - script for testing zstd interoperability between versions
 

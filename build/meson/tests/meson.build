@@ -131,6 +131,12 @@ adaptTests = executable('adaptTests',
   include_directories: test_includes,
   install: false)
 
+adaptSim_sources = [join_paths(zstd_rootdir, 'tests/adaptSim.c')]
+adaptSim = executable('adaptSim',
+  adaptSim_sources,
+  include_directories: test_includes,
+  install: false)
+
 checkTag_sources = [join_paths(zstd_rootdir, 'tests/checkTag.c')]
 checkTag = executable('checkTag',
   checkTag_sources,
@@ -213,6 +219,7 @@ test('test-decodecorpus',
   timeout: 60)
 test('test-poolTests', poolTests) # should be fast
 test('test-adaptTests', adaptTests) # should be fast
+test('test-adaptSim', adaptSim) # should be fast
 
 if meson.version().version_compare('>=0.57.0')
   add_test_setup('fast',
