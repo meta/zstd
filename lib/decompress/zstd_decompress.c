@@ -2321,6 +2321,12 @@ size_t ZSTD_decompressStream(ZSTD_DStream* zds, ZSTD_outBuffer* output, ZSTD_inB
                 FORWARD_IF_ERROR(ZSTD_DCtx_getFrameDDict(zds, zds->fParams.dictID, &frameDDict), "");
             }
 
+            /* Enforce the window limit before the single-pass shortcut, so that
+             * accepting a frame does not depend on how the input is chunked. */
+            RETURN_ERROR_IF(zds->fParams.frameType != ZSTD_skippableFrame
+                            && MAX(zds->fParams.windowSize, 1U << ZSTD_WINDOWLOG_ABSOLUTEMIN) > zds->maxWindowSize,
+                            frameParameter_windowTooLarge, "");
+
             /* A split header needs buffered decoding even if the rest of
              * the frame is contiguous in this input. */
             if (headerFromThisCall
