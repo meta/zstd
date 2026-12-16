@@ -4635,6 +4635,72 @@ static void test_huffmanCodeLength(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+/* The FSE table for Huffman weights names weight-symbols. Its largest
+ * symbol must fit the tight bound (11 in a frame, 12 in a dictionary),
+ * even when the stream never outputs that symbol: the headers below
+ * give symbol 1 a probability of 63/64 and the listed large symbol the
+ * low probability -1 at accuracy log 6, while the stream itself only
+ * encodes six weights of 1. The workspace macros must also cover both
+ * DTable readers, which the static assertions in huf_decompress.c pin
+ * at compile time and this test exercises at the advertised size. */
+static void test_huffmanWeightsMaxSymbol(unsigned tnb)
+{
+    static const BYTE header11[] = { 0x06, 0x11, 0xe0, 0xef, 0x05, 0x82, 0x10 };
+    static const BYTE header12[] = { 0x06, 0x11, 0xe0, 0xef, 0x07, 0x82, 0x10 };
+    static const BYTE header255[] = { 0x1a, 0x11, 0xe0, 0xef, 0xff, 0xff, 0xff, 0xff,
+                                      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                      0x1f, 0x82, 0x10 };
+    static const struct { const BYTE* header; size_t size; int frameOk; int dictOk; } cases[] = {
+        { header11, sizeof(header11), 1, 1 },
+        { header12, sizeof(header12), 0, 1 },
+        { header255, sizeof(header255), 0, 0 },
+    };
+    size_t i;
+    DISPLAYLEVEL(3, "test%3u : Huffman weights FSE table is bounded by the maximum weight : ", tnb);
+    for (i = 0; i < COUNTOF(cases); ++i) {
+        int allowLongCodes;
+        for (allowLongCodes = 0; allowLongCodes < 2; ++allowLongCodes) {
+            BYTE huffWeight[HUF_SYMBOLVALUE_MAX + 1];
+            U32 rankStats[HUF_TABLELOG_ABSOLUTEMAX + 1];
+            U32 wksp[HUF_READ_STATS_WORKSPACE_SIZE_U32];
+            U32 nbSymbols = 0;
+            U32 tableLog = 0;
+            int const flags = allowLongCodes ? HUF_flags_allowLongCodes : 0;
+            int const expectOk = allowLongCodes ? cases[i].dictOk : cases[i].frameOk;
+            size_t const r = HUF_readStats_wksp(huffWeight, sizeof(huffWeight),
+                                                rankStats, &nbSymbols, &tableLog,
+                                                cases[i].header, cases[i].size,
+                                                wksp, sizeof(wksp), flags);
+            CHECK_EQ(HUF_isError(r) == 0, expectOk);
+            if (expectOk) {
+                CHECK_EQ(r, cases[i].size);
+                CHECK_EQ(nbSymbols, 7);
+                CHECK_EQ(huffWeight[0], 1);
+            }
+        }
+    }
+    /* Both DTable readers must succeed with exactly the advertised
+     * decompress workspace (the DCtx workspace size). */
+    {   U32 workspace[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];
+#ifndef HUF_FORCE_DECOMPRESS_X2
+        {   HUF_CREATE_STATIC_DTABLEX1(dtable, HUF_TABLELOG_ABSOLUTEMAX);
+            CHECK_EQ(HUF_readDTableX1_wksp(dtable, header11, sizeof(header11), workspace, sizeof(workspace), 0), sizeof(header11));
+            CHECK(HUF_isError(HUF_readDTableX1_wksp(dtable, header12, sizeof(header12), workspace, sizeof(workspace), 0)));
+            CHECK_EQ(HUF_readDTableX1_wksp(dtable, header12, sizeof(header12), workspace, sizeof(workspace), HUF_flags_allowLongCodes), sizeof(header12));
+        }
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+        {   HUF_CREATE_STATIC_DTABLEX2(dtable, HUF_TABLELOG_ABSOLUTEMAX);
+            CHECK_EQ(HUF_readDTableX2_wksp(dtable, header11, sizeof(header11), workspace, sizeof(workspace), 0), sizeof(header11));
+            CHECK(HUF_isError(HUF_readDTableX2_wksp(dtable, header12, sizeof(header12), workspace, sizeof(workspace), 0)));
+            CHECK_EQ(HUF_readDTableX2_wksp(dtable, header12, sizeof(header12), workspace, sizeof(workspace), HUF_flags_allowLongCodes), sizeof(header12));
+        }
+#endif
+    }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_ldmGearReset(unsigned testNb)
 {
     static const size_t lengths[] = { 0, 1, 3, 4, 5, 63, 64, 65 };
@@ -4733,6 +4799,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decoderPointerBoundaries(testNb++);
 
     test_huffmanCodeLength(testNb++);
+
+    test_huffmanWeightsMaxSymbol(testNb++);
 
     test_decompressBlockMaximumSize(testNb++);
 

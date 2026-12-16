@@ -40,10 +40,8 @@ table under `strict = false`: one bit beyond the frame cap
 (`frameMaxCodeBits`). -/
 def dictionaryMaxCodeBits : Nat := 12
 
-/-- The most weights a Huffman tree description may transmit,
-and the largest symbol of the weights stream: the last weight
-is deduced rather than transmitted, and weights are byte-valued
-symbols (§4.2.1.2). -/
+/-- The most weights a Huffman tree description may transmit:
+the last weight is deduced rather than transmitted (§4.2.1.2). -/
 def maxWeights : Nat := 255
 
 /-- The accuracy-log cap for the FSE table describing Huffman
@@ -224,9 +222,11 @@ def decodeHeader (cursor : Cursor) (maxCodeBits : Nat) :
     let forwardBits : ForwardBits :=
       { bytes := stream, bitPos := 0, stream := .fseWeights }
     -- Caps for the weights stream (§4.2.1.2): accuracy log 6,
-    -- at most 255 weights.
+    -- at most 255 weights out, and no named symbol above the
+    -- largest valid weight (`maxCodeBits`), even if that symbol
+    -- is never output.
     let (weightTable, forwardBits) ←
-      Fse.decodeTable forwardBits maxWeightAccuracyLog maxWeights
+      Fse.decodeTable forwardBits maxWeightAccuracyLog maxCodeBits
     let rest := stream.extract forwardBits.bytesConsumed stream.size
     let reader ← BackwardBits.fromBytes .fseWeights rest
     let weights ← weightTable.decodeInterleaved2 reader maxWeights

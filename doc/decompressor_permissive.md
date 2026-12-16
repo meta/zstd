@@ -18,6 +18,34 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+Huffman weights FSE tables naming symbols beyond the maximum weight
+--------------------------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frames**: `28b5 2ffd 0000 6d00 0042 4002 0610 f0fb 0142 0400 1000` (largest symbol 12) and `28b5 2ffd 0000 6d00 0042 4002 0610 f0fb 5f42 0400 1000` (largest symbol 20)
+
+The symbols of the FSE table that carries Huffman weights are the weights
+themselves, so a frame table may only name symbols from 0 to 11, and a
+dictionary table may name 12 as well (RFC 8878, sections 4.1.1 and 4.2.1:
+a non-zero probability for a symbol outside the valid range is corrupted,
+even if that symbol is not used). Both example frames name a larger symbol
+while their streams only output weights of 1.
+
+The reference decompressor up to v1.6.0 did not apply this bound to the
+table description itself. It only checked the weights that were actually
+decoded, so both example frames were accepted and decoded to four zero
+bytes, even though their tables name symbols that can never be valid
+weights in a frame.
+
+In newer versions, the bound (11 in a frame, 12 in a dictionary) is
+applied to the table description itself. A description naming a larger
+symbol is corrupted, even if the stream never outputs that symbol.
+A dictionary table naming symbol 12 is accepted.
+
+
 Frame_Content_Size of 2^64-2 or 2^64-1
 --------------------------------------
 
