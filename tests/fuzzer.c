@@ -3021,6 +3021,18 @@ static void test_fseTruncatedTableDescription(unsigned tnb)
         }
     }
 
+    /* Reading weights into a 0-sized buffer is an error. */
+    {   BYTE huffWeight[1] = { 0 };
+        U32 rankStats[HUF_TABLELOG_ABSOLUTEMAX + 1] = { 0 };
+        /* A valid FSE Huffman weights header. */
+        static const BYTE header[] = { 0x06, 0x11, 0xE0, 0xEF, 0x05, 0x82, 0x10 };
+        unsigned nbSymbols = 0, tableLog = 0;
+        CHECK_EQ(ZSTD_getErrorCode(HUF_readStats(huffWeight, 0, rankStats,
+                                                 &nbSymbols, &tableLog,
+                                                 header, sizeof(header))),
+                 ZSTD_error_corruption_detected);
+    }
+
     /* A repeat run that passes the symbol limit in a single chunk, with
      * ones following it, is an error. */
     {   static const BYTE description[] = { 0x50, 0x2B, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
