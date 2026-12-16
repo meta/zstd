@@ -11,6 +11,7 @@ This directory contains the following programs and scripts:
 - `zstreamtest` : Fuzzer test tool for zstd streaming API
 - `legacy` : Test tool to test decoding of legacy zstd frames
 - `decodecorpus` : Tool to generate valid Zstandard frames, for verifying decoder implementations
+- `adaptTests` : deterministic tests of the `--adapt` level controller (`programs/fileio_adapt.h`)
 
 
 #### `test-zstd-versions.py` - script for testing zstd interoperability between versions
