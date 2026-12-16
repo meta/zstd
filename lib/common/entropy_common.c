@@ -280,7 +280,7 @@ HUF_readStats_body(BYTE* huffWeight, size_t hwSize, U32* rankStats,
         if (iSize+1 > srcSize) return ERROR(srcSize_wrong);
         if (oSize >= hwSize) return ERROR(corruption_detected);
         ip += 1;
-        {   U32 n;
+        {   size_t n;
             for (n=0; n<oSize; n+=2) {
                 huffWeight[n]   = ip[n/2] >> 4;
                 huffWeight[n+1] = ip[n/2] & 15;
@@ -292,6 +292,7 @@ HUF_readStats_body(BYTE* huffWeight, size_t hwSize, U32* rankStats,
          * bound is maxTableLog (11 in a frame, 12 in a dictionary):
          * a table description naming a larger symbol is corrupted,
          * even if the stream never outputs it. */
+        if (!hwSize) return ERROR(corruption_detected);
         oSize = FSE_decompress_wksp_bmi2(huffWeight, hwSize-1, ip+1, iSize, 6, maxTableLog, workSpace, wkspSize, bmi2);
         if (FSE_isError(oSize)) return oSize;
     }
@@ -299,7 +300,7 @@ HUF_readStats_body(BYTE* huffWeight, size_t hwSize, U32* rankStats,
     /* collect weight stats */
     ZSTD_memset(rankStats, 0, (maxTableLog + 1) * sizeof(U32));
     weightTotal = 0;
-    {   U32 n; for (n=0; n<oSize; n++) {
+    {   size_t n; for (n=0; n<oSize; n++) {
             if (huffWeight[n] > maxTableLog) return ERROR(corruption_detected);
             rankStats[huffWeight[n]]++;
             weightTotal += (1 << huffWeight[n]) >> 1;
