@@ -1479,11 +1479,18 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
                     goto _output_error;
             }
             /* One-shot ZSTD_decompressDCtx() does not allocate a streaming window buffer,
-             * so ZSTD_d_windowLogMax must still not reject these frames there (zstd.h). */
+             * so ZSTD_d_windowLogMax must still not reject these frames there (zstd.h).
+             * Note: largeWindowFrame declares a 2 GB window (windowLog 31), which exceeds
+             * ZSTD_WINDOWLOG_MAX_32 (30) and is always rejected on 32-bit builds. */
             ZSTD_DCtx_reset(zd, ZSTD_reset_session_only);
             {   size_t const r = ZSTD_decompressDCtx(zd, decodedBuffer, CNBufferSize,
                                                      frames[frameNb], frameSizes[frameNb]);
-                if (r != expectedSizes[frameNb]) goto _output_error;
+                if (MEM_32bits() && frameNb == 1) {
+                    if (ZSTD_getErrorCode(r) != ZSTD_error_frameParameter_windowTooLarge)
+                        goto _output_error;
+                } else {
+                    if (r != expectedSizes[frameNb]) goto _output_error;
+                }
             }
         }
         /* Positive boundary cases with windowLogMax == 10 (1024 B):
