@@ -186,6 +186,38 @@ def buildTable (freqs : List Int) (accuracyLog : Nat) :
     | _ => throw .impossible
   return (.normal accuracyLog entries.reverse.toArray)
 
+/-- Read one symbol probability from a table description
+(RFC 8878 §4.1.1, Table 20).
+
+`remaining` is the (positive) number of probability points left.
+Values run to `remaining + 1`, since 0 encodes probability -1, so
+a field has `highestBit (remaining + 1) + 1` bits and small values
+use one fewer. The low `bits - 1` bits decide whether the last
+bit is needed: below `threshold` they're the whole value,
+otherwise that bit follows and `threshold` comes off a top-half
+value. The probability is the value minus 1, as the RFC gives
+it: "P = Value - 1". Reading the low part first lets a
+description end at a byte boundary: the RFC says "Small values
+use 1 fewer bit" and, of a finished description, "The bitstream
+consumes a round number of bytes. Any remaining bit within the
+last byte is simply unused." -/
+def readProbability (reader : ForwardBits) (remaining : Nat) :
+    DecodeResult (Int × ForwardBits) := do
+  let bits := highestBit (remaining + 1) + 1
+  let lowerMask := (1 <<< (bits - 1)) - 1
+  let threshold := (1 <<< bits) - 1 - (remaining + 1)
+  let (low, reader) ← reader.readBits (bits - 1)
+  if low < threshold then
+    -- Small value: the low part is the whole field.
+    return ((low : Int) - 1, reader)
+  else
+    -- The value needs its top bit. That bit follows the low part
+    -- in the little-endian stream.
+    let (extra, reader) ← reader.readBits 1
+    let value := low + (extra <<< (bits - 1))
+    let value := if value > lowerMask then value - threshold else value
+    return ((value : Int) - 1, reader)
+
 /-- Read a table description and build the table.
 
 FSE table descriptions are RFC 8878 §4.1.1. The description is a
@@ -223,22 +255,10 @@ def decodeTable (reader : ForwardBits) (maxAccuracyLog maxSymbol : Nat) :
     if remaining > 0 then
       if symb > maxSymbol then
         throw .symbolOutOfRange
-      -- How many bits this probability uses depends on how many
-      -- probability points remain (`log2sup (remaining + 1)`), with
-      -- small values using one bit less.
-      let bits := highestBit (remaining.toNat + 1) + 1
-      let (val, reader') ← (reader.readBits bits)
+      -- The points that remain decide the field width, and small
+      -- values use one fewer bit (`readProbability`).
+      let (proba, reader') ← readProbability reader remaining.toNat
       reader := reader'
-      let lowerMask := (1 <<< (bits - 1)) - 1
-      let threshold := (1 <<< bits) - 1 - (remaining.toNat + 1)
-      let mut val := val
-      if val &&& lowerMask < threshold then
-        -- Small value in the low half: one bit is given back.
-        val := val &&& lowerMask
-        reader := { reader with bitPos := reader.bitPos - 1 }
-      else if val > lowerMask then
-        val := val - threshold
-      let proba : Int := val - 1
       freqs := freqs ++ [proba]
       symb := symb + 1
       remaining := remaining - proba.natAbs
