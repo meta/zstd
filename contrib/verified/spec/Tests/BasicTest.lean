@@ -3,7 +3,10 @@ import Zstd
 
 set_option maxRecDepth 100000
 
-example : Zstd.defaultMaxWindowSize = 134217728 := rfl
+example : Zstd.maxWindowLog = 31 := rfl
+example : Zstd.defaultMaxWindowSize = none := rfl
+example : Zstd.strictestConfig.maxWindowSize = none := rfl
+example : Zstd.loosestConfig.maxWindowSize = none := rfl
 example : (match Array.setOrImpossible #[10, 20] 1 99 with
     | .ok a => a.toList | .error _ => [0]) = [10, 99] := by decide +kernel
 example : (match Array.setOrImpossible #[10, 20] 5 99 with

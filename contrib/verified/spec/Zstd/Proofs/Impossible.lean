@@ -7514,16 +7514,39 @@ theorem Frame.parseHeaderFields_ne (cursor : Bits.Cursor) :
                   simp [hb, throw_eq_error, Except.pure_ok, Bind.bind,
                     Except.bind] at h)
 
-theorem Frame.parseHeader_ne (maxWindowSize : Nat)
+theorem Frame.parseHeader_ne (maxWindowSize : Option Nat)
     (cursor : Bits.Cursor) :
     Frame.parseHeader maxWindowSize cursor ≠ .error .impossible := by
   intro h
   simp only [Frame.parseHeader] at h
   rcases bind_error_impossible_cases h with hsub | ⟨p, hsub, h⟩
   · exact Frame.parseHeaderFields_ne _ hsub
-  · split at h
-    · simp [throw_eq_error, Bind.bind, Except.bind] at h
-    · cases h
+  · cases hlog : p.1.windowLog with
+    | none =>
+      cases hmax : maxWindowSize with
+      | none =>
+        simp [hlog, hmax] at h
+        cases h
+      | some limit =>
+        by_cases hbig : p.1.windowSize > limit
+        · simp [hlog, hmax, hbig, throw_eq_error, Bind.bind,
+            Except.bind] at h
+        · simp [hlog, hmax, hbig] at h
+          cases h
+    | some log =>
+      by_cases hlogbig : log > maxWindowLog
+      · simp [hlog, hlogbig, throw_eq_error, Bind.bind,
+          Except.bind] at h
+      · cases hmax : maxWindowSize with
+        | none =>
+          simp [hlog, hlogbig, hmax] at h
+          cases h
+        | some limit =>
+          by_cases hbig : p.1.windowSize > limit
+          · simp [hlog, hlogbig, hmax, hbig, throw_eq_error,
+              Bind.bind, Except.bind] at h
+          · simp [hlog, hlogbig, hmax, hbig] at h
+            cases h
 
 set_option maxHeartbeats 1600000 in
 /-- A successful header parse keeps the same bytes, advances by at
@@ -7848,7 +7871,7 @@ theorem Frame.parseHeaderFields_ok (cursor : Bits.Cursor)
           omega
 /-- A successful `parseHeader` keeps the same bytes, advances, and
 stays within the input. -/
-theorem Frame.parseHeader_ok (maxWindowSize : Nat)
+theorem Frame.parseHeader_ok (maxWindowSize : Option Nat)
     (cursor : Bits.Cursor)
     {header : Frame.Header} {cursor' : Bits.Cursor}
     (h : Frame.parseHeader maxWindowSize cursor =
@@ -7859,13 +7882,36 @@ theorem Frame.parseHeader_ok (maxWindowSize : Nat)
   simp only [Frame.parseHeader] at h
   rcases bind_ok_cases h with ⟨p, hf, h⟩
   obtain ⟨header1, cursor1⟩ := p
-  by_cases hbig : header1.windowSize > maxWindowSize
-  · rw [if_pos hbig] at h
-    simp only [throw_eq_error] at h
-    cases h
-  · rw [if_neg hbig] at h
-    cases h
-    exact Frame.parseHeaderFields_ok cursor hf
+  cases hlog : header1.windowLog with
+  | none =>
+    cases hmax : maxWindowSize with
+    | none =>
+      simp [hlog, hmax] at h
+      cases h
+      exact Frame.parseHeaderFields_ok cursor hf
+    | some limit =>
+      by_cases hbig : header1.windowSize > limit
+      · simp [hlog, hmax, hbig] at h
+        cases h
+      · simp [hlog, hmax, hbig] at h
+        cases h
+        exact Frame.parseHeaderFields_ok cursor hf
+  | some log =>
+    by_cases hlogbig : log > maxWindowLog
+    · simp [hlog, hlogbig] at h
+      cases h
+    · cases hmax : maxWindowSize with
+      | none =>
+        simp [hlog, hlogbig, hmax] at h
+        cases h
+        exact Frame.parseHeaderFields_ok cursor hf
+      | some limit =>
+        by_cases hbig : header1.windowSize > limit
+        · simp [hlog, hlogbig, hmax, hbig] at h
+          cases h
+        · simp [hlog, hlogbig, hmax, hbig] at h
+          cases h
+          exact Frame.parseHeaderFields_ok cursor hf
 
 
 /-- The block loop never returns `.impossible`, and a successful

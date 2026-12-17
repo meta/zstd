@@ -67,13 +67,14 @@ inductive DecodeError where
   /-- A frame does not start with `Magic_Number` `0xFD2FB528`
   (RFC 8878 §3.1.1). -/
   | badMagic
-  /-- The frame's `Window_Size` exceeds the configuration's
-  `maxWindowSize`. RFC 8878 §3.1.1.1.2 itself allows at most
+  /-- The frame's window is too large for this decoder: either
+  its `Window_Descriptor` window log exceeds `maxWindowLog`
+  (which applies under every configuration), or its
+  `Window_Size` exceeds the configuration's `maxWindowSize`
+  limit (which applies only when that limit is `some limit`).
+  RFC 8878 §3.1.1.1.2 itself allows at most
   `(1<<41) + 7*(1<<38)` bytes and permits a decoder to reject
-  beyond its authorized range; the optimized decoder refuses
-  windows above its configured limit
-  (`frameParameter_windowTooLarge`), `2^27` bytes by default
-  (`ZSTD_WINDOWLOG_LIMIT_DEFAULT` is 27 in `lib/zstd.h`). -/
+  beyond its authorized range. -/
   | windowTooLarge
   /-- A reserved bit is set: the `Reserved_bit` of
   `Frame_Header_Descriptor` (RFC 8878 §3.1.1.1.1.4), or the
@@ -329,10 +330,20 @@ def OffsetContext.totalHistory (c : OffsetContext) : Nat :=
 single byte (RFC 8878 §§4.1, 4.2.1). -/
 def maxSymbolValue : Nat := 255
 
-/-- The default cap on a frame's declared `Window_Size`: the
-optimized decoder's default limit,
-`1 << ZSTD_WINDOWLOG_LIMIT_DEFAULT` (27 in `lib/zstd.h`). -/
-def defaultMaxWindowSize : Nat := 2 ^ 27
+/-- The largest window log a `Window_Descriptor` may declare:
+a fixed limit of this decoder, not a configuration option.
+Every decoder in `lib/`, one-pass and streaming alike, rejects
+a descriptor window log above `ZSTD_WINDOWLOG_MAX` while
+parsing the frame header (`ZSTD_getFrameHeader_advanced` in
+`lib/decompress/zstd_decompress.c`); the value here is that
+maximum for a 64-bit build (`ZSTD_WINDOWLOG_MAX` in
+`lib/zstd.h`). A single-segment frame has no descriptor and
+no window log, so this limit does not apply to it. -/
+def maxWindowLog : Nat := 31
+
+/-- The default `Window_Size` limit: none (no cap). See
+`DecoderConfig` for the limit's one-pass/streaming semantics. -/
+def defaultMaxWindowSize : Option Nat := none
 
 /-- Decoder configuration.
 
@@ -341,15 +352,24 @@ def defaultMaxWindowSize : Nat := 2 ^ 27
   RFC 8878 (empty input; 12-bit dictionary Huffman tables).
 * `offsetAllowed` decides, per offset, whether an offset beyond
   `Window_Size` but within the addressable history is accepted.
-* `maxWindowSize` caps the `Window_Size` a frame may declare.
-  RFC 8878 §3.1.1.1.2 allows up to `(1<<41) + 7*(1<<38)` bytes;
-  the default here is the optimized decoder's
-  default limit (`1 << ZSTD_WINDOWLOG_LIMIT_DEFAULT`, with
-  `ZSTD_WINDOWLOG_LIMIT_DEFAULT = 27` in `lib/zstd.h`). -/
+* `maxWindowSize` optionally caps the `Window_Size` a frame may
+  declare. `none` (the default) imposes no such cap, matching
+  the one-pass decoders in `lib/`, which do not validate this
+  limit at all (the fixed `maxWindowLog` limit above still
+  applies). `some limit`
+  reproduces the streaming decoder's check
+  (`ZSTD_decompressStream` in `lib/decompress/zstd_decompress.c`):
+  a frame is rejected with `windowTooLarge` when its
+  `Window_Size` exceeds `limit`. That check compares the window
+  size itself, not the window log, so the mantissa matters, and
+  it applies to the resolved window however it was derived: a
+  `Window_Descriptor` window (§3.1.1.1.2) and a single-segment
+  window (the frame content size, §3.1.1.1.1.2) are treated the
+  same. -/
 structure DecoderConfig where
   strict : Bool := true
   offsetAllowed : OffsetContext → Bool := fun _ => false
-  maxWindowSize : Nat := defaultMaxWindowSize
+  maxWindowSize : Option Nat := defaultMaxWindowSize
 
 instance : Inhabited DecoderConfig := ⟨{}⟩
 
@@ -363,17 +383,27 @@ def loosestConfig : DecoderConfig where
   strict := false
   offsetAllowed := fun _ => true
 
+/-- Permissiveness order on optional window limits: `none` (no
+limit) is the most permissive, and `some` limits order by size.
+A larger (or absent) limit accepts every window a smaller one
+accepts. -/
+def WindowSizeLe (a b : Option Nat) : Prop :=
+  match b with
+  | none => True
+  | some limitB =>
+    match a with
+    | none => False
+    | some limitA => limitA ≤ limitB
+
 /-- Permissiveness order on decoder configurations: `a` is at
 most as permissive as `b` when `b` is non-strict whenever `a`
-is, `b` allows every offset `a` allows, and `b` caps the window
-no lower than `a`. Acceptance is monotone in this order (see
-`Theorems.lean`): the strictest configuration is its bottom
-and the loosest its top, for configurations comparable to
-them. -/
+is, `b` allows every offset `a` allows, and `b`'s window limit
+is at least as permissive as `a`'s (`WindowSizeLe`). Acceptance
+is monotone in this order (see `Theorems.lean`). -/
 def DecoderConfigLe (a b : DecoderConfig) : Prop :=
   (b.strict = true → a.strict = true) ∧
   (∀ ctx, a.offsetAllowed ctx = true → b.offsetAllowed ctx = true) ∧
-  a.maxWindowSize ≤ b.maxWindowSize
+  WindowSizeLe a.maxWindowSize b.maxWindowSize
 
 end Zstd
 

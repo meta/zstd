@@ -26,9 +26,17 @@ def skippableMagicHigh : Nat := 0x184D2A5F
 
 /-- A parsed frame header (RFC 8878 §3.1.1.1): window size
 (§3.1.1.1.2), dictionary ID (§3.1.1.1.3), optional frame content
-size (§3.1.1.1.4), and the checksum flag (§3.1.1.1.1.5). -/
+size (§3.1.1.1.4), and the checksum flag (§3.1.1.1.1.5).
+
+`windowLog` records the source of the window: `some log` for a
+`Window_Descriptor` (§3.1.1.1.2), and `none` for a
+single-segment frame, whose window is its content size
+(§3.1.1.1.1.2). Only `parseHeader`'s fixed `maxWindowLog`
+check needs the distinction; the rest of the decoder uses
+only `windowSize`. -/
 structure Header where
   windowSize : Nat
+  windowLog : Option Nat
   dictId : Nat
   frameContentSize : Option Nat
   checksumFlag : Bool
@@ -41,7 +49,7 @@ to 14 bytes depending on optional fields. It starts with the
 `Frame_Header_Descriptor` byte (§3.1.1.1.1), whose fields
 select the optional `Window_Descriptor`, `Dictionary_ID`, and
 `Frame_Content_Size` fields that follow. This parses the fields
-only; `parseHeader` adds the window-cap check. -/
+only; `parseHeader` adds the window checks. -/
 def parseHeaderFields (cursor : Cursor) :
     DecodeResult (Header × Cursor) := do
   let (headerDescriptor, cursor) ← (cursor.readByte)
@@ -68,18 +76,19 @@ def parseHeaderFields (cursor : Cursor) :
     | _ => 8
   -- `Window_Descriptor` (§3.1.1.1.2) is absent when the
   -- single-segment flag is set (§3.1.1.1.1.2); then the window
-  -- is the frame content size, read below. Otherwise it encodes
+  -- is the frame content size, read below, and there is no
+  -- window log. Otherwise it encodes
   -- `windowLog = 10 + exponent` and
   -- `Window_Size = (1 << windowLog) + (1 << (windowLog - 3)) * mantissa`.
-  let (windowSize, cursor) ←
-    if singleSegment then pure (0, cursor)
+  let ((windowSize, windowLog), cursor) ←
+    if singleSegment then pure ((0, none), cursor)
     else do
       let (windowDescriptor, cursor) ← (cursor.readByte)
       let windowDescriptor := windowDescriptor.toNat
       let windowLog := 10 + (bitField windowDescriptor 3 5)
       let windowBase := 2 ^ windowLog
-      pure (windowBase + windowBase / 8 * (bitField windowDescriptor 0 3),
-        cursor)
+      pure ((windowBase + windowBase / 8 * (bitField windowDescriptor 0 3),
+        some windowLog), cursor)
   -- `Dictionary_ID` field size, from its flag (§3.1.1.1.1.6);
   -- the field itself is §3.1.1.1.3.
   let dictIdSize := match dictIdFlag with
@@ -99,20 +108,32 @@ def parseHeaderFields (cursor : Cursor) :
   -- A single-segment frame's window is its content size; that case
   -- always has a stored `Frame_Content_Size` (length at least 1).
   let windowSize := if singleSegment then contentSize else windowSize
-  return ({ windowSize, dictId, frameContentSize, checksumFlag },
+  return ({ windowSize, windowLog, dictId, frameContentSize, checksumFlag },
     cursor)
 
-/-- Parse the frame header and check its window against the
-configuration's maximum (a decoder may reject a window beyond
-its authorized range, RFC 8878 §3.1.1.1.2). The window also
-bounds every offset check in the frame, so reject a window
-above the maximum here, before any block is decoded (the
-optimized decoder's `frameParameter_windowTooLarge`). -/
-def parseHeader (maxWindowSize : Nat) (cursor : Cursor) :
+/-- Parse the frame header and check its window (a decoder may
+reject a window beyond its authorized range, RFC 8878
+§3.1.1.1.2). Both checks run here, before any block is decoded.
+
+The first check is fixed: a `Window_Descriptor` window log
+above `maxWindowLog` is rejected under every configuration,
+as in `lib/`'s header parser. A single-segment frame has no
+descriptor, so it is exempt from this check.
+
+The second check is the configuration's optional maximum:
+with `maxWindowSize = none` there is no size check; with
+`some limit` a window above the limit is rejected. The window
+also bounds every offset check in the frame. See
+`DecoderConfig` for the limit's semantics. -/
+def parseHeader (maxWindowSize : Option Nat) (cursor : Cursor) :
     DecodeResult (Header × Cursor) := do
   let (header, cursor) ← parseHeaderFields cursor
-  if header.windowSize > maxWindowSize then
-    throw .windowTooLarge
+  if let some log := header.windowLog then
+    if log > maxWindowLog then
+      throw .windowTooLarge
+  if let some limit := maxWindowSize then
+    if header.windowSize > limit then
+      throw .windowTooLarge
   return (header, cursor)
 
 /-- Decode blocks (each via `Block.decodeBlock`) until the block
