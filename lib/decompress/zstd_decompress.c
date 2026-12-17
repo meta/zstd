@@ -1005,6 +1005,7 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
     BYTE* const oend = dstCapacity != 0 ? ostart + dstCapacity : ostart;
     BYTE* op = ostart;
     size_t remainingSrcSize = *srcSizePtr;
+    size_t decodedFrameSize;
 
     DEBUGLOG(4, "ZSTD_decompressFrame (srcSize:%i)", (int)*srcSizePtr);
 
@@ -1031,6 +1032,8 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
     while (1) {
         BYTE* oBlockEnd = oend;
         size_t decodedSize;
+        size_t oBlockCapacity;
+        size_t oCapacity;
         blockProperties_t blockProperties;
         size_t const cBlockSize = ZSTD_getcBlockSize(ip, remainingSrcSize, &blockProperties);
         if (ZSTD_isError(cBlockSize)) return cBlockSize;
@@ -1057,18 +1060,21 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
             oBlockEnd = op + (ip - op);
         }
 
+        oBlockCapacity = ZSTD_segmentSize(oBlockEnd, op);
+        oCapacity = ZSTD_segmentSize(oend, op);
+
         switch(blockProperties.blockType)
         {
         case bt_compressed:
             assert(dctx->isFrameDecompression == 1);
-            decodedSize = ZSTD_decompressBlock_internal(dctx, op, (size_t)(oBlockEnd-op), ip, cBlockSize);
+            decodedSize = ZSTD_decompressBlock_internal(dctx, op, oBlockCapacity, ip, cBlockSize);
             break;
         case bt_raw :
             /* Use oend instead of oBlockEnd because this function is safe to overlap. It uses memmove. */
-            decodedSize = ZSTD_copyRawBlock(op, (size_t)(oend-op), ip, cBlockSize);
+            decodedSize = ZSTD_copyRawBlock(op, oCapacity, ip, cBlockSize);
             break;
         case bt_rle :
-            decodedSize = ZSTD_setRleBlock(op, (size_t)(oBlockEnd-op), *ip, blockProperties.origSize);
+            decodedSize = ZSTD_setRleBlock(op, oBlockCapacity, *ip, blockProperties.origSize);
             break;
         case bt_reserved :
         default:
@@ -1089,8 +1095,9 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
         if (blockProperties.lastBlock) break;
     }
 
+    decodedFrameSize = ZSTD_segmentSize(op, ostart);
     if (dctx->fParams.frameContentSize != ZSTD_CONTENTSIZE_UNKNOWN) {
-        RETURN_ERROR_IF((U64)(op-ostart) != dctx->fParams.frameContentSize,
+        RETURN_ERROR_IF((U64)decodedFrameSize != dctx->fParams.frameContentSize,
                         corruption_detected, "");
     }
     if (dctx->fParams.checksumFlag) { /* Frame content checksum verification */
@@ -1104,12 +1111,12 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
         ip += 4;
         remainingSrcSize -= 4;
     }
-    ZSTD_DCtx_trace_end(dctx, (U64)(op-ostart), (U64)(ip-istart), /* streaming */ 0);
+    ZSTD_DCtx_trace_end(dctx, (U64)decodedFrameSize, (U64)(ip-istart), /* streaming */ 0);
     /* Allow caller to get size read */
-    DEBUGLOG(4, "ZSTD_decompressFrame: decompressed frame of size %i, consuming %i bytes of input", (int)(op-ostart), (int)(ip - (const BYTE*)*srcPtr));
+    DEBUGLOG(4, "ZSTD_decompressFrame: decompressed frame of size %i, consuming %i bytes of input", (int)decodedFrameSize, (int)(ip - (const BYTE*)*srcPtr));
     *srcPtr = ip;
     *srcSizePtr = remainingSrcSize;
-    return (size_t)(op-ostart);
+    return decodedFrameSize;
 }
 
 static
@@ -1226,7 +1233,7 @@ size_t ZSTD_decompressMultiFrame(ZSTD_DCtx* dctx,
 
     RETURN_ERROR_IF(srcSize, srcSize_wrong, "input not entirely consumed");
 
-    return (size_t)((BYTE*)dst - (BYTE*)dststart);
+    return ZSTD_segmentSize(dst, dststart);
 }
 
 size_t ZSTD_decompress_usingDict(ZSTD_DCtx* dctx,
