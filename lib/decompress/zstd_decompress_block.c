@@ -1792,16 +1792,17 @@ ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
 
     /* last literal segment */
     {   size_t const lastLLSize = (size_t)(litEnd - litPtr);
+        size_t const oCapacity = ZSTD_segmentSize(oend, op);
         DEBUGLOG(6, "copy last literals : %u", (U32)lastLLSize);
-        RETURN_ERROR_IF(lastLLSize > (size_t)(oend-op), dstSize_tooSmall, "");
+        RETURN_ERROR_IF(lastLLSize > oCapacity, dstSize_tooSmall, "");
         if (op != NULL) {
             /* In-dst literals may overlap the destination. */
             ZSTD_memmove(op, litPtr, lastLLSize);
             op += lastLLSize;
     }   }
 
-    DEBUGLOG(6, "decoded block of size %u bytes", (U32)(op - ostart));
-    return (size_t)(op - ostart);
+    DEBUGLOG(6, "decoded block of size %u bytes", (U32)ZSTD_segmentSize(op, ostart));
+    return ZSTD_segmentSize(op, ostart);
 }
 
 /**
