@@ -2314,6 +2314,15 @@ size_t ZSTD_decompressStream(ZSTD_DStream* zds, ZSTD_outBuffer* output, ZSTD_inB
                     break;
             }   }
 
+            /* Control max memory usage as soon as the frame header is complete,
+             * before a decoding path is picked. The single-pass shortcut below
+             * returns before the buffered path reaches the same check, so the
+             * limit has to be applied here to hold for both. The buffered path
+             * re-applies it after ZSTD_decodeFrameHeader(), which re-reads
+             * fParams. */
+            RETURN_ERROR_IF(MAX(zds->fParams.windowSize, 1U << ZSTD_WINDOWLOG_ABSOLUTEMIN) > zds->maxWindowSize,
+                            frameParameter_windowTooLarge, "");
+
             /* Select only after a complete ordinary frame header is available,
              * before any dictionary-backed decoding state is installed. */
             frameDDict = NULL;
