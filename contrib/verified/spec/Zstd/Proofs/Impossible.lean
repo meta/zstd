@@ -3484,6 +3484,45 @@ theorem Fse.buildTable_ok (freqs : List Int) (accuracyLog : Nat)
               rw [hsize]
               exact hbase⟩
 
+/-- Reading one probability cannot return `.impossible`. The
+read asks for the low part of the field, and it asks for the extra
+bit only when that part needs it. Both reads can only truncate. -/
+theorem Fse.readProbability_ne (r : Bits.ForwardBits)
+    (remaining : Nat) :
+    Fse.readProbability r remaining ≠ .error .impossible := by
+  intro h
+  unfold Fse.readProbability at h
+  dsimp only at h
+  rcases bind_error_impossible_cases h with hsub | ⟨p, _hp, h⟩
+  · exact Bits.ForwardBits.readBits_ne _ _ hsub
+  · split at h
+    · cases h
+    · rcases bind_error_impossible_cases h with hsub | ⟨q, _hq, h⟩
+      · exact Bits.ForwardBits.readBits_ne _ _ hsub
+      · cases h
+
+/-- A successful probability read keeps the same bytes and stays
+within them. This holds for both widths of the field, so the loop
+proofs below do not need a case for each width. -/
+theorem Fse.readProbability_ok_bits {r : Bits.ForwardBits}
+    {remaining : Nat} {proba : Int} {r' : Bits.ForwardBits}
+    (h : Fse.readProbability r remaining = .ok (proba, r')) :
+    r'.totalBits = r.totalBits ∧ r'.bitPos ≤ r'.totalBits := by
+  unfold Fse.readProbability at h
+  dsimp only at h
+  rcases bind_ok_cases h with ⟨p, hp, h⟩
+  obtain ⟨low, r1⟩ := p
+  split at h
+  · cases h
+    exact ⟨(Bits.ForwardBits.readBits_ok_bits hp).2.1,
+      (Bits.ForwardBits.readBits_ok_bits hp).2.2⟩
+  · rcases bind_ok_cases h with ⟨q, hq, h⟩
+    obtain ⟨extra, r2⟩ := q
+    cases h
+    exact ⟨(Bits.ForwardBits.readBits_ok_bits hq).2.1.trans
+        (Bits.ForwardBits.readBits_ok_bits hp).2.1,
+      (Bits.ForwardBits.readBits_ok_bits hq).2.2⟩
+
 /-- One pass of the zero-run flag loop in `Fse.decodeTable`,
 restated as a stand-alone step function so the loop invariant can
 be stated about it. It is definitionally the step that the `for`
@@ -3524,18 +3563,8 @@ def Fse.decodeTableStep (maxSymbol : Nat) :
     if remaining > 0 then
       if symb > maxSymbol then
         throw .symbolOutOfRange
-      let bits := Fse.highestBit (remaining.toNat + 1) + 1
-      let (val, r') ← (r.readBits bits)
+      let (proba, r') ← Fse.readProbability r remaining.toNat
       r := r'
-      let lowerMask := (1 <<< (bits - 1)) - 1
-      let threshold := (1 <<< bits) - 1 - (remaining.toNat + 1)
-      let mut val : Nat := val
-      if val &&& lowerMask < threshold then
-        val := val &&& lowerMask
-        r := { r with bitPos := r.bitPos - 1 }
-      else if val > lowerMask then
-        val := val - threshold
-      let proba : Int := val - 1
       freqs := freqs ++ [proba]
       symb := symb + 1
       remaining := remaining - proba.natAbs
@@ -3564,37 +3593,15 @@ theorem Fse.decodeTableStep_remaining_le (maxSymbol : Nat)
     · cases h
     · rcases bind_ok_cases h with ⟨p, hp, h⟩
       split at h
-      · split at h
-        · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-          split at h
-          · cases h
-          · cases h
-            dsimp only
-            omega
+      · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
+        split at h
+        · cases h
         · cases h
           dsimp only
           omega
-      · split at h
-        · split at h
-          · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-            split at h
-            · cases h
-            · cases h
-              dsimp only
-              omega
-          · cases h
-            dsimp only
-            omega
-        · split at h
-          · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-            split at h
-            · cases h
-            · cases h
-              dsimp only
-              omega
-          · cases h
-            dsimp only
-            omega
+      · cases h
+        dsimp only
+        omega
   · cases h
     dsimp only
     omega
@@ -3720,12 +3727,36 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
         · intro hEq
           rcases bind_error_impossible_cases hEq with
             hsub | ⟨p, hp, hEq⟩
-          · exact Bits.ForwardBits.readBits_ne _ _ hsub
+          · exact Fse.readProbability_ne _ _ hsub
           · split at hEq
-            · split at hEq
-              · rcases bind_error_impossible_cases hEq with
-                  hsubF | ⟨stRep, hsubF, hEq⟩
-                · refine (forIn_preserves_ne
+            · rcases bind_error_impossible_cases hEq with
+                hsubF | ⟨stRep, hsubF, hEq⟩
+              · refine (forIn_preserves_ne
+                  (P := fun (ys : List Nat)
+                      (rst : Bits.ForwardBits × Nat × List Int ×
+                        Nat) =>
+                    (rst.1.bitPos + 2 * ys.length >
+                        rst.1.totalBits ∨
+                        rst.2.2.2 ≠ 3) ∧
+                      rst.1.bitPos ≤ rst.1.totalBits ∧
+                      rst.2.1 ≥ st.snd.snd.fst + 1)
+                  (fun y ys rst =>
+                    hflags y ys rst (st.snd.snd.fst + 1)) ?_).1
+                  hsubF
+                refine ⟨Or.inl ?_, ?_, ?_⟩
+                · show p.2.bitPos +
+                      2 * (List.range (p.2.totalBits + 1)).length >
+                    p.2.totalBits
+                  simp only [List.length_range]
+                  omega
+                · exact (Fse.readProbability_ok_bits hp).2
+                · exact Nat.le_refl _
+              · have hQfin :
+                    (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
+                        stRep.2.2.2 ≠ 3) ∧
+                      stRep.1.bitPos ≤ stRep.1.totalBits ∧
+                      stRep.2.1 ≥ st.snd.snd.fst + 1 := by
+                  refine (forIn_preserves_ne
                     (P := fun (ys : List Nat)
                         (rst : Bits.ForwardBits × Nat × List Int ×
                           Nat) =>
@@ -3735,162 +3766,26 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
                         rst.1.bitPos ≤ rst.1.totalBits ∧
                         rst.2.1 ≥ st.snd.snd.fst + 1)
                     (fun y ys rst =>
-                      hflags y ys rst (st.snd.snd.fst + 1)) ?_).1
-                    hsubF
+                      hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
+                    stRep hsubF
                   refine ⟨Or.inl ?_, ?_, ?_⟩
-                  · show p.2.bitPos - 1 +
+                  · show p.2.bitPos +
                         2 * (List.range (p.2.totalBits + 1)).length >
                       p.2.totalBits
                     simp only [List.length_range]
                     omega
-                  · show p.2.bitPos - 1 ≤ p.2.totalBits
-                    have hv :=
-                      (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                    omega
+                  · exact (Fse.readProbability_ok_bits hp).2
                   · exact Nat.le_refl _
-                · have hQfin :
-                      (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                          stRep.2.2.2 ≠ 3) ∧
-                        stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                        stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                    refine (forIn_preserves_ne
-                      (P := fun (ys : List Nat)
-                          (rst : Bits.ForwardBits × Nat × List Int ×
-                            Nat) =>
-                        (rst.1.bitPos + 2 * ys.length >
-                            rst.1.totalBits ∨
-                            rst.2.2.2 ≠ 3) ∧
-                          rst.1.bitPos ≤ rst.1.totalBits ∧
-                          rst.2.1 ≥ st.snd.snd.fst + 1)
-                      (fun y ys rst =>
-                        hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                      stRep hsubF
-                    refine ⟨Or.inl ?_, ?_, ?_⟩
-                    · show p.2.bitPos - 1 +
-                          2 * (List.range (p.2.totalBits + 1)).length >
-                        p.2.totalBits
-                      simp only [List.length_range]
+                rcases hQfin with ⟨hQ1, hQval, -⟩
+                split at hEq
+                · have hrep3 : stRep.2.2.2 ≠ 3 := by
+                    rcases hQ1 with hl | hr
+                    · exfalso
                       omega
-                    · show p.2.bitPos - 1 ≤ p.2.totalBits
-                      have hv :=
-                        (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                      omega
-                    · exact Nat.le_refl _
-                  rcases hQfin with ⟨hQ1, hQval, -⟩
-                  split at hEq
-                  · have hrep3 : stRep.2.2.2 ≠ 3 := by
-                      rcases hQ1 with hl | hr
-                      · exfalso
-                        omega
-                      · exact hr
-                    exact hrep3 (Nat.eq_of_beq_eq_true (by assumption))
-                  · cases hEq
-              · cases hEq
-            · split at hEq
-              · split at hEq
-                · rcases bind_error_impossible_cases hEq with
-                    hsubF | ⟨stRep, hsubF, hEq⟩
-                  · refine (forIn_preserves_ne
-                      (P := fun (ys : List Nat)
-                          (rst : Bits.ForwardBits × Nat × List Int ×
-                            Nat) =>
-                        (rst.1.bitPos + 2 * ys.length >
-                            rst.1.totalBits ∨
-                            rst.2.2.2 ≠ 3) ∧
-                          rst.1.bitPos ≤ rst.1.totalBits ∧
-                          rst.2.1 ≥ st.snd.snd.fst + 1)
-                      (fun y ys rst =>
-                        hflags y ys rst (st.snd.snd.fst + 1)) ?_).1
-                      hsubF
-                    refine ⟨Or.inl ?_, ?_, ?_⟩
-                    · simp only [List.length_range]
-                      omega
-                    · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                    · exact Nat.le_refl _
-                  · have hQfin :
-                        (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                            stRep.2.2.2 ≠ 3) ∧
-                          stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                          stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                      refine (forIn_preserves_ne
-                        (P := fun (ys : List Nat)
-                            (rst : Bits.ForwardBits × Nat × List Int ×
-                              Nat) =>
-                          (rst.1.bitPos + 2 * ys.length >
-                              rst.1.totalBits ∨
-                              rst.2.2.2 ≠ 3) ∧
-                            rst.1.bitPos ≤ rst.1.totalBits ∧
-                            rst.2.1 ≥ st.snd.snd.fst + 1)
-                        (fun y ys rst =>
-                          hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                        stRep hsubF
-                      refine ⟨Or.inl ?_, ?_, ?_⟩
-                      · simp only [List.length_range]
-                        omega
-                      · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                      · exact Nat.le_refl _
-                    rcases hQfin with ⟨hQ1, hQval, -⟩
-                    split at hEq
-                    · have hrep3 : stRep.2.2.2 ≠ 3 := by
-                        rcases hQ1 with hl | hr
-                        · exfalso
-                          omega
-                        · exact hr
-                      exact hrep3 (Nat.eq_of_beq_eq_true (by assumption))
-                    · cases hEq
+                    · exact hr
+                  exact hrep3 (Nat.eq_of_beq_eq_true (by assumption))
                 · cases hEq
-              · split at hEq
-                · rcases bind_error_impossible_cases hEq with
-                    hsubF | ⟨stRep, hsubF, hEq⟩
-                  · refine (forIn_preserves_ne
-                      (P := fun (ys : List Nat)
-                          (rst : Bits.ForwardBits × Nat × List Int ×
-                            Nat) =>
-                        (rst.1.bitPos + 2 * ys.length >
-                            rst.1.totalBits ∨
-                            rst.2.2.2 ≠ 3) ∧
-                          rst.1.bitPos ≤ rst.1.totalBits ∧
-                          rst.2.1 ≥ st.snd.snd.fst + 1)
-                      (fun y ys rst =>
-                        hflags y ys rst (st.snd.snd.fst + 1)) ?_).1
-                      hsubF
-                    refine ⟨Or.inl ?_, ?_, ?_⟩
-                    · simp only [List.length_range]
-                      omega
-                    · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                    · exact Nat.le_refl _
-                  · have hQfin :
-                        (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                            stRep.2.2.2 ≠ 3) ∧
-                          stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                          stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                      refine (forIn_preserves_ne
-                        (P := fun (ys : List Nat)
-                            (rst : Bits.ForwardBits × Nat × List Int ×
-                              Nat) =>
-                          (rst.1.bitPos + 2 * ys.length >
-                              rst.1.totalBits ∨
-                              rst.2.2.2 ≠ 3) ∧
-                            rst.1.bitPos ≤ rst.1.totalBits ∧
-                            rst.2.1 ≥ st.snd.snd.fst + 1)
-                        (fun y ys rst =>
-                          hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                        stRep hsubF
-                      refine ⟨Or.inl ?_, ?_, ?_⟩
-                      · simp only [List.length_range]
-                        omega
-                      · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                      · exact Nat.le_refl _
-                    rcases hQfin with ⟨hQ1, hQval, -⟩
-                    split at hEq
-                    · have hrep3 : stRep.2.2.2 ≠ 3 := by
-                        rcases hQ1 with hl | hr
-                        · exfalso
-                          omega
-                        · exact hr
-                      exact hrep3 (Nat.eq_of_beq_eq_true (by assumption))
-                    · cases hEq
-                · cases hEq
+            · cases hEq
       · exact pure_ne_impossible _
     · intro b' hb'
       have hbnd : b'.snd.fst ≤ ((2 ^ accuracyLog : Nat) : Int) := by
@@ -3905,51 +3800,34 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
         · cases hb'
         · rcases bind_ok_cases hb' with ⟨p, hp, hb'⟩
           split at hb'
-          · split at hb'
-            · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-              have hQfin :
-                  (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                      stRep.2.2.2 ≠ 3) ∧
-                    stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                    stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                refine (forIn_preserves_ne
-                  (P := fun (ys : List Nat)
-                      (rst : Bits.ForwardBits × Nat × List Int ×
-                        Nat) =>
-                    (rst.1.bitPos + 2 * ys.length > rst.1.totalBits ∨
-                        rst.2.2.2 ≠ 3) ∧
-                      rst.1.bitPos ≤ rst.1.totalBits ∧
-                      rst.2.1 ≥ st.snd.snd.fst + 1)
-                  (fun y ys rst =>
-                    hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                  stRep hsubF
-                refine ⟨Or.inl ?_, ?_, ?_⟩
-                · show p.2.bitPos - 1 +
-                      2 * (List.range (p.2.totalBits + 1)).length >
-                    p.2.totalBits
-                  simp only [List.length_range]
-                  omega
-                · show p.2.bitPos - 1 ≤ p.2.totalBits
-                  have hv :=
-                    (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                  omega
-                · exact Nat.le_refl _
-              rcases hQfin with ⟨hQ1, hQval, hQsymb⟩
-              split at hb'
-              · cases hb'
-              · cases hb'
-                rcases hP with hPle | ⟨-, hge⟩
-                · exfalso
-                  omega
-                · simp only [List.length_cons] at hge
-                  by_cases has : as = []
-                  · exfalso
-                    subst has
-                    simp only [List.length_cons, List.length_nil] at hge
-                    omega
-                  · refine Or.inr ⟨has, ?_⟩
-                    show stRep.2.1 + as.length ≥ maxSymbol + 2
-                    omega
+          · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
+            have hQfin :
+                (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
+                    stRep.2.2.2 ≠ 3) ∧
+                  stRep.1.bitPos ≤ stRep.1.totalBits ∧
+                  stRep.2.1 ≥ st.snd.snd.fst + 1 := by
+              refine (forIn_preserves_ne
+                (P := fun (ys : List Nat)
+                    (rst : Bits.ForwardBits × Nat × List Int ×
+                      Nat) =>
+                  (rst.1.bitPos + 2 * ys.length > rst.1.totalBits ∨
+                      rst.2.2.2 ≠ 3) ∧
+                    rst.1.bitPos ≤ rst.1.totalBits ∧
+                    rst.2.1 ≥ st.snd.snd.fst + 1)
+                (fun y ys rst =>
+                  hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
+                stRep hsubF
+              refine ⟨Or.inl ?_, ?_, ?_⟩
+              · show p.2.bitPos +
+                    2 * (List.range (p.2.totalBits + 1)).length >
+                  p.2.totalBits
+                simp only [List.length_range]
+                omega
+              · exact (Fse.readProbability_ok_bits hp).2
+              · exact Nat.le_refl _
+            rcases hQfin with ⟨hQ1, hQval, hQsymb⟩
+            split at hb'
+            · cases hb'
             · cases hb'
               rcases hP with hPle | ⟨-, hge⟩
               · exfalso
@@ -3961,113 +3839,21 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
                   simp only [List.length_cons, List.length_nil] at hge
                   omega
                 · refine Or.inr ⟨has, ?_⟩
-                  show st.snd.snd.fst + 1 + as.length ≥ maxSymbol + 2
+                  show stRep.2.1 + as.length ≥ maxSymbol + 2
                   omega
-          · split at hb'
-            · split at hb'
-              · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-                have hQfin :
-                    (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                        stRep.2.2.2 ≠ 3) ∧
-                      stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                      stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                  refine (forIn_preserves_ne
-                    (P := fun (ys : List Nat)
-                        (rst : Bits.ForwardBits × Nat × List Int ×
-                          Nat) =>
-                      (rst.1.bitPos + 2 * ys.length > rst.1.totalBits ∨
-                          rst.2.2.2 ≠ 3) ∧
-                        rst.1.bitPos ≤ rst.1.totalBits ∧
-                        rst.2.1 ≥ st.snd.snd.fst + 1)
-                    (fun y ys rst =>
-                      hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                    stRep hsubF
-                  refine ⟨Or.inl ?_, ?_, ?_⟩
-                  · simp only [List.length_range]
-                    omega
-                  · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                  · exact Nat.le_refl _
-                rcases hQfin with ⟨hQ1, hQval, hQsymb⟩
-                split at hb'
-                · cases hb'
-                · cases hb'
-                  rcases hP with hPle | ⟨-, hge⟩
-                  · exfalso
-                    omega
-                  · simp only [List.length_cons] at hge
-                    by_cases has : as = []
-                    · exfalso
-                      subst has
-                      simp only [List.length_cons, List.length_nil] at hge
-                      omega
-                    · refine Or.inr ⟨has, ?_⟩
-                      show stRep.2.1 + as.length ≥ maxSymbol + 2
-                      omega
-              · cases hb'
-                rcases hP with hPle | ⟨-, hge⟩
-                · exfalso
-                  omega
-                · simp only [List.length_cons] at hge
-                  by_cases has : as = []
-                  · exfalso
-                    subst has
-                    simp only [List.length_cons, List.length_nil] at hge
-                    omega
-                  · refine Or.inr ⟨has, ?_⟩
-                    show st.snd.snd.fst + 1 + as.length ≥ maxSymbol + 2
-                    omega
-            · split at hb'
-              · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-                have hQfin :
-                    (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                        stRep.2.2.2 ≠ 3) ∧
-                      stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                      stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                  refine (forIn_preserves_ne
-                    (P := fun (ys : List Nat)
-                        (rst : Bits.ForwardBits × Nat × List Int ×
-                          Nat) =>
-                      (rst.1.bitPos + 2 * ys.length > rst.1.totalBits ∨
-                          rst.2.2.2 ≠ 3) ∧
-                        rst.1.bitPos ≤ rst.1.totalBits ∧
-                        rst.2.1 ≥ st.snd.snd.fst + 1)
-                    (fun y ys rst =>
-                      hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                    stRep hsubF
-                  refine ⟨Or.inl ?_, ?_, ?_⟩
-                  · simp only [List.length_range]
-                    omega
-                  · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                  · exact Nat.le_refl _
-                rcases hQfin with ⟨hQ1, hQval, hQsymb⟩
-                split at hb'
-                · cases hb'
-                · cases hb'
-                  rcases hP with hPle | ⟨-, hge⟩
-                  · exfalso
-                    omega
-                  · simp only [List.length_cons] at hge
-                    by_cases has : as = []
-                    · exfalso
-                      subst has
-                      simp only [List.length_cons, List.length_nil] at hge
-                      omega
-                    · refine Or.inr ⟨has, ?_⟩
-                      show stRep.2.1 + as.length ≥ maxSymbol + 2
-                      omega
-              · cases hb'
-                rcases hP with hPle | ⟨-, hge⟩
-                · exfalso
-                  omega
-                · simp only [List.length_cons] at hge
-                  by_cases has : as = []
-                  · exfalso
-                    subst has
-                    simp only [List.length_cons, List.length_nil] at hge
-                    omega
-                  · refine Or.inr ⟨has, ?_⟩
-                    show st.snd.snd.fst + 1 + as.length ≥ maxSymbol + 2
-                    omega
+          · cases hb'
+            rcases hP with hPle | ⟨-, hge⟩
+            · exfalso
+              omega
+            · simp only [List.length_cons] at hge
+              by_cases has : as = []
+              · exfalso
+                subst has
+                simp only [List.length_cons, List.length_nil] at hge
+                omega
+              · refine Or.inr ⟨has, ?_⟩
+                show st.snd.snd.fst + 1 + as.length ≥ maxSymbol + 2
+                omega
       · cases hb'
         exact Or.inl (by show st.snd.fst ≤ 0; omega)
     · intro b' hb'
@@ -4078,25 +3864,11 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
         · cases hb'
         · rcases bind_ok_cases hb' with ⟨p, hp, hb'⟩
           split at hb'
-          · split at hb'
-            · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-              split at hb'
-              · cases hb'
-              · cases hb'
+          · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
+            split at hb'
             · cases hb'
-          · split at hb'
-            · split at hb'
-              · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-                split at hb'
-                · cases hb'
-                · cases hb'
-              · cases hb'
-            · split at hb'
-              · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-                split at hb'
-                · cases hb'
-                · cases hb'
-              · cases hb'
+            · cases hb'
+          · cases hb'
       · cases hb'
   have hinit : (fun (xs : List Nat)
         (st : Bits.ForwardBits × Int × Nat × List Int) =>
@@ -4313,46 +4085,18 @@ theorem Fse.decodeTableStep_ok_freqs (maxSymbol : Nat) (a : Nat)
         intro x i f hi hf
         exact freqs_append_bound hlen hle hb i f hi hf
       split at h
-      · split at h
-        · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-          split at h
-          · cases h
-          · cases h
-            obtain ⟨hfl, hfb⟩ :=
-              Fse.decodeTableFlags_ok_freqs' maxSymbol _ _ _ _ hsubF
-                (by simp [List.length_append, hlen])
-                (hbound _)
-            exact ⟨_, rfl, hfl, hfb⟩
+      · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
+        split at h
         · cases h
-          exact ⟨_, rfl, by simp [List.length_append, hlen],
-              hbound _⟩
-      · split at h
-        · split at h
-          · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-            split at h
-            · cases h
-            · cases h
-              obtain ⟨hfl, hfb⟩ :=
-                Fse.decodeTableFlags_ok_freqs' maxSymbol _ _ _ _ hsubF
-                  (by simp [List.length_append, hlen])
-                  (hbound _)
-              exact ⟨_, rfl, hfl, hfb⟩
-          · cases h
-            exact ⟨_, rfl, by simp [List.length_append, hlen],
-                hbound _⟩
-        · split at h
-          · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-            split at h
-            · cases h
-            · cases h
-              obtain ⟨hfl, hfb⟩ :=
-                Fse.decodeTableFlags_ok_freqs' maxSymbol _ _ _ _ hsubF
-                  (by simp [List.length_append, hlen])
-                  (hbound _)
-              exact ⟨_, rfl, hfl, hfb⟩
-          · cases h
-            exact ⟨_, rfl, by simp [List.length_append, hlen],
-                hbound _⟩
+        · cases h
+          obtain ⟨hfl, hfb⟩ :=
+            Fse.decodeTableFlags_ok_freqs' maxSymbol _ _ _ _ hsubF
+              (by simp [List.length_append, hlen])
+              (hbound _)
+          exact ⟨_, rfl, hfl, hfb⟩
+      · cases h
+        exact ⟨_, rfl, by simp [List.length_append, hlen],
+            hbound _⟩
   · cases h
     exact ⟨_, rfl, hlen, hb⟩
 
