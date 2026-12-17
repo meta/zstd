@@ -4768,6 +4768,181 @@ static void test_huffmanWeightsMaxSymbol(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+static void test_hufCompressCTableBounds(unsigned tnb)
+{
+    HUF_CREATE_STATIC_CTABLE(ctable, HUF_SYMBOLVALUE_MAX);
+    U32* const wksp = (U32*)malloc(HUF_CTABLE_WORKSPACE_SIZE);
+    BYTE tiny[8] = { 0 };
+    unsigned counts[256];
+    BYTE outHdr[256];
+    size_t s;
+
+    CHECK(wksp != NULL);
+    DISPLAYLEVEL(3, "test%3u : HUF CTable build/write bounds, Kraft check, and CStream init : ", tnb);
+
+    /* Unaligned undersized workspace must fail before accessing wksp_tables. */
+    memset(counts, 0, sizeof(counts));
+    counts[0] = 10;
+    counts[1] = 20;
+    for (s = 0; s < 4; ++s) {
+        CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 1, HUF_TABLELOG_MAX, tiny + 1, s),
+                 ERROR(workSpace_tooSmall));
+    }
+
+    /* Degenerate histograms (< 2 non-zero symbols) must fail without underflow. */
+    memset(counts, 0, sizeof(counts));
+    CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 3, HUF_TABLELOG_MAX, wksp, HUF_CTABLE_WORKSPACE_SIZE),
+             ERROR(GENERIC));
+    counts[0] = 5;
+    CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 3, HUF_TABLELOG_MAX, wksp, HUF_CTABLE_WORKSPACE_SIZE),
+             ERROR(GENERIC));
+    CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 0, HUF_TABLELOG_MAX, wksp, HUF_CTABLE_WORKSPACE_SIZE),
+             ERROR(GENERIC));
+
+    /* maxNbBits > HUF_TABLELOG_MAX must be rejected before HUF_setMaxHeight (both shallow and deep trees). */
+    counts[1] = 5;
+    CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 1, HUF_TABLELOG_MAX + 1, wksp, HUF_CTABLE_WORKSPACE_SIZE),
+             ERROR(tableLog_tooLarge));
+    {   unsigned a = 1, b = 1;
+        for (s = 0; s < 25; ++s) {
+            unsigned const next = a + b;
+            counts[s] = a;
+            a = b;
+            b = next;
+        }
+        CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 24, 20, wksp, HUF_CTABLE_WORKSPACE_SIZE),
+                 ERROR(tableLog_tooLarge));
+    }
+
+    /* Kraft's inequality violation (more active symbols than 2^maxNbBits) must fail cleanly. */
+    memset(counts, 0, sizeof(counts));
+    for (s = 0; s < 10; ++s) counts[s] = 10;
+    CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 9, 2, wksp, HUF_CTABLE_WORKSPACE_SIZE),
+             ERROR(GENERIC));
+    CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 2, 1, wksp, HUF_CTABLE_WORKSPACE_SIZE),
+             ERROR(GENERIC));
+
+    /* Exact Kraft equality (4 symbols @ log 2, 256 symbols @ log 8) must still succeed. */
+    {   U32 dWksp[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];
+        size_t hdrSize;
+        memset(counts, 0, sizeof(counts));
+        counts[0] = 100; counts[1] = 10; counts[2] = 1; counts[3] = 1;
+        CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 3, 2, wksp, HUF_CTABLE_WORKSPACE_SIZE), 2U);
+        hdrSize = HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, 3, 2, wksp, HUF_CTABLE_WORKSPACE_SIZE);
+        CHECK_Z(hdrSize);
+#ifndef HUF_FORCE_DECOMPRESS_X2
+        {   HUF_CREATE_STATIC_DTABLEX1(dt, HUF_TABLELOG_MAX);
+            CHECK_EQ(HUF_readDTableX1_wksp(dt, outHdr, hdrSize, dWksp, sizeof(dWksp), 0), hdrSize);
+        }
+#else
+        {   HUF_CREATE_STATIC_DTABLEX2(dt, HUF_TABLELOG_MAX);
+            CHECK_EQ(HUF_readDTableX2_wksp(dt, outHdr, hdrSize, dWksp, sizeof(dWksp), 0), hdrSize);
+        }
+#endif
+        counts[0] = 1000;
+        for (s = 1; s < 256; ++s) counts[s] = 1;
+        CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 255, 8, wksp, HUF_CTABLE_WORKSPACE_SIZE), 8U);
+        for (s = 0; s < 256; ++s) CHECK_EQ(HUF_getNbBitsFromCTable(ctable, (U32)s), 8U);
+    }
+
+    /* Deep Fibonacci tree (42 symbols -> height 41, clamped to 6: largestBits - targetNbBits == 35 >= 32). */
+    {   unsigned a = 1, b = 1;
+        size_t maxBits;
+        U32 dWksp[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];
+        size_t hdrSize;
+        memset(counts, 0, sizeof(counts));
+        for (s = 0; s < 42; ++s) {
+            unsigned const next = a + b;
+            counts[s] = a;
+            a = b;
+            b = next;
+        }
+        maxBits = HUF_buildCTable_wksp(ctable, counts, 41, 6, wksp, HUF_CTABLE_WORKSPACE_SIZE);
+        CHECK_EQ(maxBits, 6U);
+        hdrSize = HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, 41, (unsigned)maxBits,
+                                       wksp, HUF_CTABLE_WORKSPACE_SIZE);
+        CHECK_Z(hdrSize);
+#ifndef HUF_FORCE_DECOMPRESS_X2
+        {   HUF_CREATE_STATIC_DTABLEX1(dt, HUF_TABLELOG_MAX);
+            CHECK_EQ(HUF_readDTableX1_wksp(dt, outHdr, hdrSize, dWksp, sizeof(dWksp), 0), hdrSize);
+        }
+#else
+        {   HUF_CREATE_STATIC_DTABLEX2(dt, HUF_TABLELOG_MAX);
+            CHECK_EQ(HUF_readDTableX2_wksp(dt, outHdr, hdrSize, dWksp, sizeof(dWksp), 0), hdrSize);
+        }
+#endif
+    }
+
+    /* HUF_writeCTable_wksp: reject 12-bit dict CTables, maxSymbolValue == 0, huffLog == 0, and nbBits > huffLog. */
+    {   static const BYTE dictTree12[] = { 0x8b, 0xcb, 0xa9, 0x87, 0x65, 0x43, 0x21 };
+        unsigned maxSymbol = HUF_SYMBOLVALUE_MAX;
+        unsigned hasZeroWeights = 0;
+        HUF_CTableHeader hdr;
+        CHECK_EQ(HUF_readCTable(ctable, &maxSymbol, dictTree12, sizeof(dictTree12), &hasZeroWeights),
+                 sizeof(dictTree12));
+        CHECK_EQ(HUF_readCTableHeader(ctable).tableLog, 12U);
+        CHECK_EQ(HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, maxSymbol, 12,
+                                      wksp, HUF_CTABLE_WORKSPACE_SIZE),
+                 ERROR(tableLog_tooLarge));
+
+        /* maxSymbolValue == 0 */
+        memset(ctable, 0, sizeof(ctable));
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.tableLog = 1;
+        hdr.maxSymbolValue = 0;
+        memcpy(ctable, &hdr, sizeof(hdr));
+        CHECK_EQ(HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, 0, 1,
+                                      wksp, HUF_CTABLE_WORKSPACE_SIZE),
+                 ERROR(GENERIC));
+
+        /* huffLog == 0 */
+        memset(ctable, 0, sizeof(ctable));
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.tableLog = 0;
+        hdr.maxSymbolValue = 1;
+        memcpy(ctable, &hdr, sizeof(hdr));
+        CHECK_EQ(HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, 1, 0,
+                                      wksp, HUF_CTABLE_WORKSPACE_SIZE),
+                 ERROR(GENERIC));
+
+        /* nbBits > huffLog (both > huffLog and > HUF_TABLELOG_MAX) */
+        memset(ctable, 0, sizeof(ctable));
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.tableLog = 2;
+        hdr.maxSymbolValue = 1;
+        memcpy(ctable, &hdr, sizeof(hdr));
+        ctable[1] = 3;
+        CHECK_EQ(HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, 1, 2,
+                                      wksp, HUF_CTABLE_WORKSPACE_SIZE),
+                 ERROR(GENERIC));
+        ctable[1] = 12;
+        CHECK_EQ(HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, 1, 2,
+                                      wksp, HUF_CTABLE_WORKSPACE_SIZE),
+                 ERROR(GENERIC));
+    }
+
+    /* HUF_initCStream: dstCapacity <= sizeof(size_t) must fail cleanly without OOB endPtr. */
+    {   BYTE src[32];
+        size_t cap;
+        memset(counts, 0, sizeof(counts));
+        counts[0] = 20;
+        counts[1] = 12;
+        CHECK_EQ(HUF_buildCTable_wksp(ctable, counts, 1, 1, wksp, HUF_CTABLE_WORKSPACE_SIZE), 1U);
+        memset(src, 0, sizeof(src));
+        for (s = 0; s < sizeof(src); s += 3) src[s] = 1;
+        for (cap = 0; cap <= sizeof(size_t); ++cap) {
+            BYTE* const smallDst = (BYTE*)malloc(cap ? cap : 1);
+            CHECK(smallDst != NULL);
+            CHECK_EQ(HUF_compress1X_usingCTable(smallDst, cap, src, sizeof(src), ctable, 0), 0U);
+            free(smallDst);
+        }
+        CHECK(HUF_compress1X_usingCTable(outHdr, sizeof(outHdr), src, sizeof(src), ctable, 0) > 0U);
+    }
+
+    free(wksp);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_ldmGearReset(unsigned testNb)
 {
     static const size_t lengths[] = { 0, 1, 3, 4, 5, 63, 64, 65 };
@@ -4870,6 +5045,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_huffmanCodeLength(testNb++);
 
     test_huffmanWeightsMaxSymbol(testNb++);
+
+    test_hufCompressCTableBounds(testNb++);
 
     test_decompressBlockMaximumSize(testNb++);
 
