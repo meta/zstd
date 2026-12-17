@@ -2295,6 +2295,94 @@ static unsigned test_validateSequencesOffsetOverflow(unsigned testNb)
     return testNb;
 }
 
+typedef struct {
+    int allocCount;
+    int failAt;
+    int live;
+} FUZ_offsetAllocState;
+
+static void* FUZ_offsetMalloc(void* opaque, size_t size)
+{
+    FUZ_offsetAllocState* const st = (FUZ_offsetAllocState*)opaque;
+    BYTE* p;
+    st->allocCount++;
+    if (st->failAt > 0 && st->allocCount == st->failAt) return NULL;
+    p = (BYTE*)malloc(size + 16);
+    if (p == NULL) return NULL;
+    memset(p, 0xA5, 16);
+    st->live++;
+    return p + 16;
+}
+
+static void FUZ_offsetFree(void* opaque, void* ptr)
+{
+    FUZ_offsetAllocState* const st = (FUZ_offsetAllocState*)opaque;
+    BYTE* p;
+    if (ptr == NULL) return;
+    p = (BYTE*)ptr - 16;
+    CHECK(p[0] == 0xA5);
+    st->live--;
+    free(p);
+}
+
+static unsigned test_zstdmt_customMemOOM(unsigned testNb)
+{
+    size_t const srcSize = (512 KB) + 1024;
+    size_t const dstCapacity = ZSTD_compressBound(srcSize);
+    BYTE* const src = (BYTE*)calloc(1, srcSize);
+    BYTE* const dst = (BYTE*)malloc(dstCapacity);
+    int failAt;
+
+    DISPLAYLEVEL(3, "test%3u : ZSTDMT uses customMem on pool allocation failure : ", testNb++);
+    CHECK(src != NULL && dst != NULL);
+
+    for (failAt = 1; failAt <= 32; failAt++) {
+        FUZ_offsetAllocState st;
+        ZSTD_customMem cMem;
+        ZSTD_CCtx* cctx;
+        st.allocCount = 0;
+        st.failAt = failAt;
+        st.live = 0;
+        cMem.customAlloc = FUZ_offsetMalloc;
+        cMem.customFree = FUZ_offsetFree;
+        cMem.opaque = &st;
+
+        cctx = ZSTD_createCCtx_advanced(cMem);
+        if (cctx != NULL) {
+            if (ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 2))) {
+                ZSTD_freeCCtx(cctx);
+                CHECK_EQ(st.live, 0);
+                break;
+            }
+            {   ZSTD_inBuffer in;
+                ZSTD_outBuffer out;
+                size_t ret;
+                in.src = src;
+                in.size = srcSize;
+                in.pos = 0;
+                out.dst = dst;
+                out.size = dstCapacity;
+                out.pos = 0;
+                ret = ZSTD_compressStream2(cctx, &out, &in, ZSTD_e_end);
+                ZSTD_freeCCtx(cctx);
+                CHECK_EQ(st.live, 0);
+                if (!ZSTD_isError(ret)) {
+                    CHECK_EQ(ret, 0);
+                    break;
+                }
+                CHECK_EQ(ZSTD_getErrorCode(ret), ZSTD_error_memory_allocation);
+            }
+        } else {
+            CHECK_EQ(st.live, 0);
+        }
+    }
+
+    free(dst);
+    free(src);
+    DISPLAYLEVEL(3, "OK \n");
+    return testNb;
+}
+
 static unsigned test_get1BlockSummary(unsigned testNb)
 {
     static const ZSTD_Sequence nseqs[] = {
@@ -8820,6 +8908,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
     testNb = test_get1BlockSummary(testNb);
     testNb = test_blockSplitLimit(testNb);
     testNb = test_validateSequencesOffsetOverflow(testNb);
+    testNb = test_zstdmt_customMemOOM(testNb);
 
     DISPLAYLEVEL(3, "test%3i : ZSTD_compressSequencesAndLiterals : ", testNb++);
     {
