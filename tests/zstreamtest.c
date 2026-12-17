@@ -1463,6 +1463,7 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
         };
         const BYTE* const frames[2] = { singleSegmentFrame, largeWindowFrame };
         size_t const frameSizes[2] = { sizeof(singleSegmentFrame), sizeof(largeWindowFrame) };
+        size_t const expectedSizes[2] = { 1025, 256 };
         int frameNb;
         for (frameNb = 0; frameNb < 2; frameNb++) {
             ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
@@ -1477,6 +1478,108 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
                 if (ZSTD_getErrorCode(r) != ZSTD_error_frameParameter_windowTooLarge)
                     goto _output_error;
             }
+            /* One-shot ZSTD_decompressDCtx() does not allocate a streaming window buffer,
+             * so ZSTD_d_windowLogMax must still not reject these frames there (zstd.h). */
+            ZSTD_DCtx_reset(zd, ZSTD_reset_session_only);
+            {   size_t const r = ZSTD_decompressDCtx(zd, decodedBuffer, CNBufferSize,
+                                                     frames[frameNb], frameSizes[frameNb]);
+                if (r != expectedSizes[frameNb]) goto _output_error;
+            }
+        }
+        /* Positive boundary cases with windowLogMax == 10 (1024 B):
+         * a 1024-byte frame and a skippable frame + 1024-byte frame must succeed
+         * in both single-call and byte-by-byte streaming. */
+        {   static const BYTE skippableHeader[12] = {
+                0x50, 0x2a, 0x4d, 0x18, 0x04, 0x00, 0x00, 0x00, 's', 'k', 'i', 'p'
+            };
+            size_t const exactWindowSize = 1024;
+            size_t const c1024 = ZSTD_compressCCtx(zc, (BYTE*)compressedBuffer + sizeof(skippableHeader),
+                                                   compressedBufferSize - sizeof(skippableHeader),
+                                                   CNBuffer, exactWindowSize, 1);
+            size_t const totalSize = sizeof(skippableHeader) + c1024;
+            int mode;
+            if (ZSTD_isError(c1024)) goto _output_error;
+            memcpy(compressedBuffer, skippableHeader, sizeof(skippableHeader));
+
+            for (mode = 0; mode < 2; mode++) {
+                /* mode 0: 1024-byte frame alone; mode 1: skippable + 1024-byte frame */
+                const BYTE* const srcPtr = mode == 0 ? (const BYTE*)compressedBuffer + sizeof(skippableHeader)
+                                                     : (const BYTE*)compressedBuffer;
+                size_t const srcSz = mode == 0 ? c1024 : totalSize;
+                size_t i;
+
+                /* Single-chunk streaming */
+                ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+                CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_windowLogMax, 10) );
+                outBuff.dst = decodedBuffer; outBuff.size = CNBufferSize; outBuff.pos = 0;
+                inBuff.src = srcPtr; inBuff.size = srcSz; inBuff.pos = 0;
+                while (inBuff.pos < inBuff.size) {
+                    CHECK_Z( ZSTD_decompressStream(zd, &outBuff, &inBuff) );
+                }
+                if (outBuff.pos != exactWindowSize) goto _output_error;
+                if (memcmp(decodedBuffer, CNBuffer, exactWindowSize) != 0) goto _output_error;
+
+                /* Byte-by-byte streaming */
+                ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+                CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_windowLogMax, 10) );
+                outBuff.dst = decodedBuffer; outBuff.size = CNBufferSize; outBuff.pos = 0;
+                for (i = 0; i < srcSz; i++) {
+                    inBuff.src = srcPtr + i; inBuff.size = 1; inBuff.pos = 0;
+                    CHECK_Z( ZSTD_decompressStream(zd, &outBuff, &inBuff) );
+                }
+                if (outBuff.pos != exactWindowSize) goto _output_error;
+                if (memcmp(decodedBuffer, CNBuffer, exactWindowSize) != 0) goto _output_error;
+            }
+        }
+        /* Single-chunk vs byte-by-byte agreement on ZSTD_d_maxBlockSize and ZSTD_d_forceIgnoreChecksum */
+        {   size_t const testSrcSize = 4096;
+            size_t cLen;
+            int cfg;
+            CHECK_Z( ZSTD_CCtx_reset(zc, ZSTD_reset_session_and_parameters) );
+            CHECK_Z( ZSTD_CCtx_setParameter(zc, ZSTD_c_checksumFlag, 1) );
+            CHECK_Z( ZSTD_CCtx_setParameter(zc, ZSTD_c_compressionLevel, 1) );
+            cLen = ZSTD_compress2(zc, compressedBuffer, compressedBufferSize, CNBuffer, testSrcSize);
+            if (ZSTD_isError(cLen)) goto _output_error;
+            /* Corrupt the last byte (frame checksum) for cfg 2 & 3 */
+            for (cfg = 0; cfg < 4; cfg++) {
+                int const ignoreCsum = (cfg == 3);
+                int const limitBlock = (cfg == 1);
+                int singleErr = 0, byteErr = 0;
+                size_t singleOutSz = 0, byteOutSz = 0, i;
+                if (cfg == 2) ((BYTE*)compressedBuffer)[cLen - 1] ^= 0xFF;
+
+                /* Single-chunk */
+                ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+                if (limitBlock) CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_maxBlockSize, 1024) );
+                if (ignoreCsum) CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_forceIgnoreChecksum, 1) );
+                outBuff.dst = decodedBuffer; outBuff.size = CNBufferSize; outBuff.pos = 0;
+                inBuff.src = compressedBuffer; inBuff.size = cLen; inBuff.pos = 0;
+                {   size_t const r = ZSTD_decompressStream(zd, &outBuff, &inBuff);
+                    singleErr = ZSTD_isError(r) != 0;
+                    singleOutSz = outBuff.pos;
+                }
+
+                /* Byte-by-byte */
+                ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+                if (limitBlock) CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_maxBlockSize, 1024) );
+                if (ignoreCsum) CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_forceIgnoreChecksum, 1) );
+                outBuff.dst = decodedBuffer; outBuff.size = CNBufferSize; outBuff.pos = 0;
+                for (i = 0; i < cLen; i++) {
+                    size_t r;
+                    inBuff.src = (const BYTE*)compressedBuffer + i; inBuff.size = 1; inBuff.pos = 0;
+                    r = ZSTD_decompressStream(zd, &outBuff, &inBuff);
+                    if (ZSTD_isError(r)) { byteErr = 1; break; }
+                }
+                byteOutSz = outBuff.pos;
+
+                if (singleErr != byteErr) goto _output_error;
+                if (cfg == 0 || cfg == 3) {
+                    if (singleErr || singleOutSz != testSrcSize || byteOutSz != testSrcSize) goto _output_error;
+                } else {
+                    if (!singleErr) goto _output_error;
+                }
+            }
+            CHECK_Z( ZSTD_CCtx_reset(zc, ZSTD_reset_session_and_parameters) );
         }
         ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
     }
