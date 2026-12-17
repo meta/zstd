@@ -1,0 +1,16 @@
+name = "zstd-spec"
+version = "0.1.0"
+defaultTargets = ["Zstd"]
+
+[[lean_lib]]
+name = "Zstd"
+globs = ["Zstd", "Zstd.+", "Theorems"]
+# Optimized native code: the decoder is compiled, never
+# interpreted, in tests and CI. Without this the generated C is
+# built unoptimized and the differential tests are far slower.
+moreLeancArgs = ["-O3", "-DNDEBUG"]
+
+[[lean_exe]]
+name = "ZstdDecoder"
+root = "ZstdDecoder"
+moreLeancArgs = ["-O3", "-DNDEBUG"]

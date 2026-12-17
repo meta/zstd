@@ -555,6 +555,25 @@ static void test_compressBound(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+static void test_hashLogUpperBounds(unsigned tnb)
+{
+    DISPLAYLEVEL(3, "test%3u : hash table sizes at the hashLog upper bounds fit in size_t : ", tnb);
+
+    /* The match state hash table holds U32 entries and the LDM hash table
+     * holds 8-byte entries (offset + checksum). At the largest accepted
+     * hashLog / ldmHashLog, their byte size must not overflow size_t,
+     * otherwise the workspace reserves a wrapped (too small) table. */
+    {   ZSTD_bounds const hBounds = ZSTD_cParam_getBounds(ZSTD_c_hashLog);
+        ZSTD_bounds const ldmBounds = ZSTD_cParam_getBounds(ZSTD_c_ldmHashLog);
+        CHECK(!ZSTD_isError(hBounds.error));
+        CHECK(!ZSTD_isError(ldmBounds.error));
+        CHECK(((size_t)1 << hBounds.upperBound) <= ((size_t)-1) / sizeof(U32));
+        CHECK(((size_t)1 << ldmBounds.upperBound) <= ((size_t)-1) / (2 * sizeof(U32)));
+    }
+
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_decompressBound(unsigned tnb)
 {
     DISPLAYLEVEL(3, "test%3u : decompressBound : ", tnb);
@@ -2219,6 +2238,59 @@ static unsigned test_blockSplitLimit(unsigned testNb)
     free(decoded);
     free(dst);
     free(src);
+    DISPLAYLEVEL(3, "OK \n");
+    return testNb;
+}
+
+static unsigned test_validateSequencesOffsetOverflow(unsigned testNb)
+{
+    static const U32 badOffsets[] = { 0, 0xFFFFFFFD, 0xFFFFFFFE, 0xFFFFFFFF };
+    BYTE src[100];
+    BYTE dst[1024];
+    BYTE decoded[sizeof(src)];
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    size_t o;
+    int delim, repSearch;
+
+    DISPLAYLEVEL(3, "test%3u : ZSTD_compressSequences rejects offsets that overflow offBase : ", testNb++);
+    CHECK(cctx != NULL);
+    memset(src, 'a', sizeof(src));
+    for (delim = 0; delim < 2; delim++) {
+        for (repSearch = 0; repSearch < 2; repSearch++) {
+            ZSTD_Sequence seqs[2];
+            /* Without block delimiters, the last literals are implicit */
+            size_t const nbSeqs = delim ? 2 : 1;
+            size_t cSize;
+            CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters,
+                    delim ? ZSTD_sf_explicitBlockDelimiters : ZSTD_sf_noBlockDelimiters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, 1));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_repcodeResolution,
+                    repSearch ? ZSTD_ps_enable : ZSTD_ps_disable));
+            /* A sequence after a non-empty literal run, then the last literals */
+            seqs[0].litLength = 10;
+            seqs[0].matchLength = 10;
+            seqs[0].rep = 0;
+            seqs[1].offset = 0;
+            seqs[1].litLength = 80;
+            seqs[1].matchLength = 0;
+            seqs[1].rep = 0;
+            for (o = 0; o < sizeof(badOffsets) / sizeof(badOffsets[0]); o++) {
+                seqs[0].offset = badOffsets[o];
+                cSize = ZSTD_compressSequences(cctx, dst, sizeof(dst), seqs, nbSeqs, src, sizeof(src));
+                CHECK(ZSTD_isError(cSize));
+                CHECK_EQ(ZSTD_getErrorCode(cSize), ZSTD_error_externalSequences_invalid);
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only));
+            }
+            /* A valid offset is still accepted */
+            seqs[0].offset = 1;
+            cSize = ZSTD_compressSequences(cctx, dst, sizeof(dst), seqs, nbSeqs, src, sizeof(src));
+            CHECK_Z(cSize);
+            CHECK_EQ(ZSTD_decompress(decoded, sizeof(decoded), dst, cSize), sizeof(src));
+            CHECK_EQ(memcmp(src, decoded, sizeof(src)), 0);
+        }
+    }
+    ZSTD_freeCCtx(cctx);
     DISPLAYLEVEL(3, "OK \n");
     return testNb;
 }
@@ -4417,6 +4489,26 @@ static void test_decoderPointerBoundaries(unsigned tnb)
             }
         }
     }
+    {   BYTE input[sizeof(BitContainerType)];
+        size_t srcSize;
+        memset(input, 0x80, sizeof(input));
+        for (srcSize = 1; srcSize <= sizeof(input); ++srcSize) {
+            BIT_DStream_t bit;
+            CHECK_Z(BIT_initDStream(&bit, input, srcSize));
+            /* limitPtr must never point past the end of the stream:
+             * one-past-the-end is the furthest it may go. */
+            CHECK(bit.limitPtr >= bit.start);
+            CHECK(bit.limitPtr <= bit.start + srcSize);
+            if (srcSize < sizeof(BitContainerType)) {
+                /* Short stream: no fast/internal reload is possible. */
+                CHECK(bit.ptr == bit.start);
+                CHECK_EQ(BIT_reloadDStreamFast(&bit), BIT_DStream_overflow);
+                CHECK_EQ(BIT_reloadDStream(&bit), BIT_DStream_endOfBuffer);
+            } else {
+                CHECK(bit.limitPtr == bit.start + sizeof(BitContainerType));
+            }
+        }
+    }
     {   static const BYTE header[] = { 128, 0x10 };
         HUF_CREATE_STATIC_CTABLE(ctable, HUF_SYMBOLVALUE_MAX);
         U32 workspace[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];
@@ -4543,6 +4635,72 @@ static void test_huffmanCodeLength(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+/* The FSE table for Huffman weights names weight-symbols. Its largest
+ * symbol must fit the tight bound (11 in a frame, 12 in a dictionary),
+ * even when the stream never outputs that symbol: the headers below
+ * give symbol 1 a probability of 63/64 and the listed large symbol the
+ * low probability -1 at accuracy log 6, while the stream itself only
+ * encodes six weights of 1. The workspace macros must also cover both
+ * DTable readers, which the static assertions in huf_decompress.c pin
+ * at compile time and this test exercises at the advertised size. */
+static void test_huffmanWeightsMaxSymbol(unsigned tnb)
+{
+    static const BYTE header11[] = { 0x06, 0x11, 0xe0, 0xef, 0x05, 0x82, 0x10 };
+    static const BYTE header12[] = { 0x06, 0x11, 0xe0, 0xef, 0x07, 0x82, 0x10 };
+    static const BYTE header255[] = { 0x1a, 0x11, 0xe0, 0xef, 0xff, 0xff, 0xff, 0xff,
+                                      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                      0x1f, 0x82, 0x10 };
+    static const struct { const BYTE* header; size_t size; int frameOk; int dictOk; } cases[] = {
+        { header11, sizeof(header11), 1, 1 },
+        { header12, sizeof(header12), 0, 1 },
+        { header255, sizeof(header255), 0, 0 },
+    };
+    size_t i;
+    DISPLAYLEVEL(3, "test%3u : Huffman weights FSE table is bounded by the maximum weight : ", tnb);
+    for (i = 0; i < COUNTOF(cases); ++i) {
+        int allowLongCodes;
+        for (allowLongCodes = 0; allowLongCodes < 2; ++allowLongCodes) {
+            BYTE huffWeight[HUF_SYMBOLVALUE_MAX + 1];
+            U32 rankStats[HUF_TABLELOG_ABSOLUTEMAX + 1];
+            U32 wksp[HUF_READ_STATS_WORKSPACE_SIZE_U32];
+            U32 nbSymbols = 0;
+            U32 tableLog = 0;
+            int const flags = allowLongCodes ? HUF_flags_allowLongCodes : 0;
+            int const expectOk = allowLongCodes ? cases[i].dictOk : cases[i].frameOk;
+            size_t const r = HUF_readStats_wksp(huffWeight, sizeof(huffWeight),
+                                                rankStats, &nbSymbols, &tableLog,
+                                                cases[i].header, cases[i].size,
+                                                wksp, sizeof(wksp), flags);
+            CHECK_EQ(HUF_isError(r) == 0, expectOk);
+            if (expectOk) {
+                CHECK_EQ(r, cases[i].size);
+                CHECK_EQ(nbSymbols, 7);
+                CHECK_EQ(huffWeight[0], 1);
+            }
+        }
+    }
+    /* Both DTable readers must succeed with exactly the advertised
+     * decompress workspace (the DCtx workspace size). */
+    {   U32 workspace[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];
+#ifndef HUF_FORCE_DECOMPRESS_X2
+        {   HUF_CREATE_STATIC_DTABLEX1(dtable, HUF_TABLELOG_ABSOLUTEMAX);
+            CHECK_EQ(HUF_readDTableX1_wksp(dtable, header11, sizeof(header11), workspace, sizeof(workspace), 0), sizeof(header11));
+            CHECK(HUF_isError(HUF_readDTableX1_wksp(dtable, header12, sizeof(header12), workspace, sizeof(workspace), 0)));
+            CHECK_EQ(HUF_readDTableX1_wksp(dtable, header12, sizeof(header12), workspace, sizeof(workspace), HUF_flags_allowLongCodes), sizeof(header12));
+        }
+#endif
+#ifndef HUF_FORCE_DECOMPRESS_X1
+        {   HUF_CREATE_STATIC_DTABLEX2(dtable, HUF_TABLELOG_ABSOLUTEMAX);
+            CHECK_EQ(HUF_readDTableX2_wksp(dtable, header11, sizeof(header11), workspace, sizeof(workspace), 0), sizeof(header11));
+            CHECK(HUF_isError(HUF_readDTableX2_wksp(dtable, header12, sizeof(header12), workspace, sizeof(workspace), 0)));
+            CHECK_EQ(HUF_readDTableX2_wksp(dtable, header12, sizeof(header12), workspace, sizeof(workspace), HUF_flags_allowLongCodes), sizeof(header12));
+        }
+#endif
+    }
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_ldmGearReset(unsigned testNb)
 {
     static const size_t lengths[] = { 0, 1, 3, 4, 5, 63, 64, 65 };
@@ -4620,6 +4778,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
     test_compressBound(testNb++);
 
+    test_hashLogUpperBounds(testNb++);
+
     test_decompressBound(testNb++);
 
     test_decompressBoundOverflow(testNb++);
@@ -4639,6 +4799,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decoderPointerBoundaries(testNb++);
 
     test_huffmanCodeLength(testNb++);
+
+    test_huffmanWeightsMaxSymbol(testNb++);
 
     test_decompressBlockMaximumSize(testNb++);
 
@@ -6918,22 +7080,22 @@ static int basicUnitTests(U32 const seed, double compressibility)
         DISPLAYLEVEL(3, "OK, created dictionary of size %u \n", (unsigned)dictSize);
 
         DISPLAYLEVEL(3, "test%3i : COVER dictBuilder orders equal dmers by position : ", testNb++);
-        /* COVER sorts its suffix array with qsort(), breaking ties between
+        /* COVER sorts its suffix array by dmer, breaking ties between
          * equal dmers by sample position; COVER_group() relies on that order
          * to count how many samples contain a dmer. A tie-break that depends on
          * the sort's internal state instead (the former address comparison)
          * still produces a dictionary, just a different one. Low-entropy
          * samples make ties frequent, so train on them and compare against the
-         * dictionary the position order produces, for both comparator paths. */
+         * dictionary the position order produces, on each comparison path. */
         {   size_t const dictCapacity = 16 KB;
             void* const coverDict = malloc(dictCapacity);
-            unsigned const dValues[2] = { 8, 16 };  /* COVER_cmp8() and COVER_cmp() */
-            XXH64_hash_t const expectedHash[2] = { 0xEB65A69F477627E9ULL, 0xDEE361B685E0019BULL };
+            unsigned const dValues[3] = { 6, 8, 16 };  /* masked 8-byte compare, full 8-byte compare, memcmp() */
+            XXH64_hash_t const expectedHash[3] = { 0x6A1474C59077D2FFULL, 0xEB65A69F477627E9ULL, 0xDEE361B685E0019BULL };
             unsigned dIdx;
             if (coverDict==NULL) goto _output_error;
             RDG_genBuffer(decodedBuffer, totalSampleSize, 0.5, 0.05, 1);  /* low-entropy: many repeated dmers */
             { U32 u; for (u=0; u<nbSamples; u++) samplesSizes[u] = sampleUnitSize; }
-            for (dIdx = 0; dIdx < 2; dIdx++) {
+            for (dIdx = 0; dIdx < 3; dIdx++) {
                 ZDICT_cover_params_t coverParams;
                 size_t coverDictSize;
                 XXH64_hash_t hash;
@@ -6997,6 +7159,39 @@ static int basicUnitTests(U32 const seed, double compressibility)
                 free(content);
                 free(expected);
                 if (!ok) goto _output_error;
+            }
+        }
+        DISPLAYLEVEL(3, "OK \n");
+
+        DISPLAYLEVEL(3, "test%3i : COVER_map_init rejects overflowing dmer map sizes : ", testNb++);
+        /* COVER_map_init() must reject sizes that would shift by >= 32 or
+         * overflow size_t on 32-bit platforms before COVER_buildDictionary()
+         * touches dictBuffer. */
+        {   size_t const tinySampleSizes[8] = { 16, 16, 16, 16, 16, 16, 16, 16 };
+            unsigned const badK[2] = { (1U << 30) + 8, 0xFFFFFFFFU };
+            unsigned const badD[2] = { 8, 1 };
+            unsigned idx;
+            for (idx = 0; idx < 2; idx++) {
+                ZDICT_cover_params_t coverParams;
+                size_t res;
+                memset(&coverParams, 0, sizeof(coverParams));
+                coverParams.k = badK[idx];
+                coverParams.d = badD[idx];
+                res = ZDICT_trainFromBuffer_cover(dictBuffer, (size_t)badK[idx],
+                                                  CNBuffer, tinySampleSizes, 8,
+                                                  coverParams);
+                if (ZSTD_getErrorCode(res) != ZSTD_error_memory_allocation) goto _output_error;
+            }
+            if (MEM_32bits()) {
+                ZDICT_cover_params_t coverParams;
+                size_t res;
+                memset(&coverParams, 0, sizeof(coverParams));
+                coverParams.k = (1U << 27) + 8;
+                coverParams.d = 8;
+                res = ZDICT_trainFromBuffer_cover(dictBuffer, (size_t)coverParams.k,
+                                                  CNBuffer, tinySampleSizes, 8,
+                                                  coverParams);
+                if (ZSTD_getErrorCode(res) != ZSTD_error_memory_allocation) goto _output_error;
             }
         }
         DISPLAYLEVEL(3, "OK \n");
@@ -8555,6 +8750,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
     testNb = test_get1BlockSummary(testNb);
     testNb = test_blockSplitLimit(testNb);
+    testNb = test_validateSequencesOffsetOverflow(testNb);
 
     DISPLAYLEVEL(3, "test%3i : ZSTD_compressSequencesAndLiterals : ", testNb++);
     {

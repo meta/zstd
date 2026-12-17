@@ -273,8 +273,12 @@ HUF_readStats_body(BYTE* huffWeight, size_t hwSize, U32* rankStats,
     }   }   }
     else  {   /* header compressed with FSE (normal case) */
         if (iSize+1 > srcSize) return ERROR(srcSize_wrong);
-        /* max (hwSize-1) values decoded, as last one is implied */
-        oSize = FSE_decompress_wksp_bmi2(huffWeight, hwSize-1, ip+1, iSize, 6, workSpace, wkspSize, bmi2);
+        /* max (hwSize-1) values decoded, as last one is implied.
+         * The FSE symbols are the weights themselves, so the tight
+         * bound is maxTableLog (11 in a frame, 12 in a dictionary):
+         * a table description naming a larger symbol is corrupted,
+         * even if the stream never outputs it. */
+        oSize = FSE_decompress_wksp_bmi2(huffWeight, hwSize-1, ip+1, iSize, 6, maxTableLog, workSpace, wkspSize, bmi2);
         if (FSE_isError(oSize)) return oSize;
     }
 

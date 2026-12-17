@@ -1,0 +1,69 @@
+name: verified-lean
+
+# Lean specification under contrib/verified: kernel-checked
+# proofs, axiom audit, and differential tests against the C
+# decoder built from this repository. See contrib/verified/README.md.
+
+concurrency:
+  group: verified-lean-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches: [ dev, release ]
+    paths:
+      - 'contrib/verified/**'
+      - 'lib/**'
+      - 'programs/**'
+      - 'tests/decodecorpus.c'
+      - 'tests/datagencli.c'
+      - '.github/workflows/verified-lean.yml'
+  push:
+    branches: [ dev ]
+    paths:
+      - 'contrib/verified/**'
+      - 'lib/**'
+      - 'programs/**'
+      - 'tests/decodecorpus.c'
+      - 'tests/datagencli.c'
+      - '.github/workflows/verified-lean.yml'
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  lean-spec:
+    name: Lean spec proofs and differential tests
+    runs-on: ubuntu-latest
+    # Budgeted to complete in under 10 minutes: the decoder is
+    # built optimized (-O3 via spec/lakefile.toml) and the test
+    # suites are sized accordingly. 15 leaves runner headroom.
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+
+    - name: Install elan (Lean toolchain manager)
+      run: |
+        curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+    - name: Show toolchain (pinned by contrib/verified/spec/lean-toolchain)
+      # elan resolves the toolchain from lean-toolchain in the
+      # working directory, so run inside spec/: the repo root has
+      # no lean-toolchain and no default toolchain is configured.
+      working-directory: contrib/verified/spec
+      run: |
+        elan toolchain install "$(cat lean-toolchain)"
+        lean --version
+        lake --version
+        python3 --version
+
+    - name: Build optimized Lean decoder, run proof gate and differential tests
+      # The ZstdDecoder executable is compiled with -O3 (see
+      # spec/lakefile.toml); decoding megabyte-scale differential
+      # data with an unoptimized build would blow the time
+      # budget. make test also builds programs/zstd,
+      # tests/decodecorpus and tests/datagen from this repo and
+      # passes them to the test scripts as $ZSTD, $DECODECORPUS
+      # and $DATAGEN; the Lean decoder under test is $DECODER.
+      run: time make -C contrib/verified test

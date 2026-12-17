@@ -16,7 +16,7 @@ Distribution of this document is unlimited.
 
 ### Version
 
-0.4.8 (2026-12-09)
+0.4.9 (2026-12-16)
 
 
 Introduction
@@ -1378,8 +1378,11 @@ and last symbol's `Weight` is not represented.
 
 An FSE bitstream starts by a header, describing probabilities distribution.
 It will create a Decoding Table.
-For a list of Huffman weights, the maximum accuracy log is 6 bits.
-For more description see the [FSE header description](#fse-table-description)
+For a list of Huffman weights, the maximum accuracy log is 6 bits, and the
+maximum valid symbol is 11 (the maximum valid weight).
+An FSE header that assigns a non-zero probability to a symbol greater than
+11 is considered data corruption.
+For more details see the [FSE header description](#fse-table-description)
 
 The Huffman header compression uses 2 states,
 which share the same FSE distribution table.
@@ -1753,6 +1756,7 @@ or at least provide a meaningful error code explaining for which reason it canno
 
 Version changes
 ---------------
+- 0.4.9 : FSE compressed Huffman weights limit the maximum valid symbol to 11
 - 0.4.8 : `Frame_Content_Size` of 2^64-2 and 2^64-1 are reserved and must be rejected
 - 0.4.7 : raw content dictionaries have no minimum size, a dictionary smaller than 8 bytes is always raw content
 - 0.4.6 : clarifications for Window_Size: offsets equal to Window_Size are allowed, and the dictionary is dropped once Window_Size bytes have been decoded

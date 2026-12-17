@@ -1623,9 +1623,9 @@ ZSTD_loadDEntropy(ZSTD_entropyDTables_t* entropy,
         dictPtr += litlengthHeaderSize;
     }
 
-    RETURN_ERROR_IF(dictPtr+12 > dictEnd, dictionary_corrupted, "");
+    RETURN_ERROR_IF((size_t)(dictEnd - dictPtr) < 12, dictionary_corrupted, "");
     {   int i;
-        size_t const dictContentSize = (size_t)(dictEnd - (dictPtr+12));
+        size_t const dictContentSize = (size_t)(dictEnd - dictPtr) - 12;
         for (i=0; i<3; i++) {
             U32 const rep = MEM_readLE32(dictPtr); dictPtr += 4;
             RETURN_ERROR_IF(rep==0 || rep > dictContentSize,
@@ -2313,6 +2313,15 @@ size_t ZSTD_decompressStream(ZSTD_DStream* zds, ZSTD_outBuffer* output, ZSTD_inB
                     ZSTD_memcpy(zds->headerBuffer + zds->lhSize, ip, toLoad); zds->lhSize = hSize; ip += toLoad;
                     break;
             }   }
+
+            /* Control max memory usage as soon as the frame header is complete,
+             * before a decoding path is picked. The single-pass shortcut below
+             * returns before the buffered path reaches the same check, so the
+             * limit has to be applied here to hold for both. The buffered path
+             * re-applies it after ZSTD_decodeFrameHeader(), which re-reads
+             * fParams. */
+            RETURN_ERROR_IF(MAX(zds->fParams.windowSize, 1U << ZSTD_WINDOWLOG_ABSOLUTEMIN) > zds->maxWindowSize,
+                            frameParameter_windowTooLarge, "");
 
             /* Select only after a complete ordinary frame header is available,
              * before any dictionary-backed decoding state is installed. */

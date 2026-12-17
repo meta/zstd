@@ -204,17 +204,12 @@ The file structure is designed to make this selection manually achievable for an
   `ZSTDLIB_STATIC_API` and `ZDICTLIB_STATIC_API` can be overridden to control the visibility
   of zstd's static API. Specifically, it can be set to `ZSTDLIB_HIDDEN` to hide the symbols
   from the shared library. These macros default to `ZSTDLIB_VISIBILITY`,
-  `ZSTDERRORLIB_VSIBILITY`, and `ZDICTLIB_VISIBILITY` if unset, for backwards compatibility
+  `ZSTDERRORLIB_VISIBILITY`, and `ZDICTLIB_VISIBILITY` if unset, for backwards compatibility
   with the old macro names.
 
 - The C compiler macro `HUF_DISABLE_FAST_DECODE` disables the newer Huffman fast C
   and assembly decoding loops. You may want to use this macro if these loops are
   slower on your platform.
-
-- The macro `ZDICT_QSORT` can enforce selection of a specific sorting variant,
-  which is useful when autodetection fails, for example with older versions of `musl`.
-  For this scenario, it can be set as `ZDICT_QSORT=ZDICT_QSORT_C90`.
-  Other selectable suffixes are `_GNU`, `_APPLE`, `_MSVC` and `_C11`.
 
 #### Windows : using MinGW+MSYS to create DLL
 
