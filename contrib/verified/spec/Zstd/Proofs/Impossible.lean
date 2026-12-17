@@ -8000,8 +8000,95 @@ theorem Frame.decodeFrameAfterMagic_ok (cfg : DecoderConfig)
           cases h
           exact ⟨hby3.trans hby2, by omega, by omega⟩
 
+/-- One dictionary FSE table read cannot return `.impossible`. -/
+theorem Dictionary.readFse_ne (cursor : Bits.Cursor)
+    (symbolType : Sequences.SymbolType) :
+    Dictionary.readFse cursor symbolType ≠ .error .impossible := by
+  intro h
+  simp only [Dictionary.readFse] at h
+  rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+  · exact Fse.decodeTable_ne _ _ _ hsub
+  · rcases bind_error_impossible_cases h with hsub | ⟨c, -, h⟩
+    · exact Bits.Cursor.skip_ne _ _ hsub
+    · cases h
+
+/-- The dictionary table check cannot return `.impossible`. -/
+theorem Dictionary.checked_ne (id : Nat) (content : ByteArray)
+    (huffmanTable : Option Huffman.Table)
+    (seqTables : Option Sequences.Tables) (reps : Execution.Reps)
+    (isFormatted : Bool) :
+    Dictionary.checked id content huffmanTable seqTables reps
+        isFormatted ≠ .error .impossible := by
+  unfold Dictionary.checked
+  split
+  · simp
+  · simp
+
+/-- A dictionary parse cannot return `.impossible`. -/
+theorem Dictionary.parseDictionary_ne (cfg : DecoderConfig)
+    (bytes : ByteArray) :
+    Dictionary.parseDictionary cfg bytes ≠ .error .impossible := by
+  intro h
+  simp only [Dictionary.parseDictionary] at h
+  by_cases hsize : bytes.size < 8
+  · rw [if_pos hsize] at h
+    cases h
+  · rw [if_neg hsize] at h
+    rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+    · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+    · obtain ⟨magic, cursor⟩ := p
+      by_cases hmagic : (magic != 0xEC30A437) = true
+      · rw [if_pos hmagic] at h
+        cases h
+      · rw [if_neg hmagic] at h
+        rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+        · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+        · obtain ⟨dictId, cursor⟩ := p
+          rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+          · exact Huffman.decodeHeader_ne _ _ hsub
+          · obtain ⟨table, cursor⟩ := p
+            rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+            · exact Dictionary.readFse_ne _ _ hsub
+            · obtain ⟨offsetTable, cursor⟩ := p
+              rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+              · exact Dictionary.readFse_ne _ _ hsub
+              · obtain ⟨matchTable, cursor⟩ := p
+                rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+                · exact Dictionary.readFse_ne _ _ hsub
+                · obtain ⟨litTable, cursor⟩ := p
+                  rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+                  · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+                  · obtain ⟨r1, cursor⟩ := p
+                    rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+                    · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+                    · obtain ⟨r2, cursor⟩ := p
+                      rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+                      · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+                      · obtain ⟨r3, cursor⟩ := p
+                        by_cases hreps : ([r1, r2, r3].any
+                            (fun r => r == 0 || r > cursor.rest.size)) = true
+                        · rw [if_pos hreps] at h
+                          simp only [throw_eq_error, Bind.bind,
+                            Except.bind] at h
+                          cases h
+                        · rw [if_neg hreps] at h
+                          exact Dictionary.checked_ne _ _ _ _ _ _ h
+
+/-- Resolving a decode dictionary cannot return `.impossible`:
+a parsed dictionary returns itself, and a bytes dictionary
+either parses (never to `.impossible`) or stops with the parse
+error. -/
+theorem DecodeDictionary.resolve_ne (cfg : DecoderConfig)
+    (dict : DecodeDictionary) :
+    dict.resolve cfg ≠ .error .impossible := by
+  cases dict with
+  | parsed d => simp [DecodeDictionary.resolve]
+  | bytes b =>
+    simpa [DecodeDictionary.resolve] using
+      Dictionary.parseDictionary_ne cfg b
+
 theorem decodeNextFrame_ne (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (cursor : Bits.Cursor) :
     decodeNextFrame cfg dict cursor ≠ .error .impossible := by
   intro h
@@ -8018,18 +8105,20 @@ theorem decodeNextFrame_ne (cfg : DecoderConfig)
         · exact Bits.Cursor.skip_ne _ _ hsub
         · cases h
     · rw [ite_eq_right hskip] at h
-      by_cases hmagic : (magic != Frame.zstdMagic) = true
-      · rw [ite_eq_left hmagic] at h
-        exact throw_ne_impossible (by decide) h
-      · rw [ite_eq_right hmagic] at h
-        exact Frame.decodeFrameAfterMagic_ne cfg dict
-          cursor1 h
+      rcases bind_error_impossible_cases h with hsub | ⟨resolved, -, h⟩
+      · exact DecodeDictionary.resolve_ne cfg dict hsub
+      · by_cases hmagic : (magic != Frame.zstdMagic) = true
+        · rw [ite_eq_left hmagic] at h
+          exact throw_ne_impossible (by decide) h
+        · rw [ite_eq_right hmagic] at h
+          exact Frame.decodeFrameAfterMagic_ne cfg resolved
+            cursor1 h
 
 /-- A successful frame step keeps the same input bytes, consumes
 at least the 8 bytes of magic and size, and stays within the
 input. -/
 theorem decodeNextFrame_ok (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (cursor : Bits.Cursor)
     {output : Array UInt8} {cursor' : Bits.Cursor}
     (h : decodeNextFrame cfg dict cursor = .ok (output, cursor')) :
@@ -8071,21 +8160,22 @@ theorem decodeNextFrame_ok (cfg : DecoderConfig)
     have hup2 : cursor2.pos ≤ cursor2.bytes.size := by omega
     exact ⟨hby3.trans (hby2.trans hby1), by omega, by omega⟩
   · rw [ite_eq_right hskip] at h
+    rcases bind_ok_cases h with ⟨resolved, -, h⟩
     by_cases hmagic : (magic != Frame.zstdMagic) = true
     · rw [ite_eq_left hmagic] at h
       simp only [throw_eq_error] at h
       cases h
     · rw [ite_eq_right hmagic] at h
       obtain ⟨hby, hpos, hle⟩ :=
-        Frame.decodeFrameAfterMagic_ok cfg dict cursor1 h
+        Frame.decodeFrameAfterMagic_ok cfg resolved cursor1 h
       exact ⟨hby.trans hby1, by omega, by omega⟩
 
-/-- The multi-frame decoder never returns `.impossible` (for a
-dictionary whose Huffman table, if any, is well-formed). Each
-accepted frame consumes at least 8 bytes, so `input.size + 1`
-passes of the frame loop must reach the end of the input. -/
+/-- The multi-frame decoder never returns `.impossible` for
+any decode dictionary. Each accepted frame consumes at least
+8 bytes, so `input.size + 1` passes of the frame loop must
+reach the end of the input. -/
 theorem decodeFrames_never_impossible (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (input : ByteArray) :
     decodeFrames cfg dict input ≠ .error .impossible := by
   rw [Monotonicity.decodeFrames_forIn]
@@ -8184,10 +8274,10 @@ theorem decodeFrames_never_impossible (cfg : DecoderConfig)
         simp only [List.length_nil] at hcount0 hbound0
         omega
 
-/-- The whole-input decoder never returns `.impossible` (for a
-dictionary whose Huffman table, if any, is well-formed). -/
+/-- The whole-input decoder never returns `.impossible` for
+any decode dictionary. -/
 theorem decode_never_impossible (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (input : ByteArray) :
     decode cfg input dict ≠ .error .impossible :=
   decodeFrames_never_impossible cfg dict input
@@ -8195,6 +8285,7 @@ theorem decode_never_impossible (cfg : DecoderConfig)
 /-- The strict decoder never returns `.impossible`. -/
 theorem decodeStrict_never_impossible (input : ByteArray) :
     decodeStrict input ≠ .error .impossible :=
-  decode_never_impossible strictestConfig Dictionary.empty input
+  decode_never_impossible strictestConfig
+    (.parsed Dictionary.empty) input
 
 end Zstd.Proofs

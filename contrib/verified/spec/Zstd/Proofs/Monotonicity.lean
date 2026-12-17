@@ -194,6 +194,44 @@ theorem bind_ok_intro {α β : Type} {m : DecodeResult α}
   rw [hm]
   exact hf
 
+/-- `throw` in the decoder's result type is `Except.error`, for
+rewriting bind heads. -/
+theorem throw_eq_error (e : DecodeError) :
+    (throw e : DecodeResult α) = Except.error e := rfl
+
+/-- A loop that succeeds still succeeds, with the same result,
+when each successful step is also a step of the other loop. -/
+theorem forIn'_loop_ok_eq_of_step {α β : Type}
+    {f g : α → β → DecodeResult (ForInStep β)}
+    (hstep : ∀ a s out, f a s = .ok out → g a s = .ok out) :
+    ∀ (as orig : List α) (prf : ∃ bs, bs ++ as = orig) (init : β) (r : β),
+      List.forIn'.loop orig (fun a _ b => f a b) as init prf = .ok r →
+      List.forIn'.loop orig (fun a _ b => g a b) as init prf = .ok r := by
+  intro as
+  induction as with
+  | nil => intro orig prf init r h; exact h
+  | cons a as ih =>
+    intro orig prf init r h
+    simp only [List.forIn'.loop] at h ⊢
+    cases hf : f a init with
+    | error e =>
+      simp only [hf, Bind.bind, Except.bind] at h
+      cases h
+    | ok out =>
+      have hg := hstep a init out hf
+      simp only [hf, hg, Bind.bind, Except.bind] at h ⊢
+      cases out with
+      | done s => exact h
+      | yield s => exact ih orig _ s r h
+
+/-- `forIn` form of `forIn'_loop_ok_eq_of_step`. -/
+theorem forIn_ok_eq_of_step {α β : Type} {xs : List α}
+    {f g : α → β → DecodeResult (ForInStep β)}
+    (hstep : ∀ a s out, f a s = .ok out → g a s = .ok out)
+    {init r : β} (h : forIn xs init f = .ok r) :
+    forIn xs init g = .ok r :=
+  forIn'_loop_ok_eq_of_step hstep xs xs ⟨[], rfl⟩ init r h
+
 /-- One-step monotonicity: a step that succeeds under a stricter
 config succeeds identically under a looser one. -/
 theorem execStep_mono {cfg1 cfg2 : DecoderConfig}
@@ -784,10 +822,401 @@ theorem decodeFrameAfterMagic_mono {cfg1 cfg2 : DecoderConfig}
         simp only [hb2, Bind.bind, Except.bind] at h1 ⊢
         exact h1
 
-/-- Frame monotonicity: the magic check does not consult the
-configuration; the rest is `decodeFrameAfterMagic_mono`. -/
+/-- State of the zero-run flag loop in `Fse.decodeTable`
+(reader, symbol counter, frequencies, current flag). -/
+abbrev FseTableFlagsState := Bits.ForwardBits × Nat × List Int × Nat
+
+/-- One pass of the zero-run flag loop in `Fse.decodeTable`,
+restated as a stand-alone step function. It is definitionally
+the step that the `for` loop in `Fse.decodeTable` elaborates
+to; it exists only so the proofs below can name it. -/
+def fseTableFlagsStep :
+    Nat → FseTableFlagsState →
+      DecodeResult (ForInStep FseTableFlagsState) :=
+  fun _ rst => do
+    let mut r : Bits.ForwardBits := rst.1
+    let mut symb : Nat := rst.2.1
+    let mut freqs : List Int := rst.2.2.1
+    let mut rep : Nat := rst.2.2.2
+    if rep != 3 then
+      pure (ForInStep.done (r, symb, freqs, rep))
+    else
+      let (rep', r') ← (r.readBits 2)
+      r := r'
+      rep := rep'
+      for _ in List.range rep do
+        freqs := freqs ++ [0]
+        symb := symb + 1
+      pure (ForInStep.yield (r, symb, freqs, rep))
+
+/-- State of the table-description loop in `Fse.decodeTable`
+(reader, remaining probability points, symbol counter,
+frequencies). -/
+abbrev FseTableState := Bits.ForwardBits × Int × Nat × List Int
+
+/-- One pass of the table-description loop in `Fse.decodeTable`,
+restated as a stand-alone step function (same role as
+`fseTableFlagsStep` above). The only use of `maxSymbol` is the
+`symb > maxSymbol` check. -/
+def fseTableStep (maxSymbol : Nat) :
+    Nat → FseTableState → DecodeResult (ForInStep FseTableState) :=
+  fun _ st => do
+    let mut r : Bits.ForwardBits := st.1
+    let mut remaining : Int := st.2.1
+    let mut symb : Nat := st.2.2.1
+    let mut freqs : List Int := st.2.2.2
+    if remaining > 0 then
+      if symb > maxSymbol then
+        throw .symbolOutOfRange
+      let bits := Fse.highestBit (remaining.toNat + 1) + 1
+      let (val, r') ← (r.readBits bits)
+      r := r'
+      let lowerMask := (1 <<< (bits - 1)) - 1
+      let threshold := (1 <<< bits) - 1 - (remaining.toNat + 1)
+      let mut val : Nat := val
+      if val &&& lowerMask < threshold then
+        val := val &&& lowerMask
+        r := { r with bitPos := r.bitPos - 1 }
+      else if val > lowerMask then
+        val := val - threshold
+      let proba : Int := val - 1
+      freqs := freqs ++ [proba]
+      symb := symb + 1
+      remaining := remaining - proba.natAbs
+      if proba == 0 then
+        let (r', symb', freqs', rep) ← forIn
+            (List.range (r.totalBits + 1)) (r, symb, freqs, 3)
+            fseTableFlagsStep
+        r := r'
+        symb := symb'
+        freqs := freqs'
+        if rep == 3 then
+          throw .impossible
+    pure (ForInStep.yield (r, remaining, symb, freqs))
+
+/-- A table-description pass on a completed state
+(`remaining ≤ 0`) yields the state unchanged. -/
+theorem fseTableStep_stutter (maxSymbol : Nat) (a : Nat)
+    (st : FseTableState) (hrem : st.2.1 ≤ 0) :
+    fseTableStep maxSymbol a st = .ok (.yield st) := by
+  unfold fseTableStep
+  dsimp only
+  rw [if_neg (by simpa using hrem : ¬ st.2.1 > 0)]
+  rfl
+
+/-- One table-description pass that succeeds under a smaller
+symbol cap succeeds identically under a larger one: the cap is
+consulted only in the `symb > maxSymbol` check, and a pass that
+succeeds under the smaller cap did not trip that check. -/
+theorem fseTableStep_mono {cap1 cap2 : Nat} (hcap : cap1 ≤ cap2)
+    (a : Nat) (st : FseTableState) (out : ForInStep FseTableState) :
+    fseTableStep cap1 a st = .ok out →
+    fseTableStep cap2 a st = .ok out := by
+  intro h
+  unfold fseTableStep at h ⊢
+  dsimp only at h ⊢
+  by_cases hrem : st.2.1 > 0
+  · rw [if_pos hrem] at h ⊢
+    by_cases hsymb : st.2.2.1 > cap1
+    · rw [if_pos hsymb] at h
+      cases h
+    · have hsymb2 : ¬ st.2.2.1 > cap2 := by omega
+      rw [if_neg hsymb] at h
+      rw [if_neg hsymb2]
+      exact h
+  · rw [if_neg hrem] at h ⊢
+    exact h
+
+/-- Appending one pass at the end of a `List.forIn'.loop` whose
+final state is a fixed point of the step does not change the
+result: the induction runs over the passes before the new one. -/
+theorem forIn'_loop_extend_single {α β : Type}
+    {f : α → β → DecodeResult (ForInStep β)} {final : β}
+    (hstut : ∀ a, f a final = .ok (.yield final)) :
+    ∀ (as orig : List α) (prf : ∃ cs, cs ++ as = orig) (init : β),
+      List.forIn'.loop orig (fun a _ b => f a b) as init prf =
+        .ok final →
+      ∀ (x : α) (orig' : List α) (prf' : ∃ cs, cs ++ (as ++ [x]) = orig'),
+        List.forIn'.loop orig' (fun a _ b => f a b) (as ++ [x]) init
+          prf' = .ok final := by
+  intro as
+  induction as with
+  | nil =>
+    intro orig prf init h x orig' prf'
+    simp only [List.forIn'.loop, Except.pure_ok] at h
+    injection h with h
+    subst h
+    simp only [List.nil_append, List.forIn'.loop, hstut x, Bind.bind,
+      Except.bind, Except.pure_ok]
+  | cons a as ih =>
+    intro orig prf init h x orig' prf'
+    simp only [List.forIn'.loop] at h
+    simp only [List.cons_append, List.forIn'.loop]
+    cases hf : f a init with
+    | error e =>
+      simp only [hf, Bind.bind, Except.bind] at h
+      cases h
+    | ok out =>
+      simp only [hf, Bind.bind, Except.bind] at h ⊢
+      cases out with
+      | done s =>
+        simp only [Except.pure_ok] at h ⊢
+        exact h
+      | yield s => exact ih orig _ s h x orig' _
+
+/-- The table-description loop may be run for extra passes once
+it has completed: those passes yield the final state unchanged,
+so a loop that succeeds in `n` passes succeeds in `n + k` passes
+with the same final state. -/
+theorem forIn_range_fseTableStep_extend {cap : Nat} {n : Nat}
+    {init final : FseTableState}
+    (h : forIn (List.range n) init (fseTableStep cap) = .ok final)
+    (hrem : final.2.1 ≤ 0) (k : Nat) :
+    forIn (List.range (n + k)) init (fseTableStep cap) =
+      .ok final := by
+  have hloop : ∀ k, List.forIn'.loop (List.range (n + k))
+      (fun a _ b => fseTableStep cap a b) (List.range (n + k)) init
+      ⟨[], rfl⟩ = .ok final := by
+    intro k
+    induction k with
+    | zero => exact h
+    | succ k ih =>
+      rw [Nat.add_succ, List.range_succ]
+      exact forIn'_loop_extend_single
+        (fun a => fseTableStep_stutter cap a final hrem) _ _ _ _ ih
+        (n + k) _ _
+  exact hloop k
+
+/-- A table description that reads under one symbol cap reads
+to the same table under a larger cap. The cap appears in the
+loop bound and in the per-pass symbol check; a successful read
+finishes its probabilities before the bound matters, and never
+trips the smaller check. -/
+theorem Fse.decodeTable_mono {cap1 cap2 : Nat} (hcap : cap1 ≤ cap2)
+    (reader : Bits.ForwardBits) (maxAccuracyLog : Nat)
+    (res : Fse.Table × Bits.ForwardBits) :
+    Fse.decodeTable reader maxAccuracyLog cap1 = .ok res →
+    Fse.decodeTable reader maxAccuracyLog cap2 = .ok res := by
+  intro h
+  simp only [Fse.decodeTable] at h ⊢
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at h ⊢
+  dsimp only [Std.Legacy.Range.size] at h ⊢
+  simp only [Nat.sub_zero, Nat.add_sub_cancel, Nat.div_one,
+    ← List.range_eq_range'] at h ⊢
+  obtain ⟨p, hbits, h⟩ := bind_ok_inv h
+  obtain ⟨low4, reader'⟩ := p
+  refine bind_ok_intro hbits ?_
+  by_cases hlog : low4 + 5 > maxAccuracyLog
+  · rw [if_pos hlog] at h
+    cases h
+  · rw [if_neg hlog] at h ⊢
+    obtain ⟨st, hloop, h⟩ := bind_ok_inv h
+    have hrem : st.2.1 ≤ 0 := by
+      by_cases hr : st.2.1 > 0
+      · rw [if_pos hr] at h
+        simp only [throw_eq_error, Bind.bind, Except.bind] at h
+        cases h
+      · omega
+    have hsync : forIn (List.range (cap1 + 2))
+        (reader', 2 ^ (low4 + 5), 0, []) (fseTableStep cap2) =
+          .ok st :=
+      forIn_ok_eq_of_step (fseTableStep_mono hcap) hloop
+    have hnk : cap1 + 2 + (cap2 - cap1) = cap2 + 2 := by omega
+    have hloop2 : forIn (List.range (cap2 + 2))
+        (reader', 2 ^ (low4 + 5), 0, []) (fseTableStep cap2) =
+          .ok st := by
+      have hext := forIn_range_fseTableStep_extend hsync hrem
+        (cap2 - cap1)
+      rw [hnk] at hext
+      exact hext
+    refine bind_ok_intro hloop2 ?_
+    rw [if_neg (by omega : ¬ st.2.1 > 0)] at h ⊢
+    exact h
+
+/-- Weights that build a table under one code-length cap
+build the same table under a larger cap. The cap appears in
+two checks only: each weight, then the longest code. -/
+theorem Huffman.buildFromWeights_mono {cap1 cap2 : Nat}
+    (hcap : cap1 ≤ cap2) (weights : List Nat)
+    (table : Huffman.Table) :
+    Huffman.buildFromWeights weights cap1 = .ok table →
+    Huffman.buildFromWeights weights cap2 = .ok table := by
+  intro h
+  simp only [Huffman.buildFromWeights] at h ⊢
+  obtain ⟨weightSum, hloop, h⟩ := bind_ok_inv h
+  refine bind_ok_intro (a := weightSum) ?_ ?_
+  · exact forIn_ok_eq_of_step (by
+      intro w s out hout
+      by_cases hw : w > cap1 + 1
+      · rw [if_pos hw] at hout
+        cases hout
+      · have hw2 : ¬ w > cap2 + 1 := by omega
+        rw [if_neg hw] at hout
+        rw [if_neg hw2]
+        exact hout) hloop
+  · by_cases hw : (weightSum == 0) = true
+    · rw [if_pos hw] at h
+      simp only [throw_eq_error, Bind.bind, Except.bind] at h
+      cases h
+    · rw [if_neg hw] at h ⊢
+      by_cases hl : ((2 ^ (Fse.highestBit weightSum + 1) - weightSum)
+          == 0 || ((2 ^ (Fse.highestBit weightSum + 1) - weightSum)
+            &&& ((2 ^ (Fse.highestBit weightSum + 1) - weightSum)
+              - 1)) != 0) = true
+      · rw [if_pos hl] at h
+        simp only [throw_eq_error, Bind.bind, Except.bind] at h
+        cases h
+      · rw [if_neg hl] at h ⊢
+        by_cases hc : List.countP (fun x => x != 0)
+            (weights ++ [Fse.highestBit
+              (2 ^ (Fse.highestBit weightSum + 1) - weightSum) + 1]) < 2
+        · rw [if_pos hc] at h
+          simp only [throw_eq_error, Bind.bind, Except.bind] at h
+          cases h
+        · rw [if_neg hc] at h ⊢
+          by_cases hone : (!(weights ++ [Fse.highestBit
+              (2 ^ (Fse.highestBit weightSum + 1) - weightSum)
+                + 1]).contains 1) = true
+          · rw [if_pos hone] at h
+            simp only [throw_eq_error, Bind.bind, Except.bind] at h
+            cases h
+          · rw [if_neg hone] at h ⊢
+            obtain ⟨depth, hdepth, h⟩ := bind_ok_inv h
+            refine bind_ok_intro hdepth ?_
+            by_cases hd : depth > cap1
+            · rw [if_pos hd] at h
+              simp only [throw_eq_error, Bind.bind, Except.bind] at h
+              cases h
+            · have hd2 : ¬ depth > cap2 := by omega
+              rw [if_neg hd] at h
+              rw [if_neg hd2]
+              exact h
+
+/-- A Huffman header that reads under one cap reads to the
+same table under a larger cap. Both weight forms end in
+`buildFromWeights`; the FSE form's table description is also
+monotone in the cap (`Fse.decodeTable_mono`). -/
+theorem Huffman.decodeHeader_mono {cap1 cap2 : Nat}
+    (hcap : cap1 ≤ cap2) (cursor : Bits.Cursor)
+    (r : Huffman.Table × Bits.Cursor) :
+    Huffman.decodeHeader cursor cap1 = .ok r →
+    Huffman.decodeHeader cursor cap2 = .ok r := by
+  intro h
+  simp only [Huffman.decodeHeader] at h ⊢
+  obtain ⟨p, hbyte, h⟩ := bind_ok_inv h
+  obtain ⟨header, cursor⟩ := p
+  refine bind_ok_intro hbyte ?_
+  by_cases hhead : header.toNat ≥ 128
+  · rw [if_pos hhead] at h ⊢
+    obtain ⟨p, hbytes, h⟩ := bind_ok_inv h
+    obtain ⟨bytes, cursor⟩ := p
+    refine bind_ok_intro hbytes ?_
+    obtain ⟨weights, hweights, h⟩ := bind_ok_inv h
+    refine bind_ok_intro hweights ?_
+    obtain ⟨table, htable, h⟩ := bind_ok_inv h
+    refine bind_ok_intro
+      (Huffman.buildFromWeights_mono hcap _ _ htable) h
+  · rw [if_neg hhead] at h ⊢
+    obtain ⟨p, hstream, h⟩ := bind_ok_inv h
+    obtain ⟨stream, cursor⟩ := p
+    refine bind_ok_intro hstream ?_
+    obtain ⟨p, hweightTable, h⟩ := bind_ok_inv h
+    refine bind_ok_intro
+      (Fse.decodeTable_mono hcap _ _ _ hweightTable) ?_
+    obtain ⟨reader, hreader, h⟩ := bind_ok_inv h
+    refine bind_ok_intro hreader ?_
+    obtain ⟨weights, hweights, h⟩ := bind_ok_inv h
+    refine bind_ok_intro hweights ?_
+    obtain ⟨table, htable, h⟩ := bind_ok_inv h
+    refine bind_ok_intro
+      (Huffman.buildFromWeights_mono hcap _ _ htable) h
+
+/-- A dictionary that parses under one configuration parses
+to the same dictionary under a more permissive one. The
+configuration enters the parse at one place only: a strict
+configuration caps the Huffman table at 11 bits, and a loose
+one allows 12. -/
+theorem Dictionary.parseDictionary_mono {cfg1 cfg2 : DecoderConfig}
+    (h : Zstd.DecoderConfigLe cfg1 cfg2) (bytes : ByteArray)
+    (dict : Dictionary.Dictionary) :
+    Dictionary.parseDictionary cfg1 bytes = .ok dict →
+    Dictionary.parseDictionary cfg2 bytes = .ok dict := by
+  have hcap : (if cfg1.strict then Huffman.frameMaxCodeBits
+        else Huffman.frameMaxCodeBits + 1) ≤
+      (if cfg2.strict then Huffman.frameMaxCodeBits
+        else Huffman.frameMaxCodeBits + 1) := by
+    have hle : ∀ a b : Bool, (b = true → a = true) →
+        (if a then Huffman.frameMaxCodeBits
+          else Huffman.frameMaxCodeBits + 1) ≤
+        (if b then Huffman.frameMaxCodeBits
+          else Huffman.frameMaxCodeBits + 1) := by
+      intro a b hab
+      cases a <;> cases b <;> simp_all <;> omega
+    exact hle cfg1.strict cfg2.strict h.1
+  intro hparse
+  simp only [Dictionary.parseDictionary] at hparse ⊢
+  by_cases hsize : bytes.size < 8
+  · rw [if_pos hsize] at hparse ⊢
+    exact hparse
+  · rw [if_neg hsize] at hparse ⊢
+    obtain ⟨p, hmagic, hparse⟩ := bind_ok_inv hparse
+    obtain ⟨magic, cursor⟩ := p
+    refine bind_ok_intro hmagic ?_
+    by_cases hm : (magic != 0xEC30A437) = true
+    · rw [if_pos hm] at hparse ⊢
+      exact hparse
+    · rw [if_neg hm] at hparse ⊢
+      obtain ⟨p, hid, hparse⟩ := bind_ok_inv hparse
+      refine bind_ok_intro hid ?_
+      obtain ⟨p, htable, hparse⟩ := bind_ok_inv hparse
+      refine bind_ok_intro
+        (Huffman.decodeHeader_mono hcap _ _ htable) hparse
+
+/-- Resolution of a decode dictionary is monotone: a `.bytes`
+dictionary that parses under one configuration resolves to
+the same dictionary under a more permissive one, and a
+`.parsed` dictionary resolves to itself under both. -/
+theorem DecodeDictionary.resolve_mono {cfg1 cfg2 : DecoderConfig}
+    (h : Zstd.DecoderConfigLe cfg1 cfg2) (dict : DecodeDictionary)
+    (d : Dictionary.Dictionary) :
+    dict.resolve cfg1 = .ok d → dict.resolve cfg2 = .ok d := by
+  intro hr
+  cases dict with
+  | parsed pd =>
+    simp only [DecodeDictionary.resolve] at hr ⊢
+    exact hr
+  | bytes blob =>
+    simp only [DecodeDictionary.resolve] at hr ⊢
+    exact Dictionary.parseDictionary_mono h blob d hr
+
+/-- Two decode dictionaries that resolve to the same dictionary
+decode every frame identically: resolution is the only place
+`decodeNextFrame` looks at the form of the dictionary. -/
+theorem decodeNextFrame_congr {cfg : DecoderConfig}
+    {x y : DecodeDictionary} (h : x.resolve cfg = y.resolve cfg)
+    (cursor : Bits.Cursor) :
+    decodeNextFrame cfg x cursor = decodeNextFrame cfg y cursor := by
+  simp only [decodeNextFrame, h]
+
+/-- When dictionary bytes parse, one frame decodes identically
+with the bytes and with the parsed dictionary — same output or
+same error. -/
+theorem decodeNextFrame_bytes_eq_parsed {cfg : DecoderConfig}
+    {bytes : ByteArray} {dict : Dictionary.Dictionary}
+    (hparse : Dictionary.parseDictionary cfg bytes = .ok dict)
+    (cursor : Bits.Cursor) :
+    decodeNextFrame cfg (.bytes bytes) cursor =
+      decodeNextFrame cfg (.parsed dict) cursor := by
+  apply decodeNextFrame_congr _ cursor
+  simp only [DecodeDictionary.resolve, hparse]
+
+/-- Frame monotonicity: a skippable frame does not consult
+the configuration; a frame that is not skippable first
+resolves the decode dictionary (monotone by
+`DecodeDictionary.resolve_mono`), and the rest is
+`decodeFrameAfterMagic_mono`. -/
 theorem decodeNextFrame_mono {cfg1 cfg2 : DecoderConfig}
-    (h : Zstd.DecoderConfigLe cfg1 cfg2) (dict : Dictionary.Dictionary)
+    (h : Zstd.DecoderConfigLe cfg1 cfg2) (dict : DecodeDictionary)
     (cursor : Bits.Cursor)
     (out : Array UInt8) (cursor' : Bits.Cursor) :
     decodeNextFrame cfg1 dict cursor = .ok (out, cursor') →
@@ -819,19 +1248,26 @@ theorem decodeNextFrame_mono {cfg1 cfg2 : DecoderConfig}
           simp only [hsk, Except.pure_ok] at h1 ⊢
           exact h1
     · rw [ite_eq_right hskip] at h1 ⊢
-      by_cases hmagic : (magic != Frame.zstdMagic) = true
-      · simp [hmagic] at h1
-      · rw [ite_eq_right hmagic] at h1 ⊢
-        cases hf : Frame.decodeFrameAfterMagic cfg1 dict afterMagic with
-        | error e =>
-          simp only [hf, Bind.bind, Except.bind] at h1
-          cases h1
-        | ok s =>
-          obtain ⟨frameOutput, cursor'⟩ := s
-          have hf2 := decodeFrameAfterMagic_mono h dict afterMagic
-            frameOutput cursor' hf
-          simp only [hf, hf2, Except.pure_ok] at h1 ⊢
-          exact h1
+      cases hr1 : dict.resolve cfg1 with
+      | error e =>
+        simp only [hr1, Bind.bind, Except.bind] at h1
+        cases h1
+      | ok d =>
+        have hr2 := DecodeDictionary.resolve_mono h dict d hr1
+        simp only [hr1, hr2, Bind.bind, Except.bind] at h1 ⊢
+        by_cases hmagic : (magic != Frame.zstdMagic) = true
+        · simp [hmagic] at h1
+        · rw [ite_eq_right hmagic] at h1 ⊢
+          cases hf : Frame.decodeFrameAfterMagic cfg1 d afterMagic with
+          | error e =>
+            simp only [hf, Bind.bind, Except.bind] at h1
+            cases h1
+          | ok s =>
+            obtain ⟨frameOutput, cursor'⟩ := s
+            have hf2 := decodeFrameAfterMagic_mono h d afterMagic
+              frameOutput cursor' hf
+            simp only [hf, hf2, Except.pure_ok] at h1 ⊢
+            exact h1
 
 /-- Loop state of `decodeFrames`: the early-return slot, the
 output so far, and the cursor. -/
@@ -840,7 +1276,7 @@ abbrev FrameState := Option (Array UInt8) × Array UInt8 × Bits.Cursor
 /-- One iteration of the frame loop, written out for the
 monotonicity proof; `decodeFrames_forIn` ties it to
 `decodeFrames`. -/
-def frameStep (cfg : DecoderConfig) (dict : Dictionary.Dictionary)
+def frameStep (cfg : DecoderConfig) (dict : DecodeDictionary)
     (st : FrameState) : DecodeResult (ForInStep FrameState) := do
   if st.2.2.atEnd then
     return .done (some st.2.1, st.2.1, st.2.2)
@@ -850,7 +1286,7 @@ def frameStep (cfg : DecoderConfig) (dict : Dictionary.Dictionary)
 /-- `decodeFrames` is the frame loop over `frameStep`, after the
 empty-input check. -/
 theorem decodeFrames_forIn (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary) (input : ByteArray) :
+    (dict : DecodeDictionary) (input : ByteArray) :
     decodeFrames cfg dict input =
       if input.isEmpty then
         if cfg.strict then .error .emptyInput else .ok #[]
@@ -884,11 +1320,44 @@ theorem decodeFrames_forIn (cfg : DecoderConfig)
                obtain ⟨frameOutput, cursor''⟩ := result
                simp [frameStep, hend, hn])
 
+/-- One frame-loop step with dictionary bytes is the same step
+as with the parsed dictionary, when the bytes parse. -/
+theorem frameStep_bytes_eq_parsed {cfg : DecoderConfig}
+    {bytes : ByteArray} {dict : Dictionary.Dictionary}
+    (hparse : Dictionary.parseDictionary cfg bytes = .ok dict)
+    (st : FrameState) :
+    frameStep cfg (.bytes bytes) st =
+      frameStep cfg (.parsed dict) st := by
+  simp only [frameStep, decodeNextFrame_bytes_eq_parsed hparse]
+
+/-- When dictionary bytes parse, the whole multi-frame decode
+with the bytes is exactly the decode with the parsed
+dictionary: same output or same error, including the
+empty-input and skippable-frame cases (which never resolve the
+dictionary at all). -/
+theorem decodeFrames_bytes_eq_parsed {cfg : DecoderConfig}
+    {bytes : ByteArray} {dict : Dictionary.Dictionary}
+    (hparse : Dictionary.parseDictionary cfg bytes = .ok dict)
+    (input : ByteArray) :
+    decodeFrames cfg (.bytes bytes) input =
+      decodeFrames cfg (.parsed dict) input := by
+  rw [decodeFrames_forIn, decodeFrames_forIn]
+  by_cases hemp : input.isEmpty = true
+  · simp only [hemp, if_true]
+  · rw [ite_eq_right hemp, ite_eq_right hemp]
+    have hstep : (fun (_ : Nat) (st : FrameState) =>
+        frameStep cfg (.bytes bytes) st) =
+      (fun (_ : Nat) (st : FrameState) =>
+        frameStep cfg (.parsed dict) st) := by
+      funext a st
+      exact frameStep_bytes_eq_parsed hparse st
+    rw [hstep]
+
 /-- Multi-frame monotonicity: the empty-input check is the only
 place `strict` is consulted, and each frame is monotone. -/
 theorem decodeFrames_mono {cfg1 cfg2 : DecoderConfig}
     (h : Zstd.DecoderConfigLe cfg1 cfg2)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (input : ByteArray) (out : Array UInt8) :
     decodeFrames cfg1 dict input = .ok out →
     decodeFrames cfg2 dict input = .ok out := by
@@ -989,7 +1458,7 @@ theorem decodeFrames_mono {cfg1 cfg2 : DecoderConfig}
 
 /-- If the strictest decoder accepts, every decoder accepts with
 the same output. -/
-theorem strictest_accepts_all (dict : Dictionary.Dictionary)
+theorem strictest_accepts_all (dict : DecodeDictionary)
     (input : ByteArray) (out : Array UInt8) (cfg : DecoderConfig)
     (hle : Zstd.DecoderConfigLe strictestConfig cfg) :
     decodeFrames strictestConfig dict input = .ok out →
@@ -997,7 +1466,7 @@ theorem strictest_accepts_all (dict : Dictionary.Dictionary)
   decodeFrames_mono hle dict input out
 
 /-- If the loosest decoder rejects, every decoder rejects. -/
-theorem loosest_rejects_all (dict : Dictionary.Dictionary)
+theorem loosest_rejects_all (dict : DecodeDictionary)
     (input : ByteArray) (cfg : DecoderConfig)
     (hle : Zstd.DecoderConfigLe cfg loosestConfig) :
     (∃ e, decodeFrames loosestConfig dict input = .error e) →
@@ -1013,7 +1482,7 @@ theorem loosest_rejects_all (dict : Dictionary.Dictionary)
 
 /-- If any decoder rejects, the strictest decoder rejects:
 rejection always matches the strictest decoder. -/
-theorem rejects_match_strictest (dict : Dictionary.Dictionary)
+theorem rejects_match_strictest (dict : DecodeDictionary)
     (input : ByteArray) (cfg : DecoderConfig)
     (hle : Zstd.DecoderConfigLe strictestConfig cfg) :
     (∃ e, decodeFrames cfg dict input = .error e) →
@@ -1053,7 +1522,7 @@ theorem le_join_right (cfg1 cfg2 : DecoderConfig) :
 /-- Any two configurations above the strictest that both accept
 an input produce the same output: both lift to their join, which
 is deterministic. -/
-theorem accepting_configs_agree (dict : Dictionary.Dictionary)
+theorem accepting_configs_agree (dict : DecodeDictionary)
     (input : ByteArray) {cfg1 cfg2 : DecoderConfig}
     (h1 : Zstd.DecoderConfigLe strictestConfig cfg1)
     (h2 : Zstd.DecoderConfigLe strictestConfig cfg2)
