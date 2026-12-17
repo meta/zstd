@@ -10,13 +10,15 @@ satisfy:
 * if a decoder rejects, it matches the strictest decoder.
 
 The configuration order (`Zstd.DecoderConfigLe`, defined next to
-`DecoderConfig` in `Basic.lean`) makes "strictest" and
-"loosest" the bottom and top of a lattice. The acceptance lemmas follow the
-decoder's own structure: only `Execution.executeSequence` (via
-`offsetAllowed`) and the empty-input check consult the
-configuration, and every loop in the decoder is a `for` loop, so a
-single relational `forIn` lemma carries the argument through
-sequences, blocks, and frames.
+`DecoderConfig` in `Basic.lean`) gives each statement its exact
+hypothesis. The named configurations fix no window limit, so
+they are not the bottom and the top over all window limits. The
+acceptance lemmas follow the decoder's own structure. The
+configuration enters the multi-frame decoder at the empty-input
+check, the optional window check in `Frame.parseHeader`, and
+`Execution.checkOffset`. Every loop in the decoder is a `for`
+loop, so one relational `forIn` lemma carries the argument
+through sequences, blocks, and frames.
 -/
 
 import Zstd.Decode
@@ -758,10 +760,12 @@ theorem decodeBlocks_mono {cfg1 cfg2 : DecoderConfig}
   rw [hfor]
   simp only [Bind.bind, Except.bind, hslot2', Except.pure_ok]
 
-/-- Header parsing is monotone in the window cap: the cap is
-consulted only in the final window check, so a parse that passes
-a smaller cap passes a larger one with the same result. -/
-theorem parseHeader_mono {cap1 cap2 : Nat} (hcap : cap1 ≤ cap2)
+/-- Header parsing is monotone in the optional window limit:
+the limit is consulted only in the final window check, so a
+parse that passes a stricter limit passes a looser one with
+the same result. -/
+theorem parseHeader_mono {cap1 cap2 : Option Nat}
+    (hcap : WindowSizeLe cap1 cap2)
     (cursor : Bits.Cursor) (header : Frame.Header)
     (cursor' : Bits.Cursor) :
     Frame.parseHeader cap1 cursor = .ok (header, cursor') →
@@ -770,19 +774,68 @@ theorem parseHeader_mono {cap1 cap2 : Nat} (hcap : cap1 ≤ cap2)
   simp only [Frame.parseHeader] at h1 ⊢
   obtain ⟨p, hf, hfin⟩ := bind_ok_inv h1
   obtain ⟨header0, cursor0⟩ := p
-  by_cases hw : header0.windowSize > cap1
-  · rw [if_pos hw] at hfin
-    cases hfin
-  · rw [if_neg hw] at hfin
-    injection hfin with hfin
-    obtain ⟨rfl, rfl⟩ := hfin
-    refine bind_ok_intro hf ?_
-    rw [if_neg (by omega : ¬ header0.windowSize > cap2)]
-    rfl
+  cases hlog : header0.windowLog with
+  | none =>
+    cases cap1 with
+    | none =>
+      cases cap2 with
+      | none =>
+        refine bind_ok_intro hf ?_
+        simpa [hlog] using hfin
+      | some limit2 =>
+        simp [WindowSizeLe] at hcap
+    | some limit1 =>
+      cases cap2 with
+      | none =>
+        by_cases hw : header0.windowSize > limit1
+        · simp [hlog, hw] at hfin
+          cases hfin
+        · simp [hlog, hw] at hfin
+          refine bind_ok_intro hf ?_
+          simpa [hlog] using hfin
+      | some limit2 =>
+        have hle : limit1 ≤ limit2 := hcap
+        by_cases hw : header0.windowSize > limit1
+        · simp [hlog, hw] at hfin
+          cases hfin
+        · have hw2 : ¬ header0.windowSize > limit2 := by omega
+          simp [hlog, hw] at hfin
+          refine bind_ok_intro hf ?_
+          simpa [hlog, hw2] using hfin
+  | some log =>
+    by_cases hbig : log > maxWindowLog
+    · simp [hlog, hbig] at hfin
+      cases hfin
+    · cases cap1 with
+      | none =>
+        cases cap2 with
+        | none =>
+          refine bind_ok_intro hf ?_
+          simpa [hlog, hbig] using hfin
+        | some limit2 =>
+          simp [WindowSizeLe] at hcap
+      | some limit1 =>
+        cases cap2 with
+        | none =>
+          by_cases hw : header0.windowSize > limit1
+          · simp [hlog, hbig, hw] at hfin
+            cases hfin
+          · simp [hlog, hbig, hw] at hfin
+            refine bind_ok_intro hf ?_
+            simpa [hlog, hbig] using hfin
+        | some limit2 =>
+          have hle : limit1 ≤ limit2 := hcap
+          by_cases hw : header0.windowSize > limit1
+          · simp [hlog, hbig, hw] at hfin
+            cases hfin
+          · have hw2 : ¬ header0.windowSize > limit2 := by omega
+            simp [hlog, hbig, hw] at hfin
+            refine bind_ok_intro hf ?_
+            simpa [hlog, hbig, hw2] using hfin
 
 /-- Frame monotonicity after the magic: header parsing and
 trailing checks do not consult the configuration beyond the
-window cap; the block loop is monotone. -/
+optional window limit; the block loop is monotone. -/
 theorem decodeFrameAfterMagic_mono {cfg1 cfg2 : DecoderConfig}
     (h : Zstd.DecoderConfigLe cfg1 cfg2) (dict : Dictionary.Dictionary) (cursor : Bits.Cursor)
     (out : Array UInt8) (cursor' : Bits.Cursor) :
@@ -1496,17 +1549,48 @@ theorem rejects_match_strictest (dict : DecodeDictionary)
     rw [he] at h2
     cases h2
 
+/-- Join of two optional window limits: no limit if either
+side has none, otherwise the larger limit. This is the least
+upper bound for `WindowSizeLe`. -/
+def joinWindowSize (a b : Option Nat) : Option Nat :=
+  match a, b with
+  | none, _ => none
+  | _, none => none
+  | some x, some y => some (max x y)
+
+theorem windowSizeLe_join_left (a b : Option Nat) :
+    WindowSizeLe a (joinWindowSize a b) := by
+  cases a with
+  | none => trivial
+  | some x =>
+    cases b with
+    | none => trivial
+    | some y =>
+      show x ≤ max x y
+      exact Nat.le_max_left x y
+
+theorem windowSizeLe_join_right (a b : Option Nat) :
+    WindowSizeLe b (joinWindowSize a b) := by
+  cases a with
+  | none => trivial
+  | some x =>
+    cases b with
+    | none => trivial
+    | some y =>
+      show y ≤ max x y
+      exact Nat.le_max_right x y
+
 /-- Join of two configurations: non-strict, allows an offset
-when either does, caps the window at the larger cap. -/
+when either does, and joins the window limits. -/
 def joinConfig (cfg1 cfg2 : DecoderConfig) : DecoderConfig where
   strict := false
   offsetAllowed := fun ctx => cfg1.offsetAllowed ctx || cfg2.offsetAllowed ctx
-  maxWindowSize := max cfg1.maxWindowSize cfg2.maxWindowSize
+  maxWindowSize := joinWindowSize cfg1.maxWindowSize cfg2.maxWindowSize
 
 theorem le_join_left (cfg1 cfg2 : DecoderConfig) :
     Zstd.DecoderConfigLe cfg1 (joinConfig cfg1 cfg2) := by
   refine ⟨fun h => by simp [joinConfig] at h, fun ctx h => ?_,
-    Nat.le_max_left _ _⟩
+    windowSizeLe_join_left cfg1.maxWindowSize cfg2.maxWindowSize⟩
   simp only [joinConfig]
   rw [h]
   rfl
@@ -1514,7 +1598,7 @@ theorem le_join_left (cfg1 cfg2 : DecoderConfig) :
 theorem le_join_right (cfg1 cfg2 : DecoderConfig) :
     Zstd.DecoderConfigLe cfg2 (joinConfig cfg1 cfg2) := by
   refine ⟨fun h => by simp [joinConfig] at h, fun ctx h => ?_,
-    Nat.le_max_right _ _⟩
+    windowSizeLe_join_right cfg1.maxWindowSize cfg2.maxWindowSize⟩
   simp only [joinConfig]
   rw [h]
   exact Bool.or_true _
