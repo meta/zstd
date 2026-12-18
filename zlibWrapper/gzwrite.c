@@ -120,6 +120,8 @@ local int gz_comp(gz_statep state, int flush) {
                 writ = (int)write(state.state->fd, state.state->x.next, put);
                 if (writ < 0) {
                     gz_error(state, Z_ERRNO, zstrerror());
+                    strm->avail_in = 0;
+                    strm->next_in = state.state->in;
                     return -1;
                 }
                 state.state->x.next += writ;
@@ -137,6 +139,8 @@ local int gz_comp(gz_statep state, int flush) {
         if (ret == Z_STREAM_ERROR) {
             gz_error(state, Z_STREAM_ERROR,
                       "internal error: deflate stream corrupt");
+            strm->avail_in = 0;
+            strm->next_in = state.state->in;
             return -1;
         }
         have -= strm->avail_out;
