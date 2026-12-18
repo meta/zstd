@@ -459,6 +459,76 @@ static size_t FUZ_compressWithPledgedSrcSize(ZSTD_CCtx* cctx,
     return r;
 }
 
+/* A single-segment frame's window is its content size, here 64 or 68 bytes.
+ * The template is a non-last RLE block of 64 'A', then a compressed block
+ * whose only sequence is a 4-byte match at offset 125 into a 64-byte
+ * dictionary. At 68 bytes the dictionary is still available when that block
+ * starts. At 64 the decoder has reached Window_Size and must have dropped
+ * it, so the same match is corruption. */
+static int FUZ_testSmallWindowStreaming(U32 seed, int testNb)
+{
+    /* Unknown content size, a 1 KB window, and a last RLE block of 1024 'B'. */
+    static const BYTE primeFrame[] = {
+        0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0x03, 0x20, 0x00, 'B'
+    };
+    static const BYTE frameTemplate[] = {
+        0x28, 0xb5, 0x2f, 0xfd, 0x20, 64,    /* single segment, content size */
+        0x02, 0x02, 0x00, 'A',               /* non-last RLE block, 64 bytes */
+        0x3c, 0x00, 0x00, 0x00, 0x01, 0x54, 0x00, 0x07, 0x01, 0x80
+    };
+    BYTE dictionary[64];
+    BYTE outputBuffer[1024];
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    int valid;
+    size_t i;
+    CHECK(dctx == NULL, "memory allocation failure");
+    for (i = 0; i < sizeof(dictionary); ++i) dictionary[i] = (BYTE)('a' + i % 26);
+    CHECK_Z( ZSTD_DCtx_loadDictionary_byReference(dctx, dictionary, sizeof(dictionary)) );
+
+    /* Prime the context with the larger buffers. A fresh ring for the corrupt
+     * frame would be exactly 64 bytes, so its extra block would fail for lack
+     * of output space instead of for reaching into the dropped dictionary. */
+    {   ZSTD_inBuffer in = { primeFrame, sizeof(primeFrame), 0 };
+        ZSTD_outBuffer out = { outputBuffer, sizeof(outputBuffer), 0 };
+        CHECK(ZSTD_decompressStream(dctx, &out, &in) != 0 || out.pos != sizeof(outputBuffer),
+              "small window: priming frame");
+    }
+
+    for (valid = 1; valid >= 0; --valid) {
+        BYTE frame[sizeof(frameTemplate)];
+        ZSTD_inBuffer in = { frame, 5, 0 };
+        ZSTD_outBuffer out = { outputBuffer, sizeof(outputBuffer), 0 };
+        size_t r;
+        memcpy(frame, frameTemplate, sizeof(frame));
+        if (valid) {
+            frame[5] = 68;
+            frame[10] = 0x3d;   /* the match block is also the last block */
+        }
+        /* Split the header to avoid the one-shot shortcut, and stop at the
+         * match block: an ending block would also reject the corrupt frame,
+         * but only for its length. */
+        CHECK_Z( ZSTD_decompressStream(dctx, &out, &in) );
+        in.size = 10;
+        CHECK_Z( ZSTD_decompressStream(dctx, &out, &in) );
+        CHECK(out.pos != 64, "small window: first block produced %u bytes", (unsigned)out.pos);
+        in.size = sizeof(frame);
+        r = ZSTD_decompressStream(dctx, &out, &in);
+        if (valid) {
+            CHECK(r != 0 || out.pos != 68 || memcmp(outputBuffer + 64, "defg", 4) != 0,
+                  "small window: dictionary match failed: %s", ZSTD_getErrorName(r));
+        } else {
+            CHECK(ZSTD_getErrorCode(r) != ZSTD_error_corruption_detected,
+                  "small window: dictionary match at Window_Size gave %s, with %u bytes out",
+                  ZSTD_getErrorName(r), (unsigned)out.pos);
+        }
+    }
+    ZSTD_freeDCtx(dctx);
+    return 0;
+_output_error:
+    ZSTD_freeDCtx(dctx);
+    return 1;
+}
+
 static int basicUnitTests(U32 seed, double compressibility, int bigTests)
 {
     size_t const CNBufferSize = COMPRESSIBLE_NOISE_LENGTH;
@@ -1480,6 +1550,10 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
         }
         ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
     }
+    DISPLAYLEVEL(3, "OK \n");
+
+    DISPLAYLEVEL(3, "test%3i : streaming window smaller than 1 KB : ", testNb++);
+    CHECK(FUZ_testSmallWindowStreaming(seed, testNb), "small-window streaming tests failed");
     DISPLAYLEVEL(3, "OK \n");
 
     DISPLAYLEVEL(3, "test%3i : dictionary source size and level : ", testNb++);
