@@ -1002,8 +1002,14 @@ FIO_openDstFile(FIO_ctx_t* fCtx, FIO_prefs_t* const prefs, int dir,
         /* Windows requires opening the file as a "binary" file to avoid
          * mangling. This macro doesn't exist on unix. */
         const int openflags = O_WRONLY|O_CREAT|O_TRUNC|O_BINARY;
-        const int fd = UTIL_openInDir(dir, dstFileName, openflags, (mode_t)mode);
+        int fd;
         FILE* f = NULL;
+        if (dstExists && UTIL_isRegularFileStat(&dstStat) && UTIL_isLinkInDir(dir, dstFileName)) {
+            errno = EACCES;
+            fd = -1;
+        } else {
+            fd = UTIL_openInDir(dir, dstFileName, openflags, (mode_t)mode);
+        }
         if (fd != -1) {
             f = _fdopen(fd, "wb");
         }
@@ -1011,13 +1017,27 @@ FIO_openDstFile(FIO_ctx_t* fCtx, FIO_prefs_t* const prefs, int dir,
         /* A new file is created with O_EXCL, which fails on any symbolic link,
          * even a dangling one : output never goes to the target of a link.
          * An existing file is either a regular file which could not be removed,
-         * or not a regular file (/dev/null, pipe) : it is opened as it is. */
+         * or not a regular file (/dev/null, pipe) : it is opened as it is.
+         * Enforce O_NOFOLLOW when truncating an existing regular file so an
+         * unremovable or raced symlink target is never overwritten. */
         int const dstIsSpecial = dstExists && !UTIL_isRegularFileStat(&dstStat);
-        const int openflags = !dstExists ? O_WRONLY|O_CREAT|O_EXCL
+        int openflags = !dstExists ? O_WRONLY|O_CREAT|O_EXCL
                             : dstIsSpecial ? O_WRONLY
                             : O_WRONLY|O_TRUNC;
-        int fd = UTIL_openInDir(dir, dstFileName, openflags, (mode_t)mode);
+        int fd;
         FILE* f = NULL;
+#ifdef O_NOFOLLOW
+        if (dstExists && !dstIsSpecial)
+            openflags |= O_NOFOLLOW;
+        fd = UTIL_openInDir(dir, dstFileName, openflags, (mode_t)mode);
+#else
+        if (dstExists && !dstIsSpecial && UTIL_isLinkInDir(dir, dstFileName)) {
+            errno = ELOOP;
+            fd = -1;
+        } else {
+            fd = UTIL_openInDir(dir, dstFileName, openflags, (mode_t)mode);
+        }
+#endif
         if (fd != -1 && dstIsSpecial && UTIL_isFdRegularFile(fd)) {
             /* replaced by a regular file since it was checked : don't write into it */
             close(fd);
