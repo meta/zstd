@@ -18,6 +18,29 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+Match offsets larger than `Window_Size`
+---------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frame**: `28b5 2ffd 4000 0403 0220 0061 0800 0062 4500 0000 0154 000a 0004 04`
+
+Once `Window_Size` bytes have been decoded in a frame, all match offsets must
+be less than or equal to `Window_Size`, and any attached dictionary is dropped
+(RFC 8878, sections 3.1.1.4 and 5). The example frame declares a `Window_Size`
+of 1024 bytes, outputs 1025 bytes, and then issues a match with offset 1025.
+
+The reference decompressor up to v1.6.0 only checked that the offset stayed
+within the currently addressable history buffer, so it accepted offsets larger
+than `Window_Size` whenever the output or streaming ring buffer still held
+older bytes.
+
+In newer versions, offsets larger than `Window_Size` are rejected as a
+corruption error once `Window_Size` bytes have been decoded.
+
+
 Huffman weights FSE tables naming symbols beyond the maximum weight
 --------------------------------------------------------------------
 

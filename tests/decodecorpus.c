@@ -760,7 +760,10 @@ generateSequences(U32* seed, frame_t* frame, SeqStore_t* seqStore,
                     repIndex = MIN(2, randomRepIndex + 1);
                 }
             }
-        } while (((!info.useDict) && (offset > (size_t)((BYTE*)srcPtr - (BYTE*)frame->srcStart))) || offset == 0);
+        } while (offset == 0
+                 || ((!info.useDict) && (offset > (size_t)((BYTE*)srcPtr - (BYTE*)frame->srcStart)))
+                 || ((size_t)((BYTE*)srcPtr - (BYTE*)frame->srcStart) >= frame->header.windowSize
+                     && offset > frame->header.windowSize));
 
         {   BYTE* const dictEnd = ZSTD_maybeNullPtrAdd(info.dictContent, info.dictContentSize);
             size_t j;

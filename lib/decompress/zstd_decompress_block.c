@@ -1110,6 +1110,10 @@ typedef struct {
 
     const BYTE* dictEnd;     /* End of the external history, which is [dictEnd - extDictSize, dictEnd) */
     size_t extDictSize;      /* Must not read beyond this size */
+    size_t maxOffset;        /* Maximum valid offset for the current fast phase ((size_t)-1 while dictionary may be active) */
+    size_t windowSize;       /* Frame Window_Size, or (size_t)-1 when unchecked */
+    size_t outStart;         /* Output index where this block begins */
+    U64 decodedSize;         /* Frame bytes decoded before this block */
 
     const BYTE* litPtr;      /* Next literal to read */
     const BYTE* litLimit;    /* The literals are read in bounds if litPtr <= litLimit, with WILDCOPY_OVERLENGTH bytes to spare */
@@ -1246,6 +1250,7 @@ ZSTD_wildcopyNonOverlapping(BYTE* dst, const BYTE* src, size_t copied, size_t le
 FORCE_INLINE_TEMPLATE int ZSTD_maybeExecSequence(
     BYTE* const out, size_t* const outIdxPtr, size_t const outLimit,
     const BYTE* const dictEnd, size_t const extDictSize,
+    size_t const maxOffset,
     const BYTE** const litPtrPtr, const BYTE* const litLimit,
     seq_t const sequence)
 {
@@ -1297,13 +1302,13 @@ FORCE_INLINE_TEMPLATE int ZSTD_maybeExecSequence(
         }
 
         /* Find the match. Invalid offsets are (size_t)-1, see ZSTD_decodeSequence(). */
-        if (UNLIKELY(sequence.offset > outMatchIdx)) {
-            /* The offset reaches before the start of the prefix -> go into extDict.
-             * The offset is not converted until we know it is smaller than extDictSize. */
+        if (UNLIKELY(sequence.offset > outMatchIdx || sequence.offset > maxOffset)) {
+            /* The offset reaches before the start of the prefix -> go into extDict,
+             * or exceeds Window_Size -> decline to ZSTD_execSequenceExact(). */
             size_t const extDictOffset = sequence.offset - outMatchIdx;
             /* Offset too large -> corruption, leave it to ZSTD_execSequenceExact().
              * Also leave extDict matches that cross into the prefix. */
-            if (UNLIKELY(extDictOffset > extDictSize || matchLength > extDictOffset)) {
+            if (UNLIKELY(sequence.offset > maxOffset || extDictOffset > extDictSize || matchLength > extDictOffset)) {
                 return 1;
             }
             matchSrc = dictEnd - extDictOffset;
@@ -1373,6 +1378,7 @@ ZSTD_decompressSequencesLoop_body(ZSTD_DecompressSequencesState* state, int cons
 
     const BYTE* const dictEnd = state->dictEnd;
     size_t const extDictSize = state->extDictSize;
+    size_t const maxOffset = state->maxOffset;
 
     const BYTE* litPtr = state->litPtr;
     const BYTE* const litLimit = state->litLimit;
@@ -1415,7 +1421,7 @@ ZSTD_decompressSequencesLoop_body(ZSTD_DecompressSequencesState* state, int cons
                 queue[(head + depth - 1) & (ZSTD_SEQ_QUEUE_SIZE - 1)] = next;
             }
             if (UNLIKELY(ZSTD_maybeExecSequence(out, &outIdx, outLimit, dictEnd, extDictSize,
-                                                &litPtr, litLimit, sequence))) {
+                                                maxOffset, &litPtr, litLimit, sequence))) {
                 if (depth == 1) {
                     /* The regular loop doesn't need head anywhere else. Reading it here keeps it out of a register. */
                     state->queue[state->head] = sequence;
@@ -1575,6 +1581,7 @@ static void ZSTD_copyMatchExact(BYTE* dst, const BYTE* src, size_t length)
 FORCE_NOINLINE size_t
 ZSTD_execSequenceExact(BYTE* const out, size_t* const outIdxPtr, size_t const outEnd,
                        const BYTE* const dictEnd, size_t const extDictSize,
+                       size_t const windowSize, size_t const outStart, U64 const decodedSize,
                        const BYTE** const litPtrPtr, const BYTE* const litEnd,
                        seq_t const sequence)
 {
@@ -1593,6 +1600,10 @@ ZSTD_execSequenceExact(BYTE* const out, size_t* const outIdxPtr, size_t const ou
     /* Doesn't wrap, because the lengths fit in the output. */
     matchIdx = outIdx + litLength;
     RETURN_ERROR_IF(offset == 0 || (offset > matchIdx && offset - matchIdx > extDictSize), corruption_detected, "invalid offset");
+    if (windowSize != (size_t)-1 && offset > windowSize) {
+        U64 const framePos = decodedSize + (U64)(matchIdx - outStart);
+        RETURN_ERROR_IF(framePos >= (U64)windowSize, corruption_detected, "offset exceeds Window_Size");
+    }
 
     ZSTD_copyExact(out + outIdx, litPtr, litLength);
 
@@ -1622,12 +1633,13 @@ ZSTD_execOneSequence(ZSTD_DecompressSequencesState* state, seq_t const sequence)
     size_t outIdx = state->outIdx;
     if (state->seqsLeft == 1 && outIdx + WILDCOPY_OVERLENGTH <= state->outLimit && state->litPtr <= state->litLimit
         && !ZSTD_maybeExecSequence(state->out, &outIdx, state->outLimit - WILDCOPY_OVERLENGTH, state->dictEnd, state->extDictSize,
-                                   &state->litPtr, state->litLimit, sequence)) {
+                                   state->maxOffset, &state->litPtr, state->litLimit, sequence)) {
         state->outIdx = outIdx;
         RETURN_ERROR_IF(state->litPtr > state->litEnd, corruption_detected, "try to read beyond literal buffer");
     } else {
         size_t const err = ZSTD_execSequenceExact(state->out, &state->outIdx, state->outEnd,
                                                   state->dictEnd, state->extDictSize,
+                                                  state->windowSize, state->outStart, state->decodedSize,
                                                   &state->litPtr, state->litEnd, sequence);
         assert(!ZSTD_FUZZ_CHECKS || !ZSTD_isError(err));
         FORWARD_IF_ERROR(err, "");
@@ -1667,6 +1679,23 @@ ZSTD_runFastPhase(ZSTD_DCtx* dctx, ZSTD_DecompressSequencesState* state, ZSTD_se
     for (;;) {
         int const seqsLeft = state->seqsLeft;
         size_t outLimitNow = state->outEnd;
+
+        if (state->windowSize != (size_t)-1 && state->decodedSize < (U64)state->windowSize) {
+            size_t const rem = state->windowSize - (size_t)state->decodedSize;
+            if (rem < state->outEnd - state->outStart) {
+                size_t const windowCrossIdx = state->outStart + rem;
+                if (state->outIdx < windowCrossIdx) {
+                    outLimitNow = windowCrossIdx;
+                    state->maxOffset = (size_t)-1;
+                } else {
+                    state->maxOffset = state->windowSize;
+                }
+            } else {
+                state->maxOffset = (size_t)-1;
+            }
+        } else {
+            state->maxOffset = state->windowSize;
+        }
 
         ZSTD_moveLiteralTail(dctx, state);
         if (state->litsInDst) {
@@ -1739,6 +1768,12 @@ ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
         /* Address prefixStart through the writable output pointer. */
         state.out = ostart - outStart;
         state.outIdx = outStart;
+        state.outStart = outStart;
+        state.decodedSize = dctx->decodedSize;
+        state.windowSize = (dctx->isFrameDecompression && dctx->fParams.windowSize < (U64)(size_t)-1)
+                         ? (size_t)dctx->fParams.windowSize
+                         : (size_t)-1;
+        state.maxOffset = state.windowSize;
         state.dictEnd = dictEnd;
         state.extDictSize = extDictSize;
         state.litPtr = litPtr;

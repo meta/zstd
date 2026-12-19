@@ -3047,6 +3047,119 @@ static void test_fseTruncatedTableDescription(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+/* Match offsets must not exceed Window_Size once Window_Size bytes have been
+ * decoded, even when older output or dictionary bytes are still in history
+ * (RFC 8878, sections 3.1.1.4 and 5). */
+static void test_offsetExceedsWindowSize(unsigned tnb)
+{
+    /* Window_Size = 1024, 1025 bytes decoded, match offset = 1025 (invalid). */
+    static const BYTE badFrame[] = {
+        0x28, 0xb5, 0x2f, 0xfd, 0x40, 0x00, 0x04, 0x03,
+        0x02, 0x20, 0x00, 0x61,
+        0x08, 0x00, 0x00, 0x62,
+        0x45, 0x00, 0x00, 0x00, 0x01, 0x54, 0x00, 0x0a, 0x00, 0x04, 0x04
+    };
+    /* Same frame with match offset = 1024 == Window_Size (valid control). */
+    static const BYTE goodFrame[] = {
+        0x28, 0xb5, 0x2f, 0xfd, 0x40, 0x00, 0x04, 0x03,
+        0x02, 0x20, 0x00, 0x61,
+        0x08, 0x00, 0x00, 0x62,
+        0x45, 0x00, 0x00, 0x00, 0x01, 0x54, 0x00, 0x0a, 0x00, 0x03, 0x04
+    };
+    /* Window_Size = 1024, 1023 bytes decoded (< Window_Size), match offset = 2000 into dict (valid). */
+    static const BYTE dictActiveFrame[] = {
+        0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00,
+        0xfa, 0x1f, 0x00, 0x61,
+        0x45, 0x00, 0x00, 0x00, 0x01, 0x54, 0x00, 0x0a, 0x00, 0xd3, 0x07
+    };
+    /* Window_Size = 1024, 1024 bytes decoded (== Window_Size, dict dropped), match offset = 1025 (invalid). */
+    static const BYTE dictDroppedFrame[] = {
+        0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00,
+        0x02, 0x20, 0x00, 0x61,
+        0x45, 0x00, 0x00, 0x00, 0x01, 0x54, 0x00, 0x0a, 0x00, 0x04, 0x04
+    };
+    /* Window_Size = 1024, 3073 bytes decoded (wraps streaming ring buffer), match offset = 1025 (invalid). */
+    static const BYTE wrappedBadFrame[] = {
+        0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00,
+        0x02, 0x20, 0x00, 0x61,
+        0x02, 0x20, 0x00, 0x61,
+        0x02, 0x20, 0x00, 0x61,
+        0x08, 0x00, 0x00, 0x62,
+        0x45, 0x00, 0x00, 0x00, 0x01, 0x54, 0x00, 0x0a, 0x00, 0x04, 0x04
+    };
+    BYTE dst[4096];
+    BYTE dict[4096];
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    CHECK(dctx != NULL);
+    memset(dict, 'D', sizeof(dict));
+
+    DISPLAYLEVEL(3, "test%3u : Reject match offsets exceeding Window_Size : ", tnb);
+
+    /* One-shot API */
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress(dst, sizeof(dst), badFrame, sizeof(badFrame))),
+             ZSTD_error_corruption_detected);
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompressDCtx(dctx, dst, sizeof(dst), badFrame, sizeof(badFrame))),
+             ZSTD_error_corruption_detected);
+    CHECK_EQ(ZSTD_decompress(dst, sizeof(dst), goodFrame, sizeof(goodFrame)), 1028);
+    CHECK_EQ(dst[1025], 'a');
+    CHECK_EQ(dst[1026], 'a');
+    CHECK_EQ(dst[1027], 'a');
+
+    /* Streaming API (byte-at-a-time) */
+    {   size_t pos;
+        size_t ret = 1;
+        ZSTD_outBuffer out = { dst, sizeof(dst), 0 };
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        for (pos = 0; pos < sizeof(badFrame) && !ZSTD_isError(ret); ++pos) {
+            ZSTD_inBuffer in = { badFrame + pos, 1, 0 };
+            ret = ZSTD_decompressStream(dctx, &out, &in);
+        }
+        CHECK_EQ(ZSTD_getErrorCode(ret), ZSTD_error_corruption_detected);
+    }
+    {   ZSTD_inBuffer in = { goodFrame, sizeof(goodFrame), 0 };
+        ZSTD_outBuffer out = { dst, sizeof(dst), 0 };
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        CHECK_EQ(ZSTD_decompressStream(dctx, &out, &in), 0);
+        CHECK_EQ(out.pos, 1028);
+    }
+
+    /* Dictionary boundary: active before Window_Size, dropped at Window_Size */
+    CHECK_EQ(ZSTD_decompress_usingDict(dctx, dst, sizeof(dst), dictActiveFrame, sizeof(dictActiveFrame), dict, sizeof(dict)),
+             1026);
+    CHECK_EQ(dst[1023], 'D');
+    CHECK_EQ(dst[1024], 'D');
+    CHECK_EQ(dst[1025], 'D');
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress_usingDict(dctx, dst, sizeof(dst), dictDroppedFrame, sizeof(dictDroppedFrame), dict, sizeof(dict))),
+             ZSTD_error_corruption_detected);
+    {   ZSTD_inBuffer in = { dictActiveFrame, sizeof(dictActiveFrame), 0 };
+        ZSTD_outBuffer out = { dst, sizeof(dst), 0 };
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_DCtx_refPrefix(dctx, dict, sizeof(dict)));
+        CHECK_EQ(ZSTD_decompressStream(dctx, &out, &in), 0);
+        CHECK_EQ(out.pos, 1026);
+    }
+    {   ZSTD_inBuffer in = { dictDroppedFrame, sizeof(dictDroppedFrame), 0 };
+        ZSTD_outBuffer out = { dst, sizeof(dst), 0 };
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_DCtx_refPrefix(dctx, dict, sizeof(dict)));
+        CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompressStream(dctx, &out, &in)),
+                 ZSTD_error_corruption_detected);
+    }
+
+    /* Wrapped streaming ring buffer */
+    CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompress(dst, sizeof(dst), wrappedBadFrame, sizeof(wrappedBadFrame))),
+             ZSTD_error_corruption_detected);
+    {   ZSTD_inBuffer in = { wrappedBadFrame, sizeof(wrappedBadFrame), 0 };
+        ZSTD_outBuffer out = { dst, sizeof(dst), 0 };
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        CHECK_EQ(ZSTD_getErrorCode(ZSTD_decompressStream(dctx, &out, &in)),
+                 ZSTD_error_corruption_detected);
+    }
+
+    ZSTD_freeDCtx(dctx);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 /* Layout of FUZ_mdict_makeDict(): 28-byte header, then 16 bytes of content. */
 #define FUZ_DH_HEADER   28
 #define FUZ_DH_CONTENT  16
@@ -4856,6 +4969,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_fseTableWithOneSymbol(testNb++);
 
     test_fseTruncatedTableDescription(testNb++);
+
+    test_offsetExceedsWindowSize(testNb++);
 
     test_decompressDDictHeader(testNb++);
 
