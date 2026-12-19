@@ -976,7 +976,8 @@ typedef enum {
  *          In order to be re-employed after an error, a state must be reset,
  *          which can be done explicitly (`ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only)`),
  *          or is implied by methods starting a new compression job
- *          (`ZSTD_initCStream()`, `ZSTD_compress2()`, `ZSTD_compressCCtx()`, `ZSTD_compress_usingDict()`, `ZSTD_compress_usingCDict()`).
+ *          (`ZSTD_initCStream()`, `ZSTD_compress2()`, `ZSTD_compressCCtx()`, `ZSTD_compress_usingDict()`, `ZSTD_compress_usingCDict()`),
+ *          (`ZSTD_compressSequences()`, `ZSTD_compressSequencesAndLiterals()`).
  *          The single-shot functions also leave the session clean:
  *          streaming can start a new frame afterwards without an explicit reset.
  */
@@ -1884,6 +1885,8 @@ ZSTDLIB_STATIC_API size_t ZSTD_mergeBlockDelimiters(ZSTD_Sequence* sequences, si
  * Note: Repcodes are, as of now, always re-calculated within this function, ZSTD_Sequence.rep is effectively unused.
  * Dev Note: Once ability to ingest repcodes become available, the explicit block delims mode must respect those repcodes exactly,
  *         and cannot emit an RLE block that disagrees with the repcode history.
+ * Note 2: The streaming session of @cctx is reset first, as with
+ *         ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), and left clean afterwards.
  * @return : final compressed size, or a ZSTD error code.
  */
 ZSTDLIB_STATIC_API size_t
@@ -1911,6 +1914,8 @@ ZSTD_compressSequences(ZSTD_CCtx* cctx,
  * - @decompressedSize must be correct, and correspond to the sum of all Sequences. Any discrepancy will generate an error.
  * - Each block must regenerate at most ZSTD_BLOCKSIZE_MAX bytes, or less with a smaller window or ZSTD_c_maxBlockSize.
  *   A larger block will generate an error.
+ * - The streaming session of @cctx is reset first, as with ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only),
+ *   and left clean afterwards.
  * @return : final compressed size, or a ZSTD error code.
  */
 ZSTDLIB_STATIC_API size_t
