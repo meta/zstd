@@ -608,93 +608,44 @@ theorem Execution.resolveOffset_ne (reps : Execution.Reps)
             · simp only [hc]
               exact pure_ne_impossible _
 
-/-- Dictionary bytes never exceed the total external size. -/
-theorem externalSize_dictSize_le (external : ExternalSize) :
-    external.dictSize <= external.size := by
-  cases external with
-  | dictionary size => exact Nat.le_refl _
-  | window size => exact Nat.zero_le _
-
-/-- The external size of a history never exceeds the number of
-history bytes. -/
-theorem externalSize_size_le (externalHistory : ExternalHistory) :
-    externalHistory.externalSize.size <=
-      externalHistory.bytes.size := by
-  cases externalHistory with
-  | dictionary content =>
-    simp [ExternalHistory.externalSize, ExternalHistory.bytes,
-      ExternalSize.size]
-  | window bytes =>
-    simp [ExternalHistory.externalSize, ExternalHistory.bytes,
-      ExternalSize.size]
-
 theorem Execution.checkOffset_ne (cfg : DecoderConfig)
-    (externalHistory : ExternalHistory)
-    (offset windowSize prefixSize blockStartSize : Nat) :
-    Execution.checkOffset cfg externalHistory offset windowSize
-        prefixSize blockStartSize ≠
-      .error .impossible := by
+    (offset windowSize retainedSize decodedSize : Nat) :
+    Execution.checkOffset cfg offset windowSize
+        retainedSize decodedSize ≠ .error .impossible := by
   unfold Execution.checkOffset
-  by_cases hw : offset <= windowSize
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [hw, hh, ite_true, Bind.bind]
+  by_cases h0 : offset = 0
+  · simp only [h0, Bind.bind]
+    exact error_ne_impossible (by decide)
+  have h0' : (offset == 0) = false := by simp [h0]
+  by_cases h1 : retainedSize < offset
+  · simp [h0', h1, Bind.bind, Except.bind]
+    exact error_ne_impossible (by decide)
+  · by_cases h2 : (cfg.strict && windowSize < offset &&
+        windowSize <= decodedSize) = true
+    · simp [h0', h1, h2, Bind.bind, Except.bind]
       exact error_ne_impossible (by decide)
-    · simp only [hw, hh, ite_true, ite_false]
+    · simp [h0', h1, h2, Bind.bind, Except.bind]
       exact pure_ne_impossible _
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [hw, hh, ite_false, ite_true, Bind.bind]
-      exact error_ne_impossible (by decide)
-    · by_cases hd : prefixSize < windowSize && prefixSize < offset &&
-          offset <= prefixSize + externalHistory.externalSize.dictSize
-      · simp only [hw, hh, hd, ite_false, ite_true]
-        exact pure_ne_impossible _
-      · by_cases ha : (!cfg.offsetAllowed
-            { offset, windowSize, prefixSize, blockStartSize,
-              external := externalHistory.externalSize }) = true
-        · simp only [hw, hh, hd, ha, ite_false, ite_true, Bind.bind]
-          exact error_ne_impossible (by decide)
-        · simp only [hw, hh, hd, ha, ite_false, Bind.bind]
-          exact pure_ne_impossible _
 
-/-- A successful offset check bounds the offset by the prefix
-plus the history bytes (the external size used in the check
-never exceeds that, by `externalSize_size_le`). -/
+/-- A successful offset check bounds the offset by the retained
+history, in both modes. -/
 theorem Execution.checkOffset_ok_le {cfg : DecoderConfig}
-    {externalHistory : ExternalHistory}
-    {offset windowSize prefixSize blockStartSize : Nat}
-    (h : Execution.checkOffset cfg externalHistory offset windowSize
-      prefixSize blockStartSize = .ok ()) :
-    offset <= prefixSize + externalHistory.bytes.size := by
-  have hdle := externalSize_dictSize_le externalHistory.externalSize
-  have hsize := externalSize_size_le externalHistory
-  by_cases hw : offset <= windowSize
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [Execution.checkOffset, hw, hh] at h
-      cases h
-    · omega
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [Execution.checkOffset, hw, hh] at h
-      cases h
-    · by_cases hd : prefixSize < windowSize && prefixSize < offset &&
-          offset <= prefixSize + externalHistory.externalSize.dictSize
-      · simp only [Bool.and_eq_true, decide_eq_true_eq] at hd
-        omega
-      · omega
+    {offset windowSize retainedSize decodedSize : Nat}
+    (h : Execution.checkOffset cfg offset windowSize
+      retainedSize decodedSize = .ok ()) :
+    offset ≤ retainedSize :=
+  (Execution.checkOffset_ok_iff.mp h).2.1
 
 /-- Literal byte at `litPos + i` is present when the sequence's
 literals fit in the literals section. -/
 theorem Monotonicity.execStep_ne {cfg : DecoderConfig}
-    {windowSize blockMax : Nat} {externalHistory : ExternalHistory}
-    {prefixHistory literals : ByteArray}
+    {windowSize blockMax : Nat} {history : History}
+    {literals : ByteArray}
     {seq : Sequences.Sequence}
     {st : Array UInt8 × Nat × Execution.Reps}
     (hst : st.2.1 ≤ literals.size) :
-    Monotonicity.execStep cfg windowSize blockMax externalHistory
-        prefixHistory literals seq st ≠ .error .impossible := by
+    Monotonicity.execStep cfg windowSize blockMax history
+        literals seq st ≠ .error .impossible := by
   intro h
   obtain ⟨output, litPos, reps⟩ := st
   simp only [Monotonicity.execStep] at h
@@ -710,99 +661,39 @@ theorem Monotonicity.execStep_ne {cfg : DecoderConfig}
     · exact Execution.resolveOffset_ne reps seq.literalLength
         seq.offsetValue hsub
     · obtain ⟨offset, reps'⟩ := p
-      by_cases hoff : offset = 0
-      · subst hoff
-        simp [throw_eq_error, Bind.bind, Except.bind] at h
-      · rw [ite_eq_right (by
-          have hoffb : (offset == 0) = false := by simp [hoff]
-          simp [hoffb] : ¬ ((offset == 0) = true))] at h
-        rcases bind_error_impossible_cases h with hsub |
+      rcases bind_error_impossible_cases h with hsub |
           ⟨u, hcheck, h⟩
-        · exact (Execution.checkOffset_ne _ _ _ _ _ _) hsub
-        · -- The match loop: the checked offset always finds a byte.
-          have hpos : 0 < offset := Nat.pos_of_ne_zero hoff
+      · exact (Execution.checkOffset_ne _ _ _ _ _) hsub
+      · -- The match loop: the checked offset always finds a byte.
+          have hpos : 0 < offset := Nat.pos_of_ne_zero
+            (Execution.checkOffset_ok_iff.mp hcheck).1
           have hle := Execution.checkOffset_ok_le hcheck
-          have hbound : offset ≤ externalHistory.bytes.size +
-              prefixHistory.size + (output ++ (literals.extract litPos (litPos + seq.literalLength)).data).size := by
-            have hsize := externalSize_size_le externalHistory
-            omega
+          have hbound : offset ≤ history.size +
+              (output ++ (literals.extract litPos (litPos + seq.literalLength)).data).size := hle
           have hne : (forIn [:seq.matchLength] (output ++ (literals.extract litPos (litPos + seq.literalLength)).data)
-              (fun _ cur => match
-                (if offset ≤ cur.size then cur[cur.size - offset]?
-                else if offset ≤ cur.size + prefixHistory.size then
-                  prefixHistory.data[prefixHistory.size -
-                    (offset - cur.size)]?
-                else externalHistory.bytes.data[
-                  externalHistory.bytes.size -
-                    (offset - cur.size - prefixHistory.size)]?) with
+              (fun _ cur => match Execution.matchByte? history cur offset with
                 | some byte => pure (ForInStep.yield (cur.push byte))
                 | _ => (throw DecodeError.impossible :
                     DecodeResult (ForInStep (Array UInt8))))) ≠
                 .error .impossible := by
             rw [Std.Legacy.Range.forIn_eq_forIn_range']
             obtain ⟨hne, -⟩ := forIn_preserves_ne
-              (P := fun _ cur => offset ≤
-                externalHistory.bytes.size + prefixHistory.size +
-                  cur.size)
+              (P := fun _ cur => offset ≤ history.size + cur.size)
               (step := fun _ cur => match
-                (if offset ≤ cur.size then cur[cur.size - offset]?
-                else if offset ≤ cur.size + prefixHistory.size then
-                  prefixHistory.data[prefixHistory.size -
-                    (offset - cur.size)]?
-                else externalHistory.bytes.data[
-                  externalHistory.bytes.size -
-                    (offset - cur.size - prefixHistory.size)]?) with
+                Execution.matchByte? history cur offset with
                 | some byte => pure (ForInStep.yield (cur.push byte))
                 | _ => (throw DecodeError.impossible :
                     DecodeResult (ForInStep (Array UInt8))))
               (by
                 intro i as cur hP
                 refine ⟨?_, ?_, ?_⟩
-                · cases hget : (if offset ≤ cur.size then
-                      cur[cur.size - offset]?
-                    else if offset ≤ cur.size +
-                        prefixHistory.size then
-                      prefixHistory.data[prefixHistory.size -
-                        (offset - cur.size)]?
-                    else externalHistory.bytes.data[
-                      externalHistory.bytes.size -
-                        (offset - cur.size -
-                          prefixHistory.size)]?) with
+                · cases hget : Execution.matchByte? history cur offset with
                   | some byte => exact pure_ne_impossible _
                   | none =>
-                    exfalso
-                    by_cases hb1 : offset ≤ cur.size
-                    · rw [if_pos hb1] at hget
-                      have hnone :=
-                        Array.getElem?_eq_none_iff.mp hget
-                      omega
-                    · by_cases hb2 : offset ≤ cur.size +
-                          prefixHistory.size
-                      · rw [if_neg hb1, if_pos hb2] at hget
-                        have hnone :=
-                          Array.getElem?_eq_none_iff.mp hget
-                        have hsz : prefixHistory.data.size =
-                            prefixHistory.size := rfl
-                        omega
-                      · rw [if_neg hb1, if_neg hb2] at hget
-                        have hnone :=
-                          Array.getElem?_eq_none_iff.mp hget
-                        have hsz : externalHistory.bytes.data.size =
-                            externalHistory.bytes.size := rfl
-                        have hsz2 : prefixHistory.data.size =
-                            prefixHistory.size := rfl
-                        omega
+                    exact absurd hget
+                      (Execution.matchByte?_ne_none hpos hP)
                 · intro b' hb'
-                  cases hget : (if offset ≤ cur.size then
-                      cur[cur.size - offset]?
-                    else if offset ≤ cur.size +
-                        prefixHistory.size then
-                      prefixHistory.data[prefixHistory.size -
-                        (offset - cur.size)]?
-                    else externalHistory.bytes.data[
-                      externalHistory.bytes.size -
-                        (offset - cur.size -
-                          prefixHistory.size)]?) with
+                  cases hget : Execution.matchByte? history cur offset with
                   | some byte =>
                     simp only [hget, Except.pure_ok] at hb'
                     injection hb' with hb'
@@ -814,16 +705,7 @@ theorem Monotonicity.execStep_ne {cfg : DecoderConfig}
                     rw [hget] at hb'
                     cases hb'
                 · intro b' hb'
-                  cases hget : (if offset ≤ cur.size then
-                      cur[cur.size - offset]?
-                    else if offset ≤ cur.size +
-                        prefixHistory.size then
-                      prefixHistory.data[prefixHistory.size -
-                        (offset - cur.size)]?
-                    else externalHistory.bytes.data[
-                      externalHistory.bytes.size -
-                        (offset - cur.size -
-                          prefixHistory.size)]?) with
+                  cases hget : Execution.matchByte? history cur offset with
                   | some byte =>
                     simp only [hget, Except.pure_ok] at hb'
                     cases hb'
@@ -845,12 +727,12 @@ theorem Monotonicity.execStep_ne {cfg : DecoderConfig}
 /-- A successful sequence step keeps the consumed literals within
 the literals section. -/
 theorem Monotonicity.execStep_yield_litPos {cfg : DecoderConfig}
-    {windowSize blockMax : Nat} {externalHistory : ExternalHistory}
-    {prefixHistory literals : ByteArray}
+    {windowSize blockMax : Nat} {history : History}
+    {literals : ByteArray}
     {seq : Sequences.Sequence}
     {st st' : Array UInt8 × Nat × Execution.Reps}
-    (h : Monotonicity.execStep cfg windowSize blockMax externalHistory
-      prefixHistory literals seq st = .ok (.yield st')) :
+    (h : Monotonicity.execStep cfg windowSize blockMax history
+      literals seq st = .ok (.yield st')) :
     st'.2.1 ≤ literals.size := by
   obtain ⟨output, litPos, reps⟩ := st
   simp only [Monotonicity.execStep] at h
@@ -865,35 +747,29 @@ theorem Monotonicity.execStep_yield_litPos {cfg : DecoderConfig}
     rw [if_neg hlit2] at h
     obtain ⟨p, -, h⟩ := bind_ok_cases h
     obtain ⟨offset, reps'⟩ := p
-    by_cases hoff : offset = 0
-    · subst hoff
-      simp [throw_eq_error, Bind.bind, Except.bind] at h
-    · rw [ite_eq_right (by
-          have hoffb : (offset == 0) = false := by simp [hoff]
-          simp [hoffb] : ¬ ((offset == 0) = true))] at h
-      obtain ⟨u, -, h⟩ := bind_ok_cases h
-      by_cases hmatch : (output ++ (literals.extract litPos
-            (litPos + seq.literalLength)).data).size +
-          seq.matchLength > blockMax
-      · rw [if_pos hmatch] at h
-        cases h
-      rw [if_neg hmatch] at h
-      obtain ⟨output'', -, h⟩ := bind_ok_cases h
-      obtain ⟨output2, litPos2, reps2⟩ := st'
-      simp only [Except.pure_ok] at h
-      injection h with h
-      obtain ⟨rfl, rfl, rfl⟩ := h
-      exact hfit
+    obtain ⟨u, -, h⟩ := bind_ok_cases h
+    by_cases hmatch : (output ++ (literals.extract litPos
+          (litPos + seq.literalLength)).data).size +
+        seq.matchLength > blockMax
+    · rw [if_pos hmatch] at h
+      cases h
+    rw [if_neg hmatch] at h
+    obtain ⟨output'', -, h⟩ := bind_ok_cases h
+    obtain ⟨output2, litPos2, reps2⟩ := st'
+    simp only [Except.pure_ok] at h
+    injection h with h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    exact hfit
 
 /-- A successful sequence step always yields (never finishes). -/
 theorem Monotonicity.execStep_ok_yield {cfg : DecoderConfig}
-    {windowSize blockMax : Nat} {externalHistory : ExternalHistory}
-    {prefixHistory literals : ByteArray}
+    {windowSize blockMax : Nat} {history : History}
+    {literals : ByteArray}
     {seq : Sequences.Sequence}
     {st : Array UInt8 × Nat × Execution.Reps}
     {out : ForInStep (Array UInt8 × Nat × Execution.Reps)}
-    (h : Monotonicity.execStep cfg windowSize blockMax externalHistory
-      prefixHistory literals seq st = .ok out) :
+    (h : Monotonicity.execStep cfg windowSize blockMax history
+      literals seq st = .ok out) :
     ∃ st', out = .yield st' := by
   obtain ⟨output, litPos, reps⟩ := st
   simp only [Monotonicity.execStep] at h
@@ -907,45 +783,39 @@ theorem Monotonicity.execStep_ok_yield {cfg : DecoderConfig}
     rw [if_neg hlit2] at h
     obtain ⟨p, -, h⟩ := bind_ok_cases h
     obtain ⟨offset, reps'⟩ := p
-    by_cases hoff : offset = 0
-    · subst hoff
-      simp [throw_eq_error, Bind.bind, Except.bind] at h
-    · rw [ite_eq_right (by
-          have hoffb : (offset == 0) = false := by simp [hoff]
-          simp [hoffb] : ¬ ((offset == 0) = true))] at h
-      obtain ⟨u, -, h⟩ := bind_ok_cases h
-      by_cases hmatch : (output ++ (literals.extract litPos
-            (litPos + seq.literalLength)).data).size +
-          seq.matchLength > blockMax
-      · rw [if_pos hmatch] at h
-        cases h
-      rw [if_neg hmatch] at h
-      obtain ⟨output'', -, h⟩ := bind_ok_cases h
-      simp only [Except.pure_ok] at h
+    obtain ⟨u, -, h⟩ := bind_ok_cases h
+    by_cases hmatch : (output ++ (literals.extract litPos
+          (litPos + seq.literalLength)).data).size +
+        seq.matchLength > blockMax
+    · rw [if_pos hmatch] at h
       cases h
-      exact ⟨_, rfl⟩
+    rw [if_neg hmatch] at h
+    obtain ⟨output'', -, h⟩ := bind_ok_cases h
+    simp only [Except.pure_ok] at h
+    cases h
+    exact ⟨_, rfl⟩
 
 theorem Execution.executeSequences_ne {cfg : DecoderConfig}
-    {windowSize blockMax : Nat} {externalHistory : ExternalHistory}
-    {prefixHistory literals : ByteArray}
+    {windowSize blockMax : Nat} {history : History}
+    {literals : ByteArray}
     {seqs : Array Sequences.Sequence} {reps : Execution.Reps} :
-    Execution.executeSequences cfg windowSize blockMax externalHistory
-        prefixHistory literals seqs reps ≠ .error .impossible := by
+    Execution.executeSequences cfg windowSize blockMax history
+        literals seqs reps ≠ .error .impossible := by
   rw [Monotonicity.executeSequences_eq]
   apply bind_ne_impossible_of_ok
   · -- The sequence loop, with the literals-consumed invariant.
     have hmain : (forIn seqs (#[], 0, reps)
         (fun seq st => Monotonicity.execStep cfg windowSize blockMax
-          externalHistory prefixHistory literals seq st)) ≠
+          history literals seq st)) ≠
           .error .impossible ∧
         ∀ final, (forIn seqs (#[], 0, reps)
         (fun seq st => Monotonicity.execStep cfg windowSize blockMax
-          externalHistory prefixHistory literals seq st)) =
+          history literals seq st)) =
           .ok final → final.2.1 ≤ literals.size := by
       have h := forIn_preserves_ne
         (P := fun _ st => st.2.1 ≤ literals.size)
         (step := fun seq st => Monotonicity.execStep cfg windowSize
-          blockMax externalHistory prefixHistory literals seq st)
+          blockMax history literals seq st)
         (xs := seqs.toList)
         (by
           intro seq as st hP
@@ -961,7 +831,7 @@ theorem Execution.executeSequences_ne {cfg : DecoderConfig}
           (#[], 0, reps)) (by simp)
       have h' : (forIn seqs.toList (#[], 0, reps)
           (fun seq st => Monotonicity.execStep cfg windowSize blockMax
-            externalHistory prefixHistory literals seq st)) ≠
+            history literals seq st)) ≠
             .error .impossible ∧ _ := h
       rw [Array.forIn_toList] at h'
       exact h'
@@ -6925,8 +6795,8 @@ theorem Block.decodeCompressedBlock_ne (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (content : ByteArray) :
-    Block.decodeCompressedBlock ctx output content ≠
+    (history : History) (content : ByteArray) :
+    Block.decodeCompressedBlock ctx history content ≠
       .error .impossible := by
   intro h
   simp only [Block.decodeCompressedBlock] at h
@@ -6947,9 +6817,9 @@ theorem Block.decodeCompressedBlock_ok (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (content : ByteArray)
+    (history : History) (content : ByteArray)
     {blockOut : Array UInt8} {ctx' : Block.Ctx}
-    (h : Block.decodeCompressedBlock ctx output content =
+    (h : Block.decodeCompressedBlock ctx history content =
       .ok (blockOut, ctx')) :
     (∀ t, ctx'.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
@@ -7115,9 +6985,9 @@ theorem Block.executeBlock_ne (blockMax : Nat) (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (parsed : Block.Parsed)
+    (history : History) (parsed : Block.Parsed)
     (hrle : parsed.blockType = .rle → ∃ b, parsed.content = ⟨#[b]⟩) :
-    Block.executeBlock blockMax ctx output parsed ≠
+    Block.executeBlock blockMax ctx history parsed ≠
       .error .impossible := by
   intro h
   cases hbt : parsed.blockType with
@@ -7147,8 +7017,8 @@ theorem Block.decodeBlock_ne (blockMax : Nat) (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (cursor : Bits.Cursor) :
-    Block.decodeBlock blockMax ctx output cursor ≠
+    (history : History) (cursor : Bits.Cursor) :
+    Block.decodeBlock blockMax ctx history cursor ≠
       .error .impossible := by
   intro h
   simp only [Block.decodeBlock] at h
@@ -7156,7 +7026,8 @@ theorem Block.decodeBlock_ne (blockMax : Nat) (ctx : Block.Ctx)
   · exact Block.parseBlock_ne blockMax cursor hsub
   · obtain ⟨parsed, cursor1⟩ := pc
     rcases bind_error_impossible_cases h with hsub | ⟨bo, hexec, h⟩
-    · exact Block.executeBlock_ne blockMax ctx hctx hseq output parsed
+    · exact Block.executeBlock_ne blockMax ctx hctx hseq history
+        parsed
         (Block.parseBlock_ok blockMax cursor hparse).2.2.2 hsub
     · cases h
 
@@ -7170,10 +7041,10 @@ theorem Block.decodeBlock_ok (blockMax : Nat) (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (cursor : Bits.Cursor)
+    (history : History) (cursor : Bits.Cursor)
     {isLast : Bool} {blockOutput : Array UInt8}
     {cursor' : Bits.Cursor} {ctx' : Block.Ctx}
-    (h : Block.decodeBlock blockMax ctx output cursor =
+    (h : Block.decodeBlock blockMax ctx history cursor =
       .ok (isLast, blockOutput, cursor', ctx')) :
     (∀ t, ctx'.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
@@ -7664,7 +7535,8 @@ advances the cursor by at least one block header, and stays
 within the input. The state invariant counts input bytes against
 blocks decoded: every block consumes at least its 3-byte header,
 so `size + 1` iterations can only end through a `.done`. -/
-theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
+theorem Frame.decodeBlocks_final (blockMax : Nat)
+    (dictContent : ByteArray) (ctx : Block.Ctx)
     (hctx : ∀ t, ctx.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
       ∀ i < t.entries.size,
@@ -7672,11 +7544,11 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
     (output : Array UInt8) (cursor : Bits.Cursor) :
-    Frame.decodeBlocks blockMax ctx output cursor ≠
+    Frame.decodeBlocks blockMax dictContent ctx output cursor ≠
         .error .impossible ∧
       ∀ (produced : Array UInt8) (cursor' : Bits.Cursor)
         (ctx' : Block.Ctx),
-        Frame.decodeBlocks blockMax ctx output cursor =
+        Frame.decodeBlocks blockMax dictContent ctx output cursor =
             .ok (produced, cursor', ctx') →
           (∀ t, ctx'.huffmanTable = some t →
             t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
@@ -7713,7 +7585,7 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
       (∀ out c' x', st.1 = some (out, c', x') →
         x' = st.2.1 ∧ c' = st.2.2.2 ∧ out = st.2.2.1 ∧
         cursor.pos + 3 ≤ c'.pos ∧ c'.pos ≤ cursor.bytes.size))
-    (step := fun _ st => Monotonicity.blockStep blockMax st)
+    (step := fun _ st => Monotonicity.blockStep blockMax dictContent st)
     (by
       intro a as st hP
       obtain ⟨hfact, hseqSt, hbytes, hmono, hcount, hbound, hne0,
@@ -7732,7 +7604,7 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
         rcases bind_error_impossible_cases h with
           hsub | ⟨p, hdec, h⟩
         · exact Block.decodeBlock_ne blockMax st.2.1 hfact hseqSt
-            ⟨st.2.2.1⟩ st.2.2.2 hsub
+            _ st.2.2.2 hsub
         · obtain ⟨isLast, blockOutput, cursor', ctx'⟩ := p
           by_cases hlast : isLast = true
           · rw [ite_eq_left hlast] at h
@@ -7744,7 +7616,7 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
         rcases bind_ok_cases hb with ⟨p, hdec, h⟩
         obtain ⟨isLast, blockOutput, cursor', ctx'⟩ := p
         have hdecOk := Block.decodeBlock_ok blockMax st.2.1 hfact
-          hseqSt ⟨st.2.2.1⟩ st.2.2.2 hdec
+          hseqSt _ st.2.2.2 hdec
         obtain ⟨hfact', hseq', hbytes', hpos3, hposle⟩ := hdecOk
         by_cases hlast : isLast = true
         · rw [ite_eq_left hlast] at h
@@ -7762,7 +7634,7 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
         rcases bind_ok_cases hb with ⟨p, hdec, h⟩
         obtain ⟨isLast, blockOutput, cursor', ctx'⟩ := p
         have hdecOk := Block.decodeBlock_ok blockMax st.2.1 hfact
-          hseqSt ⟨st.2.2.1⟩ st.2.2.2 hdec
+          hseqSt _ st.2.2.2 hdec
         obtain ⟨hfact', hseq', hbytes', hpos3, hposle⟩ := hdecOk
         by_cases hlast : isLast = true
         · rw [ite_eq_left hlast] at h
@@ -7828,7 +7700,8 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
       exact ⟨by rw [hx]; exact hfact, by rw [hx]; exact hseqF,
         by rw [hc]; exact hbytes, hge, hle⟩
 
-theorem Frame.decodeBlocks_ne (blockMax : Nat) (ctx : Block.Ctx)
+theorem Frame.decodeBlocks_ne (blockMax : Nat) (dictContent : ByteArray)
+    (ctx : Block.Ctx)
     (hctx : ∀ t, ctx.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
       ∀ i < t.entries.size,
@@ -7836,16 +7709,17 @@ theorem Frame.decodeBlocks_ne (blockMax : Nat) (ctx : Block.Ctx)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
     (output : Array UInt8) (cursor : Bits.Cursor) :
-    Frame.decodeBlocks blockMax ctx output cursor ≠
+    Frame.decodeBlocks blockMax dictContent ctx output cursor ≠
       .error .impossible :=
-  (Frame.decodeBlocks_final blockMax ctx hctx hseq output
+  (Frame.decodeBlocks_final blockMax dictContent ctx hctx hseq output
     cursor).1
 
 /-- Facts about a successful block loop: the carried context's
 Huffman table stays well-formed, the cursor keeps the same bytes,
 advances by at least one block header, and stays within the
 input. -/
-theorem Frame.decodeBlocks_ok (blockMax : Nat) (ctx : Block.Ctx)
+theorem Frame.decodeBlocks_ok (blockMax : Nat) (dictContent : ByteArray)
+    (ctx : Block.Ctx)
     (hctx : ∀ t, ctx.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
       ∀ i < t.entries.size,
@@ -7855,7 +7729,7 @@ theorem Frame.decodeBlocks_ok (blockMax : Nat) (ctx : Block.Ctx)
     (output : Array UInt8) (cursor : Bits.Cursor)
     {produced : Array UInt8} {cursor' : Bits.Cursor}
     {ctx' : Block.Ctx}
-    (h : Frame.decodeBlocks blockMax ctx output cursor =
+    (h : Frame.decodeBlocks blockMax dictContent ctx output cursor =
       .ok (produced, cursor', ctx')) :
     (∀ t, ctx'.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
@@ -7866,7 +7740,7 @@ theorem Frame.decodeBlocks_ok (blockMax : Nat) (ctx : Block.Ctx)
       cursor'.bytes = cursor.bytes ∧
       cursor.pos + 3 ≤ cursor'.pos ∧
       cursor'.pos ≤ cursor.bytes.size :=
-  (Frame.decodeBlocks_final blockMax ctx hctx hseq output
+  (Frame.decodeBlocks_final blockMax dictContent ctx hctx hseq output
     cursor).2 produced cursor' ctx' h
 
 theorem Frame.decodeFrameAfterMagic_ne (cfg : DecoderConfig)
@@ -7897,7 +7771,7 @@ theorem Frame.decodeFrameAfterMagic_ne (cfg : DecoderConfig)
           (hw.2.2 i hi).1⟩
       rcases bind_error_impossible_cases h with
         hsub | ⟨po, hsub, h⟩
-      · exact Frame.decodeBlocks_ne _ _ hctx0 (dict.wellFormed).2 _ _ hsub
+      · exact Frame.decodeBlocks_ne _ _ _ hctx0 (dict.wellFormed).2 _ _ hsub
       · obtain ⟨out, cursor3, ctx3⟩ := po
         dsimp only at h
         cases hfc : header.frameContentSize with
@@ -7979,7 +7853,7 @@ theorem Frame.decodeFrameAfterMagic_ok (cfg : DecoderConfig)
     rcases bind_ok_cases h with ⟨po, hb, h⟩
     obtain ⟨out, cursor3, ctx3⟩ := po
     obtain ⟨-, -, hby3, hpos3, hle3⟩ := Frame.decodeBlocks_ok
-      (min header.windowSize Block.maxBlockSize)
+      (min header.windowSize Block.maxBlockSize) dict.content
       (Block.initialCtx cfg header.windowSize dict)
       hctx0 (dict.wellFormed).2 #[] cursor2 hb
     have hsize3 : cursor3.bytes.size = cursor.bytes.size :=

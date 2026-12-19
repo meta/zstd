@@ -1950,9 +1950,10 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
 
         /* If we could potentially have long offsets, or we might want to use the prefetch decoder,
          * compute information about the share of long offsets, and the maximum nbAdditionalBits.
+         * Long offsets are > (1<<23), so the share test needs that much history.
          * NOTE: could probably use a larger nbSeq limit
          */
-        if (isLongOffset || (!usePrefetchDecoder && (totalHistorySize > (1u << 24)) && (nbSeq > 8))) {
+        if (isLongOffset || (!usePrefetchDecoder && (totalHistorySize > (1u << 23)) && (nbSeq > 8))) {
             ZSTD_OffsetInfo const info = ZSTD_getOffsetInfo(dctx->OFTptr, nbSeq);
             if (isLongOffset && info.maxNbAdditionalBits <= STREAM_ACCUMULATOR_MIN) {
                 /* If isLongOffset, but the maximum number of additional bits that we see in our table is small
@@ -1977,9 +1978,36 @@ ZSTD_decompressBlock_internal(ZSTD_DCtx* dctx,
 }
 
 
+void ZSTD_clipHistory(ZSTD_DCtx* dctx, const void* outputEnd, U64 decodedSize)
+{
+    /* The whole dictionary is valid while any of it is in the window.
+     * At zero output the header may not have been read yet. */
+    if (!dctx->isFrameDecompression || decodedSize == 0
+            || decodedSize < dctx->fParams.windowSize)
+        return;
+
+    /* The external segment and prefix share the window. After a wrap
+     * the extDict can alias the destination, so retaining more could
+     * let corrupt offsets read bytes that output overwrote. Keep the
+     * window in U64 until the prefix shows it fits in a size_t. */
+    {   U64 const windowSize = dctx->fParams.windowSize;
+        size_t const prefixSize = ZSTD_segmentSize(outputEnd, dctx->prefixStart);
+        if ((U64)prefixSize >= windowSize) {
+            dctx->prefixStart = dctx->prefixStart == NULL ? NULL
+                : (const char*)dctx->prefixStart + (prefixSize - (size_t)windowSize);
+            dctx->extDictSize = 0;
+        } else {
+            U64 const maxExtDictSize = windowSize - (U64)prefixSize;
+            dctx->extDictSize = (size_t)MIN((U64)dctx->extDictSize, maxExtDictSize);
+        }
+    }
+}
+
+
 void ZSTD_checkContinuity(ZSTD_DCtx* dctx, const void* dst, size_t dstSize)
 {
-    if (dst != dctx->previousDstEnd && dstSize > 0) {   /* not contiguous */
+    /* No room means no new segment, and dst can be NULL. */
+    if (dstSize != 0 && dst != dctx->previousDstEnd) {   /* not contiguous */
         /* The old prefix becomes the extDict. */
         size_t const prefixSize = ZSTD_segmentSize(dctx->previousDstEnd, dctx->prefixStart);
         dctx->dictEnd = dctx->previousDstEnd;
@@ -1987,18 +2015,8 @@ void ZSTD_checkContinuity(ZSTD_DCtx* dctx, const void* dst, size_t dstSize)
         dctx->prefixStart = dst;
         dctx->previousDstEnd = dst;
     }
-    /* The external dictionary and current prefix share the frame window.
-     * After a wrap the extDict can alias dst, so the prefix or in-dst literals overwrite it.
-     * Retaining a full extDictSize could let corrupt offsets read those overwritten bytes.
-     * decodedSize > 0 ensures the frame header has initialized windowSize.
-     * Only kicks in after decoding windowSize bytes because the entire dictionary is
-     * valid as long as a single byte of the dictionary is in the window.
-     */
-    if (dstSize > 0 && dctx->isFrameDecompression && dctx->decodedSize > 0 && dctx->decodedSize >= dctx->fParams.windowSize) {
-        size_t const prefixSize = ZSTD_segmentSize(dctx->previousDstEnd, dctx->prefixStart);
-        U64 const maxExtDictSize = prefixSize < dctx->fParams.windowSize ? dctx->fParams.windowSize - prefixSize : 0;
-        dctx->extDictSize = (size_t)MIN((U64)dctx->extDictSize, maxExtDictSize);
-    }
+    /* Clip after any segment change. */
+    ZSTD_clipHistory(dctx, dctx->previousDstEnd, dctx->decodedSize);
 }
 
 

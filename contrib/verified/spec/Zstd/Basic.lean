@@ -197,17 +197,18 @@ inductive DecodeError where
   /-- A resolved match offset is 0 (derived from
   RFC 8878 §3.1.1.4). -/
   | offsetZero
-  /-- A match offset reaches beyond the addressable history
-  (dictionary plus decoded output); offsets into decoded data
+  /-- A match offset reaches beyond the retained history
+  plus what the block itself has produced; offsets into decoded data
   must be no larger than `Window_Size` (RFC 8878 §3.1.1.4 says
   smaller than `Window_Size`; equality is upstream v0.4.8
   entry 0.4.6). -/
   | offsetTooLarge
   /-- A match offset is beyond `Window_Size` but within the
-  addressable history, and the configuration's `offsetAllowed`
-  policy rejects it. This band is a deliberate divergence from
-  RFC 8878 §§3.1.1.4, 5, taken from the optimized decoder's
-  behavior. -/
+  retained history, and strict mode rejects it because at
+  least a window of bytes already precede the match
+  (RFC 8878 §§3.1.1.4, 5). Below a window the dictionary
+  exemption applies instead, and non-strict mode never raises
+  this error at all. -/
   | offsetBeyondWindow
   /-- A sequence's `literals_length` overruns the decoded
   literals of its block (RFC 8878 §3.1.1.4). -/
@@ -220,111 +221,6 @@ inductive DecodeError where
 
 /-- Outcome of a decoding step. -/
 abbrev DecodeResult (α : Type) := Except DecodeError α
-
-/-- History immediately before the current prefix, in
-chronological order. The two kinds obey different offset bounds:
-dictionary content is exempt from the window limit while the
-dictionary is active, while round-buffer history (older decoded
-output held outside the current segment) obeys the normal window
-limit. -/
-inductive ExternalHistory where
-  /-- Dictionary content preceding the frame's output. -/
-  | dictionary (content : ByteArray)
-  /-- Older decoded output preceding the current segment, as held
-  in a streaming decoder's round buffer. -/
-  | window (bytes : ByteArray)
-  deriving DecidableEq
-
-instance : Inhabited ExternalHistory := ⟨.window ⟨#[]⟩⟩
-
-/-- The bytes of an external history, whichever kind it is. -/
-def ExternalHistory.bytes : ExternalHistory → ByteArray
-  | .dictionary content => content
-  | .window bytes => bytes
-
-/-- Size of the external history before the prefix, tagged by
-kind. This mirrors `ExternalHistory` (which carries the
-bytes themselves); `OffsetContext` only needs the size, but keeps
-the tag so dictionary and round-buffer history cannot both be
-present at once. Dictionary history stays tagged `dictionary`
-even past the point where the format drops it (RFC 8878 §5;
-upstream v0.4.8 entry 0.4.6): whether matches into a dropped
-dictionary are allowed is the `offsetAllowed` policy's
-decision, not the tag's. -/
-inductive ExternalSize where
-  /-- Dictionary content before the prefix. -/
-  | dictionary (size : Nat)
-  /-- Round-buffer history before the prefix: older decoded
-  output held outside the current segment. -/
-  | window (size : Nat)
-  deriving Repr, DecidableEq
-
-instance : Inhabited ExternalSize := ⟨.window 0⟩
-
-/-- Total external bytes, whichever kind they are. -/
-def ExternalSize.size : ExternalSize → Nat
-  | .dictionary size => size
-  | .window size => size
-
-/-- Dictionary bytes in an external history (0 for round-buffer
-history). -/
-def ExternalSize.dictSize : ExternalSize → Nat
-  | .dictionary size => size
-  | .window _ => 0
-
-/-- The size of an external history, tagged by kind: a pure
-conversion, with no policy in it. Whether dictionary content
-still counts at a given prefix — it is dropped once the prefix
-reaches `Window_Size` — is decided where the offset is checked,
-in `Execution.checkOffset`. -/
-def ExternalHistory.externalSize (history : ExternalHistory) :
-    ExternalSize :=
-  match history with
-  | .dictionary content => .dictionary content.size
-  | .window bytes => .window bytes.size
-
-/-- Everything `offsetAllowed` may look at, mirroring the state
-the optimized decoder has at the check in `ZSTD_execSequence`
-(`lib/decompress/zstd_decompress_block.c`): it compares
-`seq.offset` against `oLitEnd - prefixStart` and hard-rejects
-beyond `oLitEnd - virtualStart`, so `prefixSize + external.size`
-is `oLitEnd - virtualStart`.
-
-`offsetAllowed` is consulted only when the offset is beyond
-`windowSize`, is within the total addressable history, and does
-not reach into the still-active dictionary. In particular, once
-the dictionary would be dropped under the format rules
-(`prefixSize >= windowSize`; RFC 8878 §5, as clarified by the
-upstream v0.4.8 entry 0.4.6), `offsetAllowed` decides whether
-matches into it are nevertheless allowed; the optimized decoder
-makes that decision at block/segment granularity (it clips the
-external window in `ZSTD_checkContinuity` based on the frame's
-decoded size when a segment starts, not at the exact sequence
-that crosses the window), which is why `blockStartSize` is
-included: a policy can allow dictionary matches for the rest of
-a block that started with `blockStartSize < windowSize`, and
-reject them in a block that started already out of bounds. -/
-structure OffsetContext where
-  /-- Repeat-offset-resolved offset of this sequence. -/
-  offset : Nat
-  /-- `Frame_Header` window size (`ZSTD_DCtx.fParams.windowSize`). -/
-  windowSize : Nat
-  /-- Bytes decoded in the current segment before this match,
-  this sequence's literals included (`oLitEnd - prefixStart`). -/
-  prefixSize : Nat
-  /-- Bytes decoded in this frame before the current block
-  began (`ZSTD_DCtx.decodedSize` at the start of the block, in
-  the optimized decoder's terms). The difference
-  `prefixSize - blockStartSize` is how far into the current
-  block this match is. -/
-  blockStartSize : Nat
-  /-- External history immediately before the prefix, by kind. -/
-  external : ExternalSize
-  deriving Repr, DecidableEq, Inhabited
-
-/-- Total addressable history at this sequence. -/
-def OffsetContext.totalHistory (c : OffsetContext) : Nat :=
-  c.prefixSize + c.external.size
 
 /-- The largest symbol value: every symbol in the format is a
 single byte (RFC 8878 §§4.1, 4.2.1). -/
@@ -345,19 +241,28 @@ def maxWindowLog : Nat := 31
 `DecoderConfig` for the limit's one-pass/streaming semantics. -/
 def defaultMaxWindowSize : Option Nat := none
 
-/-- Decoder configuration.
+/-- Decoder configuration: two modes, and an optional window cap.
 
-* `strict = true` follows RFC 8878; `strict = false` follows the
-  optimized decoder in the two places where it is more lenient than
-  RFC 8878 (empty input; 12-bit dictionary Huffman tables).
-* `offsetAllowed` decides, per offset, whether an offset beyond
-  `Window_Size` but within the addressable history is accepted.
+* `strict = true` follows RFC 8878. It rejects empty input,
+  caps dictionary Huffman tables at 11 bits, and rejects an
+  in-history offset past `Window_Size` once at least a window
+  of bytes precede the match. The dictionary exemption is the
+  other half of that rule: while fewer than a window precede
+  the match, an offset past the window can only reach
+  dictionary bytes, so strict mode allows it.
+* `strict = false` follows the optimized decoder where it is
+  more lenient than RFC 8878 (empty input; 12-bit dictionary
+  Huffman tables). Its offset check is exactly the C
+  executor's: any nonzero offset reaching the retained history
+  plus what the block itself has produced, with no window test
+  at all. `History.forBlock` bounds that history
+  before the block starts.
 * `maxWindowSize` optionally caps the `Window_Size` a frame may
-  declare. `none` (the default) imposes no such cap, matching
-  the one-pass decoders in `lib/`, which do not validate this
-  limit at all (the fixed `maxWindowLog` limit above still
-  applies). `some limit`
-  reproduces the streaming decoder's check
+  declare. Both modes share the cap, so it's a field of its
+  own. `none` (the default) imposes no such cap, matching the one-pass
+  decoders in `lib/`, which do not validate this limit at all
+  (the fixed `maxWindowLog` limit above still applies). `some
+  limit` reproduces the streaming decoder's check
   (`ZSTD_decompressStream` in `lib/decompress/zstd_decompress.c`):
   a frame is rejected with `windowTooLarge` when its
   `Window_Size` exceeds `limit`. That check compares the window
@@ -368,20 +273,21 @@ def defaultMaxWindowSize : Option Nat := none
   same. -/
 structure DecoderConfig where
   strict : Bool := true
-  offsetAllowed : OffsetContext → Bool := fun _ => false
   maxWindowSize : Option Nat := defaultMaxWindowSize
 
 instance : Inhabited DecoderConfig := ⟨{}⟩
 
-/-- The strictest decoder: spec-literal, no offset leniency. -/
+/-- Strict mode, with no window cap: spec-literal, and an
+offset past the window survives only under the dictionary
+exemption. -/
 def strictestConfig : DecoderConfig where
   strict := true
-  offsetAllowed := fun _ => false
 
-/-- The loosest decoder: optimized-literal, all in-history offsets. -/
+/-- Non-strict mode, with no window cap: optimized-literal, so
+every offset that reaches the retained history is accepted.
+Every configuration sits at or below this one. -/
 def loosestConfig : DecoderConfig where
   strict := false
-  offsetAllowed := fun _ => true
 
 /-- Permissiveness order on optional window limits: `none` (no
 limit) is the most permissive, and `some` limits order by size.
@@ -397,12 +303,15 @@ def WindowSizeLe (a b : Option Nat) : Prop :=
 
 /-- Permissiveness order on decoder configurations: `a` is at
 most as permissive as `b` when `b` is non-strict whenever `a`
-is, `b` allows every offset `a` allows, and `b`'s window limit
-is at least as permissive as `a`'s (`WindowSizeLe`). Acceptance
-is monotone in this order (see `Theorems.lean`). -/
+is, and `b`'s window limit is at least as permissive as `a`'s
+(`WindowSizeLe`). The order has two modes and a cap, so a
+strict configuration with a cap sits below the non-strict one
+with the same cap, and below `strictestConfig` as well,
+since `strictestConfig` has no cap. The capped non-strict
+configuration is incomparable with `strictestConfig`.
+Acceptance is monotone in this order (see `Theorems.lean`). -/
 def DecoderConfigLe (a b : DecoderConfig) : Prop :=
   (b.strict = true → a.strict = true) ∧
-  (∀ ctx, a.offsetAllowed ctx = true → b.offsetAllowed ctx = true) ∧
   WindowSizeLe a.maxWindowSize b.maxWindowSize
 
 end Zstd
