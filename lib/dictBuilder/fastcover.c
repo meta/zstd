@@ -219,6 +219,23 @@ static COVER_segment_t FASTCOVER_selectSegment(const FASTCOVER_ctx_t *ctx,
 }
 
 
+/**
+ * Returns 1 if a frequency table of 2^f U32 entries can be represented
+ * without shift UB or size_t overflow on this platform, 0 otherwise.
+ */
+static int FASTCOVER_isValidF(unsigned f) {
+  if (f == 0 || f > FASTCOVER_MAX_F) {
+    return 0;
+  }
+  /* Ensure (1 << f) * sizeof(U32) fits in size_t (caps f to 29 on 32-bit). */
+  if (f >= (unsigned)(sizeof(size_t) * 8) ||
+      ((size_t)1 << f) > ((size_t)-1) / sizeof(U32)) {
+    return 0;
+  }
+  return 1;
+}
+
+
 static int FASTCOVER_checkParameters(ZDICT_cover_params_t parameters,
                                      size_t maxDictSize, unsigned f,
                                      unsigned accel) {
@@ -238,8 +255,8 @@ static int FASTCOVER_checkParameters(ZDICT_cover_params_t parameters,
   if (parameters.d > parameters.k) {
     return 0;
   }
-  /* 0 < f <= FASTCOVER_MAX_F*/
-  if (f > FASTCOVER_MAX_F || f == 0) {
+  /* 0 < f <= FASTCOVER_MAX_F and frequency table size fits in size_t */
+  if (!FASTCOVER_isValidF(f)) {
     return 0;
   }
   /* 0 < splitPoint <= 1 */
@@ -321,6 +338,10 @@ FASTCOVER_ctx_init(FASTCOVER_ctx_t* ctx,
     ctx->displayLevel = displayLevel;
 
     /* Checks */
+    if ((d != 6 && d != 8) || !FASTCOVER_isValidF(f)) {
+        DISPLAYLEVEL(1, "Invalid FASTCOVER parameters (d=%u, f=%u)\n", d, f);
+        return ERROR(parameter_outOfBound);
+    }
     if (totalSamplesSize < readLength ||
         totalSamplesSize >= (size_t)FASTCOVER_MAX_SAMPLES_SIZE) {
         DISPLAYLEVEL(1, "Total samples size is too large (%u MB), maximum size is %u MB\n",
@@ -364,7 +385,14 @@ FASTCOVER_ctx_init(FASTCOVER_ctx_t* ctx,
     ctx->accelParams = accelParams;
 
     /* The offsets of each file */
-    ctx->offsets = (size_t*)calloc((nbSamples + 1), sizeof(size_t));
+    {   size_t const nbOffsets = (size_t)nbSamples + 1;
+        if (nbOffsets == 0 || nbOffsets > ((size_t)-1) / sizeof(size_t)) {
+            DISPLAYLEVEL(1, "Too many samples (%u)\n", nbSamples);
+            FASTCOVER_ctx_destroy(ctx);
+            return ERROR(memory_allocation);
+        }
+        ctx->offsets = (size_t*)calloc(nbOffsets, sizeof(size_t));
+    }
     if (ctx->offsets == NULL) {
         DISPLAYLEVEL(1, "Failed to allocate scratch buffers \n");
         FASTCOVER_ctx_destroy(ctx);
@@ -372,16 +400,18 @@ FASTCOVER_ctx_init(FASTCOVER_ctx_t* ctx,
     }
 
     /* Fill offsets from the samplesSizes */
-    {   U32 i;
+    {   size_t i;
         ctx->offsets[0] = 0;
         assert(nbSamples >= 5);
-        for (i = 1; i <= nbSamples; ++i) {
+        for (i = 1; i <= (size_t)nbSamples; ++i) {
             ctx->offsets[i] = ctx->offsets[i - 1] + samplesSizes[i - 1];
         }
     }
 
     /* Initialize frequency array of size 2^f */
-    ctx->freqs = (U32*)calloc(((U64)1 << f), sizeof(U32));
+    {   size_t const freqTableLen = (size_t)1 << f;
+        ctx->freqs = (U32*)calloc(freqTableLen, sizeof(U32));
+    }
     if (ctx->freqs == NULL) {
         DISPLAYLEVEL(1, "Failed to allocate frequency table \n");
         FASTCOVER_ctx_destroy(ctx);
@@ -409,7 +439,7 @@ FASTCOVER_buildDictionary(const FASTCOVER_ctx_t* ctx,
   size_t tail = dictBufferCapacity;
   /* Divide the data into epochs. We will select one segment from each epoch. */
   const COVER_epoch_info_t epochs = COVER_computeEpochs(
-      (U32)dictBufferCapacity, (U32)ctx->nbDmers, parameters.k, 1);
+      (U32)MIN(dictBufferCapacity, (size_t)(U32)-1), (U32)ctx->nbDmers, parameters.k, 1);
   const size_t maxZeroScoreRun = 10;
   const int displayLevel = ctx->displayLevel;
   size_t zeroScoreRun = 0;
@@ -484,18 +514,19 @@ static void FASTCOVER_tryParameters(void* opaque)
   size_t dictBufferCapacity = data->dictBufferCapacity;
   size_t totalCompressedSize = ERROR(GENERIC);
   /* Initialize array to keep track of frequency of dmer within activeSegment */
-  U16* segmentFreqs = (U16*)calloc(((U64)1 << ctx->f), sizeof(U16));
+  const size_t freqTableLen = (size_t)1 << ctx->f;
+  U16* segmentFreqs = (U16*)calloc(freqTableLen, sizeof(U16));
   /* Allocate space for hash table, dict, and freqs */
   BYTE *const dict = (BYTE*)malloc(dictBufferCapacity);
   COVER_dictSelection_t selection = COVER_dictSelectionError(ERROR(GENERIC));
-  U32* freqs = (U32*) malloc(((U64)1 << ctx->f) * sizeof(U32));
+  U32* freqs = (U32*)malloc(freqTableLen * sizeof(U32));
   const int displayLevel = ctx->displayLevel;
   if (!segmentFreqs || !dict || !freqs) {
     DISPLAYLEVEL(1, "Failed to allocate buffers: out of memory\n");
     goto _cleanup;
   }
   /* Copy the frequencies because we need to modify them */
-  memcpy(freqs, ctx->freqs, ((U64)1 << ctx->f) * sizeof(U32));
+  memcpy(freqs, ctx->freqs, freqTableLen * sizeof(U32));
   /* Build the dictionary */
   { const size_t tail = FASTCOVER_buildDictionary(ctx, freqs, dict, dictBufferCapacity,
                                                     parameters, segmentFreqs);
@@ -601,20 +632,28 @@ ZDICT_trainFromBuffer_fastCover(void* dictBuffer, size_t dictBufferCapacity,
     DISPLAYLEVEL(2, "Building dictionary\n");
     {
       /* Initialize array to keep track of frequency of dmer within activeSegment */
-      U16* segmentFreqs = (U16 *)calloc(((U64)1 << parameters.f), sizeof(U16));
-      const size_t tail = FASTCOVER_buildDictionary(&ctx, ctx.freqs, dictBuffer,
-                                                dictBufferCapacity, coverParams, segmentFreqs);
-      const unsigned nbFinalizeSamples = (unsigned)(ctx.nbTrainSamples * ctx.accelParams.finalize / 100);
-      const size_t dictionarySize = ZDICT_finalizeDictionary(
-          dict, dictBufferCapacity, dict + tail, dictBufferCapacity - tail,
-          samplesBuffer, samplesSizes, nbFinalizeSamples, coverParams.zParams);
-      if (!ZSTD_isError(dictionarySize)) {
-          DISPLAYLEVEL(2, "Constructed dictionary of size %u\n",
-                      (unsigned)dictionarySize);
+      const size_t freqTableLen = (size_t)1 << parameters.f;
+      U16* segmentFreqs = (U16 *)calloc(freqTableLen, sizeof(U16));
+      if (!segmentFreqs) {
+        DISPLAYLEVEL(1, "Failed to allocate segment frequency table: out of memory\n");
+        FASTCOVER_ctx_destroy(&ctx);
+        return ERROR(memory_allocation);
       }
-      FASTCOVER_ctx_destroy(&ctx);
-      free(segmentFreqs);
-      return dictionarySize;
+      {
+        const size_t tail = FASTCOVER_buildDictionary(&ctx, ctx.freqs, dictBuffer,
+                                                  dictBufferCapacity, coverParams, segmentFreqs);
+        const unsigned nbFinalizeSamples = (unsigned)(ctx.nbTrainSamples * ctx.accelParams.finalize / 100);
+        const size_t dictionarySize = ZDICT_finalizeDictionary(
+            dict, dictBufferCapacity, dict + tail, dictBufferCapacity - tail,
+            samplesBuffer, samplesSizes, nbFinalizeSamples, coverParams.zParams);
+        if (!ZSTD_isError(dictionarySize)) {
+            DISPLAYLEVEL(2, "Constructed dictionary of size %u\n",
+                        (unsigned)dictionarySize);
+        }
+        FASTCOVER_ctx_destroy(&ctx);
+        free(segmentFreqs);
+        return dictionarySize;
+      }
     }
 }
 
@@ -638,8 +677,9 @@ ZDICT_optimizeTrainFromBuffer_fastCover(
     const unsigned kMaxK = parameters->k == 0 ? 2000 : parameters->k;
     const unsigned kSteps = parameters->steps == 0 ? 40 : parameters->steps;
     const unsigned kStepSize = MAX((kMaxK - kMinK) / kSteps, 1);
-    const unsigned kIterations =
-        (1 + (kMaxD - kMinD) / 2) * (1 + (kMaxK - kMinK) / kStepSize);
+    const unsigned nbDSteps = 1 + (kMaxD - kMinD) / 2;
+    const unsigned nbKSteps = 1 + (kMaxK - kMinK) / kStepSize;
+    const unsigned kIterations = nbDSteps * nbKSteps;
     const unsigned f = parameters->f == 0 ? DEFAULT_F : parameters->f;
     const unsigned accel = parameters->accel == 0 ? DEFAULT_ACCEL : parameters->accel;
     const unsigned shrinkDict = 0;
@@ -648,6 +688,8 @@ ZDICT_optimizeTrainFromBuffer_fastCover(
     unsigned iteration = 1;
     unsigned d;
     unsigned k;
+    unsigned dStep;
+    unsigned kStep;
     COVER_best_t best;
     POOL_ctx *pool = NULL;
     int warned = 0;
@@ -659,6 +701,14 @@ ZDICT_optimizeTrainFromBuffer_fastCover(
     }
     if (accel == 0 || accel > FASTCOVER_MAX_ACCEL) {
       DISPLAYLEVEL(1, "Incorrect accel\n");
+      return ERROR(parameter_outOfBound);
+    }
+    if (!FASTCOVER_isValidF(f)) {
+      DISPLAYLEVEL(1, "Incorrect f\n");
+      return ERROR(parameter_outOfBound);
+    }
+    if ((kMinD != 6 && kMinD != 8) || (kMaxD != 6 && kMaxD != 8)) {
+      DISPLAYLEVEL(1, "Incorrect d\n");
       return ERROR(parameter_outOfBound);
     }
     if (kMinK < kMaxD || kMaxK < kMinK) {
@@ -687,9 +737,10 @@ ZDICT_optimizeTrainFromBuffer_fastCover(
     accelParams = FASTCOVER_defaultAccelParameters[accel];
     /* Loop through d first because each new value needs a new context */
     DISPLAYLEVEL(2, "Trying %u different sets of parameters\n", kIterations);
-    for (d = kMinD; d <= kMaxD; d += 2) {
+    for (dStep = 0; dStep < nbDSteps; ++dStep) {
       /* Initialize the context for this value of d */
       FASTCOVER_ctx_t ctx;
+      d = kMinD + dStep * 2;
       DISPLAYLEVEL(3, "d=%u\n", d);
       {
         /* Turn down global display level to clean up display at level 2 and below */
@@ -707,10 +758,11 @@ ZDICT_optimizeTrainFromBuffer_fastCover(
         warned = 1;
       }
       /* Loop through k reusing the same context */
-      for (k = kMinK; k <= kMaxK; k += kStepSize) {
+      for (kStep = 0; kStep < nbKSteps; ++kStep) {
         /* Prepare the arguments */
         FASTCOVER_tryParameters_data_t *data = (FASTCOVER_tryParameters_data_t *)malloc(
             sizeof(FASTCOVER_tryParameters_data_t));
+        k = kMinK + kStep * kStepSize;
         DISPLAYLEVEL(3, "k=%u\n", k);
         if (!data) {
           DISPLAYLEVEL(1, "Failed to allocate parameters\n");
