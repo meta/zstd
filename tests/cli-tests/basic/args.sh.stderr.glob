@@ -26,3 +26,17 @@ Usage: zstd *
 
 Options:
 ...
++ zstd --fast=3x file.txt
+Incorrect parameter: --fast=3x
+...
+Usage: zstd *
+
+Options:
+...
++ zstd --long=27x file.txt
+Incorrect parameter: --long=27x
+...
+Usage: zstd *
+
+Options:
+...
