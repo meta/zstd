@@ -74,12 +74,15 @@ static UTIL_time_t g_displayClock = UTIL_TIME_INITIALIZER;
 #  define DEBUG 0
 #endif
 #define DEBUGOUTPUT(...) if (DEBUG) DISPLAY(__VA_ARGS__);
+/* Gate the diagnostic (but never the exit) on displayLevel, so that -q -q
+ * (displayLevel 0) suppresses training errors on stderr, consistent with the
+ * compress/decompress paths. Every call site has `displayLevel` in scope. */
 #define EXM_THROW(error, ...)                                             \
 {                                                                         \
     DEBUGOUTPUT("Error defined at %s, line %i : \n", __FILE__, __LINE__); \
-    DISPLAY("Error %i : ", error);                                        \
-    DISPLAY(__VA_ARGS__);                                                 \
-    DISPLAY("\n");                                                        \
+    DISPLAYLEVEL(1, "Error %i : ", error);                                \
+    DISPLAYLEVEL(1, __VA_ARGS__);                                         \
+    DISPLAYLEVEL(1, "\n");                                                \
     exit(error);                                                          \
 }
 
@@ -216,7 +219,7 @@ static void DiB_shuffle(const char** fileNamesTable, unsigned nbFiles) {
  * probe available memory, trying allocations from a rounded-up `requiredMem` (capped at g_maxMemory)
  * down in 8 MB steps. Fails if no allocation succeeds.
  * @return : one step below the largest allocation which succeeded */
-static size_t DiB_findMaxMem(unsigned long long requiredMem)
+static size_t DiB_findMaxMem(unsigned long long requiredMem, int displayLevel)
 {
     size_t const step = 8 MB;
     void* testmem = NULL;
@@ -253,7 +256,7 @@ static void DiB_fillNoise(void* buffer, size_t length)
 
 
 static void DiB_saveDict(const char* dictFileName,
-                         const void* buff, size_t buffSize)
+                         const void* buff, size_t buffSize, int displayLevel)
 {
     FILE* const f = fopen(dictFileName, "wb");
     if (f==NULL) EXM_THROW(3, "cannot open %s ", dictFileName);
@@ -362,7 +365,7 @@ int DiB_trainFromFiles(const char* dictFileName, size_t maxDictSize,
         int const memMult = params ? MEMMULT :
                             coverParams ? COVER_MEMMULT:
                             FASTCOVER_MEMMULT;
-        size_t const maxMem =  DiB_findMaxMem(fs.totalSizeToLoad * memMult) / memMult;
+        size_t const maxMem =  DiB_findMaxMem(fs.totalSizeToLoad * memMult, displayLevel) / memMult;
         /* Limit the size of the training data to the free memory */
         /* Limit the size of the training data to 2GB */
         /* TODO: there is opportunity to stop DiB_fileStats() early when the data limit is reached */
@@ -459,10 +462,10 @@ int DiB_trainFromFiles(const char* dictFileName, size_t maxDictSize,
                 goto _cleanup;
             }
             DISPLAYLEVEL(2, "Save raw dictionary of size %u into file %s \n", (unsigned)(dictSize - headerSize), dictFileName);
-            DiB_saveDict(dictFileName, (const char*)dictBuffer + headerSize, dictSize - headerSize);
+            DiB_saveDict(dictFileName, (const char*)dictBuffer + headerSize, dictSize - headerSize, displayLevel);
         } else {
             DISPLAYLEVEL(2, "Save dictionary of size %u into file %s \n", (unsigned)dictSize, dictFileName);
-            DiB_saveDict(dictFileName, dictBuffer, dictSize);
+            DiB_saveDict(dictFileName, dictBuffer, dictSize, displayLevel);
         }
     }
 
