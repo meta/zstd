@@ -1385,7 +1385,18 @@ HUF_compress_internal (void* dst, size_t dstSize,
     /* Scan input and build symbol stats */
     {   CHECK_V_F(largest, HIST_count_wksp (table->count, &maxSymbolValue, (const BYTE*)src, srcSize, table->wksps.hist_wksp, sizeof(table->wksps.hist_wksp)) );
         if (largest == srcSize) { *ostart = ((const BYTE*)src)[0]; return 1; }   /* single symbol, rle */
-        if (largest <= (srcSize >> 7)+4) return 0;   /* heuristic : probably not compressible enough */
+        if (largest <= (srcSize >> 7)+4) {   /* heuristic : probably not compressible enough */
+            /* ... with a new table. A small input often has a flat histogram, yet a valid
+             * table (a dictionary's) may still compress it. Up to 1 KB, the size for which
+             * ZSTD_compressLiterals() sets HUF_flags_preferRepeat below lazy, use it:
+             * the caller compares the result with the raw size. */
+            if (srcSize <= 1024 && repeat && *repeat == HUF_repeat_valid) {
+                return HUF_compressCTable_internal(ostart, op, oend,
+                                                   src, srcSize,
+                                                   nbStreams, oldHufTable, flags);
+            }
+            return 0;
+        }
     }
     DEBUGLOG(6, "histogram detail completed (%zu symbols)", showU32(table->count, maxSymbolValue+1));
 
