@@ -921,18 +921,8 @@ def fseTableStep (maxSymbol : Nat) :
     if remaining > 0 then
       if symb > maxSymbol then
         throw .symbolOutOfRange
-      let bits := Fse.highestBit (remaining.toNat + 1) + 1
-      let (val, r') ← (r.readBits bits)
+      let (proba, r') ← Fse.readProbability r remaining.toNat
       r := r'
-      let lowerMask := (1 <<< (bits - 1)) - 1
-      let threshold := (1 <<< bits) - 1 - (remaining.toNat + 1)
-      let mut val : Nat := val
-      if val &&& lowerMask < threshold then
-        val := val &&& lowerMask
-        r := { r with bitPos := r.bitPos - 1 }
-      else if val > lowerMask then
-        val := val - threshold
-      let proba : Int := val - 1
       freqs := freqs ++ [proba]
       symb := symb + 1
       remaining := remaining - proba.natAbs
