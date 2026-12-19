@@ -35,8 +35,10 @@ unsigned HIST_isError(size_t code) { return ERR_isError(code); }
 void HIST_add(unsigned* count, const void* src, size_t srcSize)
 {
     const BYTE* ip = (const BYTE*)src;
-    const BYTE* const end = ip + srcSize;
+    const BYTE* end;
 
+    if (srcSize == 0) return;
+    end = ip + srcSize;
     while (ip<end) {
         count[*ip++]++;
     }
@@ -46,12 +48,13 @@ unsigned HIST_count_simple(unsigned* count, unsigned* maxSymbolValuePtr,
                            const void* src, size_t srcSize)
 {
     const BYTE* ip = (const BYTE*)src;
-    const BYTE* const end = ip + srcSize;
+    const BYTE* end;
     unsigned maxSymbolValue = *maxSymbolValuePtr;
     unsigned largestCount=0;
 
     ZSTD_memset(count, 0, (maxSymbolValue+1) * sizeof(*count));
     if (srcSize==0) { *maxSymbolValuePtr = 0; return 0; }
+    end = ip + srcSize;
 
     while (ip<end) {
         assert(*ip <= maxSymbolValue);
@@ -366,7 +369,7 @@ size_t HIST_count_parallel_wksp(unsigned* count, unsigned* maxSymbolValuePtr,
                                 U32* const workSpace)
 {
     const BYTE* ip = (const BYTE*)source;
-    const BYTE* const iend = ip+sourceSize;
+    const BYTE* iend;
     size_t const countSize = (*maxSymbolValuePtr + 1) * sizeof(*count);
     unsigned max=0;
     U32* const Counting1 = workSpace;
@@ -381,10 +384,12 @@ size_t HIST_count_parallel_wksp(unsigned* count, unsigned* maxSymbolValuePtr,
         *maxSymbolValuePtr = 0;
         return 0;
     }
+    iend = ip + sourceSize;
     ZSTD_memset(workSpace, 0, 4*256*sizeof(unsigned));
 
-    /* by stripes of 16 bytes */
-    {   U32 cached = MEM_read32(ip); ip += 4;
+    /* by stripes of 16 bytes; require >= 20 bytes so MEM_read32 and iend-15 stay in bounds */
+    if (sourceSize >= 20) {
+        U32 cached = MEM_read32(ip); ip += 4;
         while (ip < iend-15) {
             U32 c = cached; cached = MEM_read32(ip); ip += 4;
             Counting1[(BYTE) c     ]++;
