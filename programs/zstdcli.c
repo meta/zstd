@@ -1716,6 +1716,7 @@ int main(int argCount, const char* argv[])
         (void)g_overlapLog; (void)g_ldmHashLog; (void)g_ldmMinMatch;
         (void)g_ldmHashRateLog; (void)g_ldmBucketSizeLog;
         DISPLAYLEVEL(1, "Compression not supported \n");
+        operationResult = 1;
 #endif
     } else {  /* decompression or test */
 #ifndef ZSTD_NODECOMPRESS
@@ -1726,6 +1727,7 @@ int main(int argCount, const char* argv[])
         }
 #else
         DISPLAYLEVEL(1, "Decompression not supported \n");
+        operationResult = 1;
 #endif
     }
 
