@@ -22,6 +22,11 @@ PZstandard also supports piping and fifo pipes
 
     cat input-file | pzstd -p num-threads -# -c > /dev/null
 
+When the size of piped input is known, `--stream-size=#` stores the content
+size in each compressed frame and verifies that the declared size is correct.
+
+    cat input-file | pzstd --stream-size=1048576 -o output-file.zst
+
 For more options
 
     pzstd --help
