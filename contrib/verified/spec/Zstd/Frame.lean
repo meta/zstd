@@ -142,13 +142,10 @@ whose `Last_Block` bit is set (RFC 8878 §3.1.1.2.1).
 Returns everything decoded so far (including output before this
 call), the cursor after the last block, and the final block context.
 -/
-def decodeBlocks (blockMax : Nat) (ctx : Block.Ctx) (output : Array UInt8)
-    (cursor : Cursor) :
+def decodeBlocks (blockMax : Nat) (dictContent : ByteArray)
+    (ctx : Block.Ctx) (output : Array UInt8) (cursor : Cursor) :
     DecodeResult (Array UInt8 × Cursor × Block.Ctx) := do
   let mut ctx := ctx
-  -- The frame output accumulates as an array across blocks. Each
-  -- `decodeBlock` call still needs the output so far as a
-  -- `ByteArray` prefix; wrapping the array is O(1), once per block.
   let mut produced : Array UInt8 := output
   let mut cursor := cursor
   -- Every block consumes at least its 3-byte header, so the input
@@ -156,7 +153,9 @@ def decodeBlocks (blockMax : Nat) (ctx : Block.Ctx) (output : Array UInt8)
   -- monotonicity proof do induction over the iteration count.
   for _ in [0:(cursor.bytes.size + 1)] do
     let (isLast, blockOutput, cursor', ctx') ←
-      Block.decodeBlock blockMax ctx ⟨produced⟩ cursor
+      Block.decodeBlock blockMax ctx
+        (History.forBlock dictContent produced ctx.windowSize)
+        cursor
     produced := produced ++ blockOutput
     cursor := cursor'
     ctx := ctx'
@@ -183,7 +182,8 @@ def decodeFrameAfterMagic (cfg : DecoderConfig)
   -- (§3.1.1.2.4).
   let blockMax := min header.windowSize Block.maxBlockSize
   let ctx := Block.initialCtx cfg header.windowSize dict
-  let (output, cursor, _) ← decodeBlocks blockMax ctx #[] cursor
+  let (output, cursor, _) ←
+    decodeBlocks blockMax dict.content ctx #[] cursor
   -- Error precedence follows the optimized decoder
   -- (`ZSTD_decompressFrame` in `lib/decompress/zstd_decompress.c`):
   -- a `Frame_Content_Size` mismatch is reported before the content

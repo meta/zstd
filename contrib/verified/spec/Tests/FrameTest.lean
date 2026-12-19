@@ -12,8 +12,32 @@ example : (match Zstd.Frame.decodeFrame Zstd.strictestConfig Zstd.Dictionary.emp
     | .error .truncated => true | _ => false) = true := by decide +kernel
 example : Zstd.Frame.zstdMagic = 0xFD2FB528 := rfl
 
-/-- With no window limit, a descriptor window above the old
-`2^27` streaming default still decodes: window log 28, window
+/-- A single-segment frame under 1 KiB, so its window is the
+content size itself rather than anything raised. Its blocks
+include an empty raw block, which rebuilding the history
+from the accumulator shouldn't notice, and a checksum. -/
+def smallFrame : ByteArray :=
+  let content := "ABCDDDD".toByteArray
+  let sum := (Zstd.Xxhash64.xxh64 content 0).toNat % 2 ^ 32
+  let sumBytes : ByteArray := ⟨#[
+    (sum % 256).toUInt8, ((sum / 256) % 256).toUInt8,
+    ((sum / 65536) % 256).toUInt8, ((sum / 16777216) % 256).toUInt8]⟩
+  ⟨#[0x28, 0xB5, 0x2F, 0xFD,
+    0x24, 0x07, -- single segment, checksum, content size 7
+    0x18, 0x00, 0x00, 0x41, 0x42, 0x43, -- raw "ABC"
+    0x00, 0x00, 0x00, -- empty raw block
+    0x23, 0x00, 0x00, 0x44]⟩ ++ sumBytes -- last RLE, 4 of 'D'
+
+example : (match Zstd.decodeStrict smallFrame with
+    | .ok out => out | .error _ => #[])
+    = "ABCDDDD".toByteArray.data := by decide +kernel
+example : (match Zstd.decodeStrict
+      (smallFrame.extract 0 (smallFrame.size - 4) ++ ⟨#[0, 0, 0, 0]⟩) with
+    | .error .checksumMismatch => true | _ => false) = true := by
+  decide +kernel
+
+/-- With no window limit, a descriptor window above `2^27`
+decodes: window log 28, window
 `2^28`, carrying `hello` in a raw block. -/
 example : (match Zstd.decode Zstd.strictestConfig
       ⟨#[0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x90, 0x29, 0x00, 0x00,

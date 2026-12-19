@@ -252,6 +252,7 @@ static void ZSTD_initDCtx_internal(ZSTD_DCtx* dctx, ZSTD_customMem customMem)
     dctx->ddict       = NULL;
     dctx->ddictLocal  = NULL;
     dctx->dictEnd     = NULL;
+    dctx->decodedSize = 0;   /* continuity clips against it before any frame begins */
     dctx->ddictIsCold = 0;
     dctx->dictUses = ZSTD_dont_use;
     dctx->inBuff      = NULL;
@@ -1037,6 +1038,8 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
         blockProperties_t blockProperties;
         size_t const cBlockSize = ZSTD_getcBlockSize(ip, remainingSrcSize, &blockProperties);
         if (ZSTD_isError(cBlockSize)) return cBlockSize;
+        /* Clip history exactly the same way streaming decompression does */
+        ZSTD_clipHistory(dctx, op, (U64)ZSTD_segmentSize(op, ostart));
 
         ip += ZSTD_blockHeaderSize;
         remainingSrcSize -= ZSTD_blockHeaderSize;

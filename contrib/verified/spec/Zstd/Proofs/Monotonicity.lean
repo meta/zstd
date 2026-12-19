@@ -1,18 +1,20 @@
 /-
-# Monotonicity of the parameterized decoder
+# Monotonicity of the decoder
 
-For the `strict` / `offsetAllowed` parameters, the decoder must
+For the two modes and the window cap, the decoder must
 satisfy:
 
-* on valid inputs all decoders agree;
-* if the strictest decoder accepts, all decoders accept;
-* if the loosest decoder rejects, all decoders reject;
-* if a decoder rejects, it matches the strictest decoder.
+* any two decoders that accept an input agree on its output;
+* if a decoder accepts, every decoder at or above it accepts
+  with the same output;
+* if the loosest decoder rejects, all decoders reject.
 
 The configuration order (`Zstd.DecoderConfigLe`, defined next to
 `DecoderConfig` in `Basic.lean`) gives each statement its exact
-hypothesis. The named configurations fix no window limit, so
-they are not the bottom and the top over all window limits. The
+hypothesis. `loosestConfig` is the top of that order, since
+it's non-strict with no window cap. `strictestConfig` also
+has no cap, so it isn't below a configuration that has one,
+and statements about it carry an ordering hypothesis. The
 acceptance lemmas follow the decoder's own structure. The
 configuration enters the multi-frame decoder at the empty-input
 check, the optional window check in `Frame.parseHeader`, and
@@ -23,37 +25,20 @@ through sequences, blocks, and frames.
 
 import Zstd.Decode
 import Zstd.Execution
+import Zstd.Proofs.History
 
 namespace Zstd.Monotonicity
 
-theorem checkOffset_mono {cfg1 cfg2 : DecoderConfig} (h : Zstd.DecoderConfigLe cfg1 cfg2)
-    (externalHistory : ExternalHistory)
-    (offset windowSize prefixSize blockStartSize : Nat) :
-    Execution.checkOffset cfg1 externalHistory offset windowSize
-        prefixSize blockStartSize = .ok () →
-    Execution.checkOffset cfg2 externalHistory offset windowSize
-        prefixSize blockStartSize = .ok () := by
+theorem checkOffset_mono {cfg1 cfg2 : DecoderConfig}
+    (h : Zstd.DecoderConfigLe cfg1 cfg2)
+    (offset windowSize retainedSize decodedSize : Nat) :
+    Execution.checkOffset cfg1 offset windowSize
+        retainedSize decodedSize = .ok () →
+    Execution.checkOffset cfg2 offset windowSize
+        retainedSize decodedSize = .ok () := by
+  rw [Execution.checkOffset_ok_iff, Execution.checkOffset_ok_iff]
   intro h1
-  by_cases hw : offset <= windowSize
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [Execution.checkOffset, hw, hh] at h1; cases h1
-    · simp [Execution.checkOffset, hw, hh, Except.pure_ok]
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [Execution.checkOffset, hw, hh] at h1; cases h1
-    · by_cases hd : prefixSize < windowSize && prefixSize < offset &&
-          offset <= prefixSize + externalHistory.externalSize.dictSize
-      · simp [Execution.checkOffset, hw, hh, hd, Except.pure_ok]
-      · by_cases ha1 : cfg1.offsetAllowed
-            { offset, windowSize, prefixSize, blockStartSize,
-              external := externalHistory.externalSize } = true
-        · have ha2 : cfg2.offsetAllowed
-              { offset, windowSize, prefixSize, blockStartSize,
-                external := externalHistory.externalSize } = true :=
-              h.2.1 _ ha1
-          simp [Execution.checkOffset, hw, hh, hd, ha2, Except.pure_ok]
-        · simp only [Execution.checkOffset, hw, hh, hd, ha1] at h1; cases h1
+  refine ⟨h1.1, h1.2.1, fun hc => h1.2.2 ⟨h.1 hc.1, hc.2⟩⟩
 
 /-- How the outcomes of one loop step relate: both steps must agree
 on done-ness, and their states must be related. -/
@@ -131,14 +116,14 @@ theorem bind_ok_inv {α β : Type} {g : α → DecodeResult β}
 /-- One sequence's execution, written as a loop step for the
 monotonicity proof; `executeSequences_eq` below ties it to
 `Execution.executeSequences`. The only configuration use is the
-`offsetAllowed` check inside `checkOffset`. -/
+strict-mode check inside `checkOffset`. Building a block's
+history doesn't read the configuration, so the same history
+serves both sides of the block loop. -/
 def execStep (cfg : DecoderConfig) (windowSize blockMax : Nat)
-    (externalHistory : ExternalHistory) (prefixHistory literals : ByteArray)
+    (history : History) (literals : ByteArray)
     (seq : Sequences.Sequence)
     (st : Array UInt8 × Nat × Execution.Reps) :
     DecodeResult (ForInStep (Array UInt8 × Nat × Execution.Reps)) := do
-  let externalData := externalHistory.bytes.data
-  let prefixData := prefixHistory.data
   let (output, litPos, reps) := st
   if litPos + seq.literalLength > literals.size then
     throw .literalsOverrun
@@ -149,22 +134,13 @@ def execStep (cfg : DecoderConfig) (windowSize blockMax : Nat)
   let litPos := litPos + seq.literalLength
   let (offset, reps) ←
     Execution.resolveOffset reps seq.literalLength seq.offsetValue
-  if offset == 0 then
-    throw .offsetZero
-  Execution.checkOffset cfg externalHistory offset windowSize
-    (prefixHistory.size + output.size) prefixHistory.size
+  Execution.checkOffset cfg offset windowSize
+    (history.size + output.size) (history.decodedSize + output.size)
   if output.size + seq.matchLength > blockMax then
     throw .decompressedBlockTooLarge
   let mut output := output
   for _ in [0:seq.matchLength] do
-    let byteOpt :=
-      if offset <= output.size then
-        output[output.size - offset]?
-      else if offset <= output.size + prefixData.size then
-        prefixData[prefixData.size - (offset - output.size)]?
-      else
-        externalData[externalData.size -
-          (offset - output.size - prefixData.size)]?
+    let byteOpt := Execution.matchByte? history output offset
     let some byte := byteOpt | throw .impossible
     output := output.push byte
   return .yield (output, litPos, reps)
@@ -173,13 +149,13 @@ def execStep (cfg : DecoderConfig) (windowSize blockMax : Nat)
 followed by the trailing-literals loop. -/
 theorem executeSequences_eq (cfg : DecoderConfig)
     (windowSize blockMax : Nat)
-    (externalHistory : ExternalHistory) (prefixHistory literals : ByteArray)
+    (history : History) (literals : ByteArray)
     (seqs : Array Sequences.Sequence) (reps : Execution.Reps) :
-    Execution.executeSequences cfg windowSize blockMax externalHistory
-        prefixHistory literals seqs reps =
+    Execution.executeSequences cfg windowSize blockMax history
+        literals seqs reps =
       (forIn seqs (#[], 0, reps)
-        (fun seq st => execStep cfg windowSize blockMax externalHistory
-          prefixHistory literals seq st)).bind
+        (fun seq st => execStep cfg windowSize blockMax history
+          literals seq st)).bind
         (fun st =>
           if st.1.size + (literals.size - st.2.1) > blockMax then
             .error .decompressedBlockTooLarge
@@ -238,13 +214,13 @@ theorem forIn_ok_eq_of_step {α β : Type} {xs : List α}
 config succeeds identically under a looser one. -/
 theorem execStep_mono {cfg1 cfg2 : DecoderConfig}
     (h : Zstd.DecoderConfigLe cfg1 cfg2) (windowSize blockMax : Nat)
-    (externalHistory : ExternalHistory) (prefixHistory literals : ByteArray)
+    (history : History) (literals : ByteArray)
     (seq : Sequences.Sequence)
     (st : Array UInt8 × Nat × Execution.Reps)
     (out : ForInStep (Array UInt8 × Nat × Execution.Reps)) :
-    execStep cfg1 windowSize blockMax externalHistory prefixHistory
+    execStep cfg1 windowSize blockMax history
         literals seq st = .ok out →
-    execStep cfg2 windowSize blockMax externalHistory prefixHistory
+    execStep cfg2 windowSize blockMax history
         literals seq st = .ok out := by
   intro h1
   obtain ⟨output, litPos, reps⟩ := st
@@ -262,39 +238,30 @@ theorem execStep_mono {cfg1 cfg2 : DecoderConfig}
       obtain ⟨p, hr, hrest⟩ := bind_ok_inv h1
       obtain ⟨offset, reps'⟩ := p
       simp only [hr, Bind.bind, Except.bind] at ⊢
-      by_cases hoff : offset = 0
-      · subst hoff
-        have hthrow : (throw DecodeError.offsetZero :
-            DecodeResult (ForInStep (Array UInt8 × Nat ×
-              Execution.Reps))) = .error DecodeError.offsetZero := rfl
-        simp only [hthrow, Bind.bind, Except.bind_error] at hrest
-        cases hrest
-      · dsimp only at hrest ⊢
-        simp only [show (offset == 0) = false by simp [hoff],
-          Bool.false_eq_true, ite_false] at hrest ⊢
-        obtain ⟨u, hc1, hrest⟩ := bind_ok_inv hrest
-        have hc2 := checkOffset_mono h _ _ _ _ _ hc1
-        cases u
-        refine bind_ok_intro hc2 ?_
-        exact hrest
+      dsimp only at hrest ⊢
+      obtain ⟨u, hc1, hrest⟩ := bind_ok_inv hrest
+      have hc2 := checkOffset_mono h _ _ _ _ hc1
+      cases u
+      refine bind_ok_intro hc2 ?_
+      exact hrest
 
 /-- Inversion for `Except.map` succeeding. -/
 theorem executeSequences_mono {cfg1 cfg2 : DecoderConfig}
     (h : Zstd.DecoderConfigLe cfg1 cfg2)
     (windowSize blockMax : Nat)
-    (externalHistory : ExternalHistory) (prefixHistory literals : ByteArray)
+    (history : History) (literals : ByteArray)
     (seqs : Array Sequences.Sequence) (reps : Execution.Reps)
     (r : Array UInt8 × Execution.Reps) :
     Execution.executeSequences cfg1 windowSize blockMax
-        externalHistory prefixHistory literals seqs reps = .ok r →
+        history literals seqs reps = .ok r →
     Execution.executeSequences cfg2 windowSize blockMax
-        externalHistory prefixHistory literals seqs reps = .ok r := by
+        history literals seqs reps = .ok r := by
   intro h1
   rw [executeSequences_eq] at h1 ⊢
   obtain ⟨st, hst, hpost⟩ := bind_ok_inv h1
   have hst' : List.forIn'.loop seqs.toList
       (fun a _ b => (fun seq st => execStep cfg1 windowSize blockMax
-        externalHistory prefixHistory literals seq st) a b)
+        history literals seq st) a b)
       seqs.toList (#[], 0, reps)
       ⟨[], rfl⟩ = .ok st := by
     have h := hst
@@ -302,15 +269,15 @@ theorem executeSequences_mono {cfg1 cfg2 : DecoderConfig}
     exact h
   obtain ⟨st2, hf2, hrel⟩ := forIn'_loop_rel
     (fun seq st => execStep cfg1 windowSize blockMax
-      externalHistory prefixHistory literals seq st)
+      history literals seq st)
     (fun seq st => execStep cfg2 windowSize blockMax
-      externalHistory prefixHistory literals seq st)
+      history literals seq st)
     (fun a b => a = b)
     (by
       intro seq s1 s2 hs out1 hout1
       subst hs
       have he2 := execStep_mono h windowSize blockMax
-        externalHistory prefixHistory literals seq s1 out1 hout1
+        history literals seq s1 out1 hout1
       refine ⟨out1, he2, ?_⟩
       cases out1 <;> exact rfl)
     seqs.toList seqs.toList ⟨[], rfl⟩
@@ -320,7 +287,7 @@ theorem executeSequences_mono {cfg1 cfg2 : DecoderConfig}
   subst hrel
   have hf2' : forIn seqs (#[], 0, reps)
       (fun seq st => execStep cfg2 windowSize blockMax
-        externalHistory prefixHistory literals seq st) = .ok st := by
+        history literals seq st) = .ok st := by
     rw [← Array.forIn_toList]
     exact hf2
   rw [hf2']
@@ -337,11 +304,12 @@ that decompresses under `x` decompresses identically under a looser
 `y`, ending in related contexts. -/
 theorem block_mono {cfg2 : DecoderConfig} {x y : Block.Ctx}
     (hrel : CtxRel cfg2 x y) (h : Zstd.DecoderConfigLe x.cfg cfg2)
-    (output content : ByteArray) (blockOut : Array UInt8)
+    (history : History) (content : ByteArray)
+    (blockOut : Array UInt8)
     (x' : Block.Ctx) :
-    Block.decodeCompressedBlock x output content =
+    Block.decodeCompressedBlock x history content =
       .ok (blockOut, x') →
-    ∃ y', Block.decodeCompressedBlock y output content =
+    ∃ y', Block.decodeCompressedBlock y history content =
       .ok (blockOut, y') ∧ CtxRel cfg2 x' y' := by
   intro h1
   subst hrel
@@ -363,7 +331,7 @@ theorem block_mono {cfg2 : DecoderConfig} {x y : Block.Ctx}
       simp only [hs, Bind.bind, Except.bind] at h1 ⊢
       cases he : Execution.executeSequences x.cfg x.windowSize
           (min x.windowSize Block.maxBlockSize)
-          x.externalHistory output ⟨literals⟩ seqs x.reps with
+          history ⟨literals⟩ seqs x.reps with
       | error e =>
         simp only [he] at h1
         cases h1
@@ -372,10 +340,10 @@ theorem block_mono {cfg2 : DecoderConfig} {x y : Block.Ctx}
         simp only [he, Except.pure_ok] at h1 ⊢
         have he2 : Execution.executeSequences cfg2 x.windowSize
             (min x.windowSize Block.maxBlockSize)
-            x.externalHistory output ⟨literals⟩ seqs x.reps =
+            history ⟨literals⟩ seqs x.reps =
             .ok (blockOut', reps') :=
           executeSequences_mono h x.windowSize
-            (min x.windowSize Block.maxBlockSize) x.externalHistory output
+            (min x.windowSize Block.maxBlockSize) history
             ⟨literals⟩ seqs x.reps (blockOut', reps') he
         simp only [he2] at ⊢
         injection h1 with h1
@@ -383,9 +351,10 @@ theorem block_mono {cfg2 : DecoderConfig} {x y : Block.Ctx}
         exact ⟨_, rfl, rfl⟩
 
 /-- Decompression preserves the context's configuration. -/
-theorem block_cfg {ctx : Block.Ctx} {output content : ByteArray}
+theorem block_cfg {ctx : Block.Ctx} {history : History}
+    {content : ByteArray}
     {blockOut : Array UInt8} {ctx' : Block.Ctx} :
-    Block.decodeCompressedBlock ctx output content =
+    Block.decodeCompressedBlock ctx history content =
       .ok (blockOut, ctx') → ctx'.cfg = ctx.cfg := by
   intro h1
   simp only [Block.decodeCompressedBlock] at h1
@@ -406,7 +375,7 @@ theorem block_cfg {ctx : Block.Ctx} {output content : ByteArray}
       simp only [hs, Bind.bind, Except.bind] at h1
       cases he : Execution.executeSequences ctx.cfg ctx.windowSize
           (min ctx.windowSize Block.maxBlockSize)
-          ctx.externalHistory output ⟨literals⟩ seqs ctx.reps with
+          history ⟨literals⟩ seqs ctx.reps with
       | error e =>
         simp only [he] at h1
         cases h1
@@ -422,12 +391,13 @@ not consult the configuration, and compressed blocks go through
 `block_mono`. -/
 theorem decodeBlock_mono {cfg2 : DecoderConfig} {x y : Block.Ctx}
     (hrel : CtxRel cfg2 x y) (h : Zstd.DecoderConfigLe x.cfg cfg2)
-    (blockMax : Nat) (output : ByteArray) (cursor : Bits.Cursor)
+    (blockMax : Nat) (history : History)
+    (cursor : Bits.Cursor)
     (isLast : Bool) (out : Array UInt8) (cursor' : Bits.Cursor)
     (x' : Block.Ctx) :
-    Block.decodeBlock blockMax x output cursor =
+    Block.decodeBlock blockMax x history cursor =
       .ok (isLast, out, cursor', x') →
-    ∃ y', Block.decodeBlock blockMax y output cursor =
+    ∃ y', Block.decodeBlock blockMax y history cursor =
       .ok (isLast, out, cursor', y') ∧ CtxRel cfg2 x' y' := by
   intro h1
   subst hrel
@@ -483,7 +453,7 @@ theorem decodeBlock_mono {cfg2 : DecoderConfig} {x y : Block.Ctx}
               obtain ⟨content, cursor''⟩ := q
               have hof : Block.BlockType.ofNat 2 =
                   Block.BlockType.compressed := rfl
-              cases hb : Block.decodeCompressedBlock x output
+              cases hb : Block.decodeCompressedBlock x history
                   content with
               | error e =>
                 simp [ht2, hbig, hr2, hb, hof, Except.pure_ok] at h1
@@ -491,7 +461,7 @@ theorem decodeBlock_mono {cfg2 : DecoderConfig} {x y : Block.Ctx}
                 obtain ⟨blockOut, x''⟩ := s
                 obtain ⟨y'', hb2, hrel2⟩ := block_mono
                   (x := x) (y := { x with cfg := cfg2 }) rfl h
-                  output content blockOut x'' hb
+                  history content blockOut x'' hb
                 by_cases hbig2 : blockOut.size > blockMax
                 · have htype : Block.BlockType.ofNat (Bits.bitField blockHeader 1 2) = .compressed := by rw [ht2]; decide
                   simp [htype, hbig, hr2, hb, hbig2, hof,
@@ -517,9 +487,10 @@ theorem decodeBlock_mono {cfg2 : DecoderConfig} {x y : Block.Ctx}
 (raw and RLE blocks keep the context; compressed blocks go
 through `block_cfg`). -/
 theorem decodeBlock_cfg {blockMax : Nat} {ctx : Block.Ctx}
-    {output : ByteArray} {cursor : Bits.Cursor} {isLast : Bool}
+    {history : History} {cursor : Bits.Cursor}
+    {isLast : Bool}
     {out : Array UInt8} {cursor' : Bits.Cursor} {ctx' : Block.Ctx} :
-    Block.decodeBlock blockMax ctx output cursor =
+    Block.decodeBlock blockMax ctx history cursor =
       .ok (isLast, out, cursor', ctx') → ctx'.cfg = ctx.cfg := by
   intro h1
   simp only [Block.decodeBlock, Block.parseBlock, Block.executeBlock] at h1
@@ -574,7 +545,7 @@ theorem decodeBlock_cfg {blockMax : Nat} {ctx : Block.Ctx}
               obtain ⟨content, cursor''⟩ := q
               have hof : Block.BlockType.ofNat 2 =
                   Block.BlockType.compressed := rfl
-              cases hb : Block.decodeCompressedBlock ctx output
+              cases hb : Block.decodeCompressedBlock ctx history
                   content with
               | error e =>
                 simp [ht2, hbig, hr2, hb, hof, Except.pure_ok] at h1
@@ -619,22 +590,27 @@ def BlockRel (cfg1 cfg2 : DecoderConfig) (s1 s2 : BlockState) :
 /-- One iteration of the block loop: decode one block with
 `Block.decodeBlock`, finishing on its `Last_Block` bit.
 `decodeBlocks_forIn` below ties it to `Frame.decodeBlocks`. -/
-def blockStep (blockMax : Nat) (st : BlockState) :
+def blockStep (blockMax : Nat) (dictContent : ByteArray)
+    (st : BlockState) :
     DecodeResult (ForInStep BlockState) := do
   let (isLast, blockOutput, cursor, ctx) ←
-    Block.decodeBlock blockMax st.2.1 ⟨st.2.2.1⟩ st.2.2.2
+    Block.decodeBlock blockMax st.2.1
+      (History.forBlock dictContent st.2.2.1 st.2.1.windowSize)
+      st.2.2.2
   let produced := st.2.2.1 ++ blockOutput
   if isLast then
     return .done (some (produced, cursor, ctx), ctx, produced, cursor)
   return .yield (none, ctx, produced, cursor)
 
 /-- `Frame.decodeBlocks` is the block loop over `blockStep`. -/
-theorem decodeBlocks_forIn (blockMax : Nat) (ctx : Block.Ctx)
+theorem decodeBlocks_forIn (blockMax : Nat) (dictContent : ByteArray)
+    (ctx : Block.Ctx)
     (output : Array UInt8) (cursor : Bits.Cursor) :
-    Frame.decodeBlocks blockMax ctx output cursor =
+    Frame.decodeBlocks blockMax dictContent ctx output cursor =
     (do
       let __s ← forIn [:cursor.bytes.size + 1]
-        (none, ctx, output, cursor) (fun _ st => blockStep blockMax st)
+        (none, ctx, output, cursor)
+        (fun _ st => blockStep blockMax dictContent st)
       match __s.1 with
       | some r => pure r
       | none => throw .impossible) := by
@@ -646,12 +622,14 @@ theorem decodeBlocks_forIn (blockMax : Nat) (ctx : Block.Ctx)
 /-- Block-loop monotonicity. Raw and RLE blocks never touch the
 context; compressed blocks go through `block_mono`. -/
 theorem decodeBlocks_mono {cfg1 cfg2 : DecoderConfig}
-    (h : Zstd.DecoderConfigLe cfg1 cfg2) (blockMax : Nat) (x : Block.Ctx)
+    (h : Zstd.DecoderConfigLe cfg1 cfg2) (blockMax : Nat)
+    (dictContent : ByteArray) (x : Block.Ctx)
     (output : Array UInt8) (cursor : Bits.Cursor)
     (out : Array UInt8) (cursor' : Bits.Cursor) (x' : Block.Ctx) :
     x.cfg = cfg1 →
-    Frame.decodeBlocks blockMax x output cursor = .ok (out, cursor', x') →
-    ∃ y', Frame.decodeBlocks blockMax { x with cfg := cfg2 } output
+    Frame.decodeBlocks blockMax dictContent x output cursor =
+      .ok (out, cursor', x') →
+    ∃ y', Frame.decodeBlocks blockMax dictContent { x with cfg := cfg2 } output
       cursor = .ok (out, cursor', y') ∧ CtxRel cfg2 x' y' := by
   intro hcfg h1
   rw [decodeBlocks_forIn] at h1
@@ -665,7 +643,7 @@ theorem decodeBlocks_mono {cfg1 cfg2 : DecoderConfig}
       injection hpost with hpost
       rw [hpost]
   have hst' : List.forIn'.loop (List.range' 0 (cursor.bytes.size + 1) 1)
-      (fun a _ b => (fun _ st => blockStep blockMax st) a b)
+      (fun a _ b => (fun _ st => blockStep blockMax dictContent st) a b)
       (List.range' 0 (cursor.bytes.size + 1) 1) (none, x, output, cursor)
       ⟨[], rfl⟩ = Except.ok st := by
     have h := hst
@@ -675,8 +653,8 @@ theorem decodeBlocks_mono {cfg1 cfg2 : DecoderConfig}
       cursor.bytes.size + 1 by omega] at h
     exact h
   obtain ⟨st2, hf2, hrel⟩ := forIn'_loop_rel
-    (fun _ st => blockStep blockMax st)
-    (fun _ st => blockStep blockMax st)
+    (fun _ st => blockStep blockMax dictContent st)
+    (fun _ st => blockStep blockMax dictContent st)
     (BlockRel cfg1 cfg2)
     (by
       intro _ s1 s2 hs out1 hout1
@@ -688,7 +666,9 @@ theorem decodeBlocks_mono {cfg1 cfg2 : DecoderConfig}
       subst hcur
       have hctx' : ctx2 = { ctx1 with cfg := cfg2 } := hctx
       subst hctx'
-      cases hb : Block.decodeBlock blockMax ctx1 ⟨buf1⟩ cursor1 with
+      cases hb : Block.decodeBlock blockMax ctx1
+          (History.forBlock dictContent buf1 ctx1.windowSize)
+          cursor1 with
       | error e =>
         simp only [blockStep, hb, Bind.bind, Except.bind] at hout1
         cases hout1
@@ -696,7 +676,9 @@ theorem decodeBlocks_mono {cfg1 cfg2 : DecoderConfig}
         obtain ⟨isLast, output', cursor', ctx1'⟩ := result
         obtain ⟨ctx2', hb2, hrel2⟩ := decodeBlock_mono
           (x := ctx1) (y := { ctx1 with cfg := cfg2 }) rfl
-          (by rw [hcfg1]; exact h) blockMax ⟨buf1⟩ cursor1 isLast
+          (by rw [hcfg1]; exact h) blockMax
+          (History.forBlock dictContent buf1 ctx1.windowSize)
+          cursor1 isLast
           output' cursor' ctx1' hb
         have hcfg1' : ctx1'.cfg = cfg1 :=
           (decodeBlock_cfg hb).trans hcfg1
@@ -748,10 +730,10 @@ theorem decodeBlocks_mono {cfg1 cfg2 : DecoderConfig}
   rw [decodeBlocks_forIn]
   have hfor : forIn [:cursor.bytes.size + 1]
       (none, { x with cfg := cfg2 }, output, cursor)
-      (fun _ st => blockStep blockMax st) = Except.ok st2 := by
+      (fun _ st => blockStep blockMax dictContent st) = Except.ok st2 := by
     have hforList : forIn (List.range' 0 (cursor.bytes.size + 1) 1)
         (none, { x with cfg := cfg2 }, output, cursor)
-        (fun _ st => blockStep blockMax st) = .ok st2 := hf2
+        (fun _ st => blockStep blockMax dictContent st) = .ok st2 := hf2
     rw [Std.Legacy.Range.forIn_eq_forIn_range']
     dsimp only [Std.Legacy.Range.size]
     rw [show (cursor.bytes.size + 1 - 0 + 1 - 1) / 1 =
@@ -849,7 +831,7 @@ theorem decodeFrameAfterMagic_mono {cfg1 cfg2 : DecoderConfig}
     cases h1
   | ok q =>
     obtain ⟨header, cursor1⟩ := q
-    have hp2 := parseHeader_mono h.2.2 cursor header cursor1 hp
+    have hp2 := parseHeader_mono h.2 cursor header cursor1 hp
     simp only [hp, Bind.bind, Except.bind] at h1
     simp only [hp2, Bind.bind, Except.bind] at ⊢
     by_cases hdict : (header.dictId != 0 &&
@@ -857,7 +839,8 @@ theorem decodeFrameAfterMagic_mono {cfg1 cfg2 : DecoderConfig}
     · simp [hdict] at h1
     · rw [ite_eq_right hdict] at h1 ⊢
       cases hb : Frame.decodeBlocks (min header.windowSize Block.maxBlockSize)
-          (Block.initialCtx cfg1 header.windowSize dict) #[] cursor1 with
+          dict.content (Block.initialCtx cfg1 header.windowSize dict)
+          #[] cursor1 with
       | error e =>
         simp only [hb, Bind.bind, Except.bind] at h1
         cases h1
@@ -865,7 +848,7 @@ theorem decodeFrameAfterMagic_mono {cfg1 cfg2 : DecoderConfig}
         obtain ⟨output, cursor2, ctx'⟩ := s
         simp only [hb, Bind.bind, Except.bind] at h1 ⊢
         obtain ⟨y', hb2, -⟩ := decodeBlocks_mono h
-          (min header.windowSize Block.maxBlockSize)
+          (min header.windowSize Block.maxBlockSize) dict.content
           (Block.initialCtx cfg1 header.windowSize dict) #[] cursor1
           output cursor2 ctx' rfl hb
         have hctx : ({ Block.initialCtx cfg1 header.windowSize
@@ -1499,8 +1482,8 @@ theorem decodeFrames_mono {cfg1 cfg2 : DecoderConfig}
     rw [hfor]
     simp only [Except.bind_ok, hslot]
 
-/-- If the strictest decoder accepts, every decoder accepts with
-the same output. -/
+/-- If the strictest decoder accepts, every decoder at or
+above it accepts with the same output. -/
 theorem strictest_accepts_all (dict : DecodeDictionary)
     (input : ByteArray) (out : Array UInt8) (cfg : DecoderConfig)
     (hle : Zstd.DecoderConfigLe strictestConfig cfg) :
@@ -1508,14 +1491,16 @@ theorem strictest_accepts_all (dict : DecodeDictionary)
     decodeFrames cfg dict input = .ok out :=
   decodeFrames_mono hle dict input out
 
-/-- If the loosest decoder rejects, every decoder rejects. -/
+/-- If the loosest decoder rejects, every decoder rejects,
+since every configuration sits below it. -/
 theorem loosest_rejects_all (dict : DecodeDictionary)
-    (input : ByteArray) (cfg : DecoderConfig)
-    (hle : Zstd.DecoderConfigLe cfg loosestConfig) :
+    (input : ByteArray) (cfg : DecoderConfig) :
     (∃ e, decodeFrames loosestConfig dict input = .error e) →
     ∃ e, decodeFrames cfg dict input = .error e := by
   intro h
   obtain ⟨e, he⟩ := h
+  have hle : Zstd.DecoderConfigLe cfg loosestConfig :=
+    ⟨fun hc => by simp [loosestConfig] at hc, trivial⟩
   cases hc : decodeFrames cfg dict input with
   | error e' => exact ⟨e', rfl⟩
   | ok out =>
@@ -1523,8 +1508,8 @@ theorem loosest_rejects_all (dict : DecodeDictionary)
     rw [he] at h2
     cases h2
 
-/-- If any decoder rejects, the strictest decoder rejects:
-rejection always matches the strictest decoder. -/
+/-- If a decoder at or above the strictest rejects, the
+strictest decoder rejects too. -/
 theorem rejects_match_strictest (dict : DecodeDictionary)
     (input : ByteArray) (cfg : DecoderConfig)
     (hle : Zstd.DecoderConfigLe strictestConfig cfg) :
@@ -1570,36 +1555,27 @@ theorem windowSizeLe_join_right (a b : Option Nat) :
       show y ≤ max x y
       exact Nat.le_max_right x y
 
-/-- Join of two configurations: non-strict, allows an offset
-when either does, and joins the window limits. -/
+/-- Join of two configurations: non-strict, with the joined
+window limit. -/
 def joinConfig (cfg1 cfg2 : DecoderConfig) : DecoderConfig where
   strict := false
-  offsetAllowed := fun ctx => cfg1.offsetAllowed ctx || cfg2.offsetAllowed ctx
   maxWindowSize := joinWindowSize cfg1.maxWindowSize cfg2.maxWindowSize
 
 theorem le_join_left (cfg1 cfg2 : DecoderConfig) :
-    Zstd.DecoderConfigLe cfg1 (joinConfig cfg1 cfg2) := by
-  refine ⟨fun h => by simp [joinConfig] at h, fun ctx h => ?_,
+    Zstd.DecoderConfigLe cfg1 (joinConfig cfg1 cfg2) :=
+  ⟨fun h => by simp [joinConfig] at h,
     windowSizeLe_join_left cfg1.maxWindowSize cfg2.maxWindowSize⟩
-  simp only [joinConfig]
-  rw [h]
-  rfl
 
 theorem le_join_right (cfg1 cfg2 : DecoderConfig) :
-    Zstd.DecoderConfigLe cfg2 (joinConfig cfg1 cfg2) := by
-  refine ⟨fun h => by simp [joinConfig] at h, fun ctx h => ?_,
+    Zstd.DecoderConfigLe cfg2 (joinConfig cfg1 cfg2) :=
+  ⟨fun h => by simp [joinConfig] at h,
     windowSizeLe_join_right cfg1.maxWindowSize cfg2.maxWindowSize⟩
-  simp only [joinConfig]
-  rw [h]
-  exact Bool.or_true _
 
-/-- Any two configurations above the strictest that both accept
-an input produce the same output: both lift to their join, which
-is deterministic. -/
+/-- Any two configurations that both accept an input produce
+the same output: both lift to their join, which is above
+both sides by construction and is deterministic. -/
 theorem accepting_configs_agree (dict : DecodeDictionary)
     (input : ByteArray) {cfg1 cfg2 : DecoderConfig}
-    (h1 : Zstd.DecoderConfigLe strictestConfig cfg1)
-    (h2 : Zstd.DecoderConfigLe strictestConfig cfg2)
     (out1 out2 : Array UInt8) :
     decodeFrames cfg1 dict input = .ok out1 →
     decodeFrames cfg2 dict input = .ok out2 → out1 = out2 := by
