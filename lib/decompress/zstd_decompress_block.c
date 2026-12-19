@@ -645,7 +645,7 @@ size_t ZSTD_decodeSeqHeaders(ZSTD_DCtx* dctx, int* nbSeqPtr,
     nbSeq = *ip++;
     if (nbSeq > 0x7F) {
         if (nbSeq == 0xFF) {
-            RETURN_ERROR_IF(ip+2 > iend, srcSize_wrong, "");
+            RETURN_ERROR_IF((size_t)(iend-ip) < 2, srcSize_wrong, "");
             nbSeq = MEM_readLE16(ip) + LONGNBSEQ;
             ip+=2;
         } else {
@@ -663,7 +663,7 @@ size_t ZSTD_decodeSeqHeaders(ZSTD_DCtx* dctx, int* nbSeqPtr,
     }
 
     /* FSE table descriptors */
-    RETURN_ERROR_IF(ip+1 > iend, srcSize_wrong, ""); /* minimum possible size: 1 byte for symbol encoding types */
+    RETURN_ERROR_IF((size_t)(iend-ip) < 1, srcSize_wrong, ""); /* minimum possible size: 1 byte for symbol encoding types */
     RETURN_ERROR_IF(*ip & 3, corruption_detected, ""); /* The last field, Reserved, must be all-zeroes. */
     {   SymbolEncodingType_e const LLtype = (SymbolEncodingType_e)(*ip >> 6);
         SymbolEncodingType_e const OFtype = (SymbolEncodingType_e)((*ip >> 4) & 3);
