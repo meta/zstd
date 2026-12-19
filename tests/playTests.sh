@@ -136,7 +136,7 @@ esac
 
 MTIME="stat -c %Y"
 case "$UNAME" in
-    Darwin | FreeBSD | OpenBSD | NetBSD) MTIME="stat -f %m" ;;
+    Darwin | FreeBSD | OpenBSD | NetBSD | MidnightBSD) MTIME="stat -f %m" ;;
 esac
 
 assertSameMTime() {
@@ -148,7 +148,7 @@ assertSameMTime() {
 
 GET_PERMS="stat -c %a"
 case "$UNAME" in
-    Darwin | FreeBSD | OpenBSD | NetBSD) GET_PERMS="stat -f %Lp" ;;
+    Darwin | FreeBSD | OpenBSD | NetBSD | MidnightBSD) GET_PERMS="stat -f %Lp" ;;
 esac
 
 assertFilePermissions() {
