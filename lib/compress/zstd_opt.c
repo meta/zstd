@@ -266,6 +266,104 @@ ZSTD_rescaleFreqs(optState_t* const optPtr,
     ZSTD_setBasePrices(optPtr, optLevel);
 }
 
+/* Adaptive decode-cost model (levels 109+).
+ * Score the previous block from its short-match share, literal-byte share and
+ * sequence density, smooth the score with a 3:1 EMA, and interpolate the
+ * per-sequence/literal costs. The smoothing avoids oscillating the following
+ * block's statistics when the model toggles. */
+static U32 ZSTD_optDecodePressure(const optState_t* optPtr)
+{
+    U32 const seq = optPtr->bcSeqCount;
+    U64 const total = (U64)optPtr->bcLitBytes + optPtr->bcMatchBytes;
+    U32 shortScore, litScore, seqScore;
+    if (seq == 0 || total == 0) return 0;
+    /* short matches: map 20%..70% to 0..1000 */
+    {   U32 const sh = (U32)((U64)optPtr->bcShortCount * 1000 / seq);
+        shortScore = (sh <= 200) ? 0 : (sh >= 700) ? 1000 : (sh - 200) * 1000 / 500;
+    }
+    /* literal bytes: map 0%..5% to 0..1000 */
+    {   U32 const ls = (U32)((U64)optPtr->bcLitBytes * 1000 / total);
+        litScore = (ls >= 50) ? 1000 : ls * 1000 / 50;
+    }
+    /* sequences per KB: map 60..140 to 0..1000 */
+    {   U32 const spk = (U32)((U64)seq * 1024 / total);
+        seqScore = (spk <= 60) ? 0 : (spk >= 140) ? 1000 : (spk - 60) * 1000 / 80;
+    }
+    return (shortScore * 50 + litScore * 30 + seqScore * 20) / 100;
+}
+
+/* Configure the decoder-cost fields for the current block. Level 0 keeps the historical
+ * "0.2 bit per match" heuristic; levels 1..5 add lambda * estimated decode cycles.
+ * Level 109 only tracks statistics; 110..113 derive a continuous lambda from the
+ * smoothed pressure and interpolate the per-sequence/literal costs. */
+static void
+ZSTD_optSetDecodeCost(optState_t* optPtr, int level)
+{
+    U32 lambda = 0, seq = 0, lit = 0, matchDiv = 1, off = 0, offThr = 0;
+    U32 defaultSeq = BITCOST_MULTIPLIER / 5;
+    optPtr->bcTrackStats = (level >= 109);
+    if (level >= 109) {
+        U32 const score = ZSTD_optDecodePressure(optPtr);
+        U32 pressure;
+        U32 t = 0;
+        if (optPtr->bcSeqCount == 0) optPtr->bcPressureEMA = 0;
+        else optPtr->bcPressureEMA = (3 * optPtr->bcPressureEMA + score + 2) / 4;
+        pressure = optPtr->bcPressureEMA;
+        if (level >= 110) {
+            U32 maxLambda, lo, hi;
+            switch (level) {
+            case 112:   /* conservative */
+                maxLambda = 16; lo = 450; hi = 750;
+                break;
+            case 113:   /* near-free */
+                maxLambda = 8; lo = 300; hi = 650;
+                break;
+            case 111:   /* balanced */
+                maxLambda = 16; lo = 150; hi = 700;
+                break;
+            default:    /* 110: aggressive */
+                maxLambda = 32; lo = 150; hi = 700;
+                break;
+            }
+            if (pressure <= lo) t = 0;
+            else if (pressure >= hi) t = 1000;
+            else t = (pressure - lo) * 1000 / (hi - lo);
+            lambda = (maxLambda * t + 500) / 1000;
+            seq = 10 + (62 * t + 500) / 1000;
+            lit = (t >= 500) ? 1 : 2;
+            matchDiv = 2; off = 600; offThr = 21;
+            /* when the pressure is zero, keep the historical heuristic so the output
+             * is byte-identical to level 0 on blocks that do not trigger */
+            defaultSeq = (lambda == 0) ? BITCOST_MULTIPLIER / 5 : 0;
+        } /* level 109: stats only, keep the historical pricing */
+        DEBUGLOG(2, "decode-pressure level=%d score=%u ema=%u t=%u lambda=%u seq=%u lit=%u "
+                    "(seqCnt=%u litBytes=%u matchBytes=%u short=%u)",
+                 level, score, pressure, t, lambda, seq, lit,
+                 optPtr->bcSeqCount, optPtr->bcLitBytes, optPtr->bcMatchBytes,
+                 optPtr->bcShortCount);
+        optPtr->bcSeqCount = 0;
+        optPtr->bcLitBytes = 0;
+        optPtr->bcMatchBytes = 0;
+        optPtr->bcShortCount = 0;
+    } else {
+        switch (level) {
+        case 1: lambda = 16; seq = 72; lit = 1; matchDiv = 2; off = 600; offThr = 21; defaultSeq = 0; break;
+        case 2: lambda = 32; seq = 72; lit = 1; matchDiv = 2; off = 600; offThr = 21; defaultSeq = 0; break;
+        case 3: lambda = 64; seq = 72; lit = 1; matchDiv = 2; off = 600; offThr = 21; defaultSeq = 0; break;
+        case 4: lambda = 16; seq = 10; lit = 2; matchDiv = 2; off = 600; offThr = 21; defaultSeq = 0; break;
+        case 5: lambda = 32; seq = 10; lit = 2; matchDiv = 2; off = 600; offThr = 21; defaultSeq = 0; break;
+        default: break;
+        }
+    }
+    optPtr->bcLambda = lambda;
+    optPtr->bcSeq = seq;
+    optPtr->bcLit = lit;
+    optPtr->bcMatchDiv = matchDiv;
+    optPtr->bcOff = off;
+    optPtr->bcOffThr = offThr;
+    optPtr->bcDefaultSeq = defaultSeq;
+}
+
 /* ZSTD_rawLiteralsCost() :
  * price of literals (only) in specified segment (which length can be 0).
  * does not include price of literalLength symbol */
@@ -277,10 +375,12 @@ static U32 ZSTD_rawLiteralsCost(const BYTE* const literals, U32 const litLength,
     if (litLength == 0) return 0;
 
     if (!ZSTD_compressedLiterals(optPtr))
-        return (litLength << 3) * BITCOST_MULTIPLIER;  /* Uncompressed - 8 bytes per literal. */
+        return (litLength << 3) * BITCOST_MULTIPLIER
+             + optPtr->bcLambda * optPtr->bcLit * litLength;  /* Uncompressed - 8 bytes per literal. */
 
     if (optPtr->priceType == zop_predef)
-        return (litLength*6) * BITCOST_MULTIPLIER;  /* 6 bit per literal - no statistic used */
+        return (litLength*6) * BITCOST_MULTIPLIER
+             + optPtr->bcLambda * optPtr->bcLit * litLength;  /* 6 bit per literal - no statistic used */
 
     /* dynamic statistics */
     {   U32 price = optPtr->litSumBasePrice * litLength;
@@ -292,7 +392,7 @@ static U32 ZSTD_rawLiteralsCost(const BYTE* const literals, U32 const litLength,
             if (UNLIKELY(litPrice > litPriceMax)) litPrice = litPriceMax;
             price -= litPrice;
         }
-        return price;
+        return price + optPtr->bcLambda * optPtr->bcLit * litLength;
     }
 }
 
@@ -351,7 +451,12 @@ ZSTD_getMatchPrice(U32 const offBase,
         price += (ML_bits[mlCode] * BITCOST_MULTIPLIER) + (optPtr->matchLengthSumBasePrice - WEIGHT(optPtr->matchLengthFreq[mlCode], optLevel));
     }
 
-    price += BITCOST_MULTIPLIER / 5;   /* heuristic : make matches a bit more costly to favor less sequences -> faster decompression speed */
+    price += optPtr->bcDefaultSeq;   /* 0.2 bit heuristic when the decode-cost model is disabled */
+    if (optPtr->bcLambda) {
+        price += optPtr->bcLambda * (optPtr->bcSeq
+                 + matchLength / optPtr->bcMatchDiv
+                 + ((offCode >= optPtr->bcOffThr) ? optPtr->bcOff : 0u));
+    }
 
     DEBUGLOG(8, "ZSTD_getMatchPrice(ml:%u) = %u", matchLength, price);
     return price;
@@ -389,6 +494,14 @@ static void ZSTD_updateStats(optState_t* const optPtr,
         U32 const mlCode = ZSTD_MLcode(mlBase);
         optPtr->matchLengthFreq[mlCode]++;
         optPtr->matchLengthSum++;
+    }
+
+    /* Adaptive decode-cost model: exact statistics for the next block's score. */
+    if (optPtr->bcTrackStats) {
+        optPtr->bcSeqCount++;
+        optPtr->bcLitBytes += litLength;
+        optPtr->bcMatchBytes += matchLength;
+        optPtr->bcShortCount += (matchLength <= 8);
     }
 }
 
@@ -1119,6 +1232,7 @@ ZSTD_compressBlock_opt_generic(ZSTD_MatchState_t* ms,
                 (U32)(ip - base), ms->window.dictLimit, ms->nextToUpdate);
     assert(optLevel <= 2);
     ZSTD_rescaleFreqs(optStatePtr, (const BYTE*)src, srcSize, optLevel);
+    ZSTD_optSetDecodeCost(optStatePtr, ms->decodeCostLevel);
     ip += (ip==prefixStart);
 
     /* Match Loop */
