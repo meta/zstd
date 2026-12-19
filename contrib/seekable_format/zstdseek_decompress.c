@@ -134,21 +134,133 @@
 
 #define ZSTD_SEEKABLE_NO_OUTPUT_PROGRESS_MAX 16
 
+static int ZSTD_seekable_checkedMulSize(size_t a, size_t b, size_t* out)
+{
+    if (a != 0 && b > ((size_t)-1) / a) {
+        return 0;
+    }
+    *out = a * b;
+    return 1;
+}
+
+static int ZSTD_seekable_checkedAddU64(U64 a, U64 b, U64* out)
+{
+    if (b > ((U64)-1) - a) {
+        return 0;
+    }
+    *out = a + b;
+    return 1;
+}
+
+static int ZSTD_seekable_applySeekOffset(size_t base, size_t limit,
+                                         long long offset, size_t* outPos)
+{
+    if (base > limit) {
+        return -1;
+    }
+    if (offset < 0) {
+        /* Compute magnitude in unsigned arithmetic to avoid UB on LLONG_MIN. */
+        unsigned long long const mag = (unsigned long long)(-(offset + 1)) + 1ULL;
+        if (mag > (unsigned long long)base) {
+            return -1;
+        }
+        *outPos = base - (size_t)mag;
+        return 0;
+    }
+    {   unsigned long long const delta = (unsigned long long)offset;
+        if (delta > (unsigned long long)(limit - base)) {
+            return -1;
+        }
+        *outPos = base + (size_t)delta;
+        return 0;
+    }
+}
+
+/* Bounds-checked sequential reader over a caller-owned scratch buffer. */
+typedef struct {
+    BYTE* data;
+    size_t capacity;
+    size_t pos;
+    size_t len;
+} ZSTD_seekBufReader;
+
+static void ZSTD_seekBufReader_init(ZSTD_seekBufReader* r, BYTE* buf, size_t capacity)
+{
+    r->data = buf;
+    r->capacity = capacity;
+    r->pos = 0;
+    r->len = 0;
+}
+
+static size_t ZSTD_seekBufReader_remaining(const ZSTD_seekBufReader* r)
+{
+    return r->len - r->pos;
+}
+
+static int ZSTD_seekBufReader_ensure(ZSTD_seekBufReader* r,
+                                     ZSTD_seekable_customFile src,
+                                     U32* srcRemaining,
+                                     size_t needed)
+{
+    if (needed > r->capacity) return -1;
+    if (ZSTD_seekBufReader_remaining(r) >= needed) return 0;
+
+    {   size_t const unread = ZSTD_seekBufReader_remaining(r);
+        size_t const freeSpace = r->capacity - unread;
+        size_t const toRead = MIN((size_t)(*srcRemaining), freeSpace);
+        if (unread > 0 && r->pos > 0) {
+            memmove(r->data, r->data + r->pos, unread);
+        }
+        r->pos = 0;
+        r->len = unread;
+        if (toRead > 0) {
+            if (src.read(src.opaque, r->data + unread, toRead) < 0) {
+                return -1;
+            }
+            *srcRemaining -= (U32)toRead;
+            r->len += toRead;
+        }
+    }
+    return ZSTD_seekBufReader_remaining(r) >= needed ? 0 : -1;
+}
+
+static int ZSTD_seekBufReader_readByte(ZSTD_seekBufReader* r, BYTE* out)
+{
+    if (ZSTD_seekBufReader_remaining(r) < 1) return -1;
+    *out = r->data[r->pos];
+    r->pos += 1;
+    return 0;
+}
+
+static int ZSTD_seekBufReader_readLE32(ZSTD_seekBufReader* r, U32* out)
+{
+    if (ZSTD_seekBufReader_remaining(r) < 4) return -1;
+    *out = MEM_readLE32(r->data + r->pos);
+    r->pos += 4;
+    return 0;
+}
+
 /* Special-case callbacks for FILE* and in-memory modes, so that we can treat
  * them the same way as the advanced API */
 static int ZSTD_seekable_read_FILE(void* opaque, void* buffer, size_t n)
 {
-    size_t const result = fread(buffer, 1, n, (FILE*)opaque);
-    if (result != n) {
-        return -1;
+    if (opaque == NULL) return -1;
+    if (n == 0) return 0;
+    if (buffer == NULL) return -1;
+    {   size_t const result = fread(buffer, 1, n, (FILE*)opaque);
+        if (result != n) {
+            return -1;
+        }
     }
     return 0;
 }
 
 static int ZSTD_seekable_seek_FILE(void* opaque, long long offset, int origin)
 {
-    int const ret = LONG_SEEK((FILE*)opaque, offset, origin);
-    if (ret) return ret;
+    if (opaque == NULL) return -1;
+    {   int const ret = LONG_SEEK((FILE*)opaque, offset, origin);
+        if (ret) return ret;
+    }
     return fflush((FILE*)opaque);
 }
 
@@ -162,7 +274,9 @@ static int ZSTD_seekable_read_buff(void* opaque, void* buffer, size_t n)
 {
     buffWrapper_t* const buff = (buffWrapper_t*)opaque;
     assert(buff != NULL);
-    if (buff->pos + n > buff->size) return -1;
+    if (buff->pos > buff->size || n > buff->size - buff->pos) return -1;
+    if (n == 0) return 0;
+    if (buff->ptr == NULL || buffer == NULL) return -1;
     memcpy(buffer, (const BYTE*)buff->ptr + buff->pos, n);
     buff->pos += n;
     return 0;
@@ -170,28 +284,29 @@ static int ZSTD_seekable_read_buff(void* opaque, void* buffer, size_t n)
 
 static int ZSTD_seekable_seek_buff(void* opaque, long long offset, int origin)
 {
-    buffWrapper_t* const buff = (buffWrapper_t*) opaque;
-    unsigned long long newOffset;
+    buffWrapper_t* const buff = (buffWrapper_t*)opaque;
+    size_t base;
+    size_t newPos;
     assert(buff != NULL);
     switch (origin) {
     case SEEK_SET:
-        assert(offset >= 0);
-        newOffset = (unsigned long long)offset;
+        if (offset < 0) return -1;
+        base = 0;
         break;
     case SEEK_CUR:
-        newOffset = (unsigned long long)((long long)buff->pos + offset);
+        base = buff->pos;
         break;
     case SEEK_END:
-        newOffset = (unsigned long long)((long long)buff->size + offset);
+        base = buff->size;
         break;
     default:
         assert(0);  /* not possible */
         return -1;
     }
-    if (newOffset > buff->size) {
+    if (ZSTD_seekable_applySeekOffset(base, buff->size, offset, &newPos) != 0) {
         return -1;
     }
-    buff->pos = newOffset;
+    buff->pos = newPos;
     return 0;
 }
 
@@ -260,18 +375,26 @@ size_t ZSTD_seekable_free(ZSTD_seekable* zs)
 
 ZSTD_seekTable* ZSTD_seekTable_create_fromSeekable(const ZSTD_seekable* zs)
 {
+    ZSTD_seekTable* st;
+    size_t entriesSize;
+    seekEntry_t* entries;
     assert(zs != NULL);
     if (zs->seekTable.entries == NULL) return NULL;
-    ZSTD_seekTable* const st = (ZSTD_seekTable*)malloc(sizeof(ZSTD_seekTable));
-    if (st==NULL) return NULL;
+    if (zs->seekTable.tableLen == ((size_t)-1)
+        || !ZSTD_seekable_checkedMulSize(sizeof(seekEntry_t),
+                                         zs->seekTable.tableLen + 1,
+                                         &entriesSize)) {
+        return NULL;
+    }
+    st = (ZSTD_seekTable*)malloc(sizeof(ZSTD_seekTable));
+    if (st == NULL) return NULL;
 
     st->checksumFlag = zs->seekTable.checksumFlag;
     st->tableLen = zs->seekTable.tableLen;
 
     /* Allocate an extra entry at the end to match logic of initial allocation */
-    size_t const entriesSize = sizeof(seekEntry_t) * (zs->seekTable.tableLen + 1);
-    seekEntry_t* const entries = (seekEntry_t*)malloc(entriesSize);
-    if (entries==NULL) {
+    entries = (seekEntry_t*)malloc(entriesSize);
+    if (entries == NULL) {
         free(st);
         return NULL;
     }
@@ -360,8 +483,11 @@ size_t ZSTD_seekable_getFrameCompressedSize(const ZSTD_seekable* zs, unsigned fr
 size_t ZSTD_seekTable_getFrameCompressedSize(const ZSTD_seekTable* st, unsigned frameIndex)
 {
     if (frameIndex >= st->tableLen) return ERROR(frameIndex_tooLarge);
-    return st->entries[frameIndex + 1].cOffset -
-           st->entries[frameIndex].cOffset;
+    {   U64 const diff = st->entries[frameIndex + 1].cOffset -
+                         st->entries[frameIndex].cOffset;
+        assert(diff <= UINT_MAX);
+        return (size_t)diff;
+    }
 }
 
 size_t ZSTD_seekable_getFrameDecompressedSize(const ZSTD_seekable* zs, unsigned frameIndex)
@@ -372,95 +498,121 @@ size_t ZSTD_seekable_getFrameDecompressedSize(const ZSTD_seekable* zs, unsigned 
 size_t ZSTD_seekTable_getFrameDecompressedSize(const ZSTD_seekTable* st, unsigned frameIndex)
 {
     if (frameIndex >= st->tableLen) return ERROR(frameIndex_tooLarge);
-    return st->entries[frameIndex + 1].dOffset -
-           st->entries[frameIndex].dOffset;
+    {   U64 const diff = st->entries[frameIndex + 1].dOffset -
+                         st->entries[frameIndex].dOffset;
+        assert(diff <= UINT_MAX);
+        return (size_t)diff;
+    }
 }
 
 static size_t ZSTD_seekable_loadSeekTable(ZSTD_seekable* zs)
 {
     int checksumFlag;
-    ZSTD_seekable_customFile src = zs->src;
-    /* read the footer, fixed size */
-    CHECK_IO(src.seek(src.opaque, -(int)ZSTD_seekTableFooterSize, SEEK_END));
-    CHECK_IO(src.read(src.opaque, zs->inBuff, ZSTD_seekTableFooterSize));
+    U32 numFrames;
+    BYTE sfd;
+    U32 footerMagic;
+    ZSTD_seekable_customFile const src = zs->src;
+    ZSTD_seekBufReader reader;
+    U32 footerRem = ZSTD_seekTableFooterSize;
 
-    if (MEM_readLE32(zs->inBuff + 5) != ZSTD_SEEKABLE_MAGICNUMBER) {
+    /* read the footer, fixed size */
+    CHECK_IO(src.seek(src.opaque, -(long long)ZSTD_seekTableFooterSize, SEEK_END));
+    ZSTD_seekBufReader_init(&reader, zs->inBuff, sizeof(zs->inBuff));
+    CHECK_IO(ZSTD_seekBufReader_ensure(&reader, src, &footerRem, ZSTD_seekTableFooterSize));
+    CHECK_IO(ZSTD_seekBufReader_readLE32(&reader, &numFrames));
+    CHECK_IO(ZSTD_seekBufReader_readByte(&reader, &sfd));
+    CHECK_IO(ZSTD_seekBufReader_readLE32(&reader, &footerMagic));
+
+    if (footerMagic != ZSTD_SEEKABLE_MAGICNUMBER) {
         return ERROR(prefix_unknown);
     }
 
-    {   BYTE const sfd = zs->inBuff[4];
-        checksumFlag = sfd >> 7;
+    checksumFlag = sfd >> 7;
+    /* check reserved bits */
+    if ((sfd >> 2) & 0x1f) {
+        return ERROR(corruption_detected);
+    }
 
-        /* check reserved bits */
-        if ((sfd >> 2) & 0x1f) {
-            return ERROR(corruption_detected);
-    }   }
+    /* numFrames is bounded by the format (the compressor never writes more
+     * than ZSTD_SEEKABLE_MAXFRAMES). Reject larger values before computing
+     * tableSize/frameSize so the U32 arithmetic below cannot wrap. */
+    if (numFrames > ZSTD_SEEKABLE_MAXFRAMES) return ERROR(corruption_detected);
 
-    {   U32 const numFrames = MEM_readLE32(zs->inBuff);
-        U32 const sizePerEntry = 8 + (checksumFlag?4:0);
+    {   U32 const sizePerEntry = 8U + (checksumFlag ? 4U : 0U);
         U32 const tableSize = sizePerEntry * numFrames;
-        U32 const frameSize = tableSize + ZSTD_seekTableFooterSize + ZSTD_SKIPPABLEHEADERSIZE;
-
+        U32 const expectedPayloadSize = tableSize + ZSTD_seekTableFooterSize;
+        U32 const frameSize = expectedPayloadSize + ZSTD_SKIPPABLEHEADERSIZE;
         U32 remaining = frameSize - ZSTD_seekTableFooterSize; /* don't need to re-read footer */
+        U32 skippableMagic;
+        U32 headerPayloadSize;
 
-        /* numFrames is bounded by the format (the compressor never writes more
-         * than ZSTD_SEEKABLE_MAXFRAMES). A larger value can only come from a
-         * corrupt footer and overflows the tableSize/frameSize math above, so
-         * reject it before those values are used to seek or size the table. */
-        if (numFrames > ZSTD_SEEKABLE_MAXFRAMES) return ERROR(corruption_detected);
+        CHECK_IO(src.seek(src.opaque, -(S64)frameSize, SEEK_END));
+        ZSTD_seekBufReader_init(&reader, zs->inBuff, sizeof(zs->inBuff));
+        CHECK_IO(ZSTD_seekBufReader_ensure(&reader, src, &remaining, ZSTD_SKIPPABLEHEADERSIZE));
+        CHECK_IO(ZSTD_seekBufReader_readLE32(&reader, &skippableMagic));
+        CHECK_IO(ZSTD_seekBufReader_readLE32(&reader, &headerPayloadSize));
 
-        {   U32 const toRead = MIN(remaining, SEEKABLE_BUFF_SIZE);
-            CHECK_IO(src.seek(src.opaque, -(S64)frameSize, SEEK_END));
-            CHECK_IO(src.read(src.opaque, zs->inBuff, toRead));
-            remaining -= toRead;
-        }
-
-        if (MEM_readLE32(zs->inBuff) != (ZSTD_MAGIC_SKIPPABLE_START | 0xE)) {
+        if (skippableMagic != (ZSTD_MAGIC_SKIPPABLE_START | 0xE)) {
             return ERROR(prefix_unknown);
         }
-        if (MEM_readLE32(zs->inBuff+4) + ZSTD_SKIPPABLEHEADERSIZE != frameSize) {
+        if (headerPayloadSize != expectedPayloadSize) {
             return ERROR(prefix_unknown);
         }
 
         {   /* Allocate an extra entry at the end so that we can do size
              * computations on the last element without special case */
-            seekEntry_t* const entries = (seekEntry_t*)malloc(sizeof(seekEntry_t) * (numFrames + 1));
-
+            size_t entriesSize;
+            seekEntry_t* entries;
             U32 idx = 0;
-            U32 pos = 8;
-
             U64 cOffset = 0;
             U64 dOffset = 0;
 
+            if (!ZSTD_seekable_checkedMulSize(sizeof(seekEntry_t),
+                                              (size_t)numFrames + 1,
+                                              &entriesSize)) {
+                return ERROR(memory_allocation);
+            }
+            entries = (seekEntry_t*)malloc(entriesSize);
             if (entries == NULL) return ERROR(memory_allocation);
 
             /* compute cumulative positions */
             for (; idx < numFrames; idx++) {
-                if (pos + sizePerEntry > SEEKABLE_BUFF_SIZE) {
-                    U32 const offset = SEEKABLE_BUFF_SIZE - pos;
-                    U32 const toRead = MIN(remaining, SEEKABLE_BUFF_SIZE - offset);
-                    memmove(zs->inBuff, zs->inBuff + pos, offset); /* move any data we haven't read yet */
-                    if (src.read(src.opaque, zs->inBuff+offset, toRead) < 0) {
-                        free(entries);
-                        return ERROR(seekableIO);
-                    }
-                    remaining -= toRead;
-                    pos = 0;
+                U32 frameCSize;
+                U32 frameDSize;
+                U64 nextCOffset;
+                U64 nextDOffset;
+                if (ZSTD_seekBufReader_ensure(&reader, src, &remaining, sizePerEntry) < 0) {
+                    free(entries);
+                    return ERROR(seekableIO);
+                }
+                if (ZSTD_seekBufReader_readLE32(&reader, &frameCSize) < 0
+                    || ZSTD_seekBufReader_readLE32(&reader, &frameDSize) < 0) {
+                    free(entries);
+                    return ERROR(seekableIO);
                 }
                 entries[idx].cOffset = cOffset;
                 entries[idx].dOffset = dOffset;
+                entries[idx].checksum = 0;
 
-                cOffset += MEM_readLE32(zs->inBuff + pos);
-                pos += 4;
-                dOffset += MEM_readLE32(zs->inBuff + pos);
-                pos += 4;
                 if (checksumFlag) {
-                    entries[idx].checksum = MEM_readLE32(zs->inBuff + pos);
-                    pos += 4;
+                    if (ZSTD_seekBufReader_readLE32(&reader, &entries[idx].checksum) < 0) {
+                        free(entries);
+                        return ERROR(seekableIO);
+                    }
                 }
+
+                if (!ZSTD_seekable_checkedAddU64(cOffset, (U64)frameCSize, &nextCOffset)
+                    || nextCOffset > (U64)LLONG_MAX
+                    || !ZSTD_seekable_checkedAddU64(dOffset, (U64)frameDSize, &nextDOffset)) {
+                    free(entries);
+                    return ERROR(corruption_detected);
+                }
+                cOffset = nextCOffset;
+                dOffset = nextDOffset;
             }
             entries[numFrames].cOffset = cOffset;
             entries[numFrames].dOffset = dOffset;
+            entries[numFrames].checksum = 0;
 
             zs->seekTable.entries = entries;
             zs->seekTable.tableLen = numFrames;
@@ -503,6 +655,8 @@ size_t ZSTD_seekable_initAdvanced(ZSTD_seekable* zs, ZSTD_seekable_customFile sr
         zs->buffWrapper = (buffWrapper_t){NULL, 0, 0};
     }
 
+    if (src.read == NULL || src.seek == NULL) return ERROR(seekableIO);
+
     {   const size_t dstreamInit = ZSTD_initDStream(zs->dstream);
         if (ZSTD_isError(dstreamInit)) return dstreamInit; }
     /* Publish the new seek table only after all initialization has succeeded. */
@@ -511,16 +665,20 @@ size_t ZSTD_seekable_initAdvanced(ZSTD_seekable* zs, ZSTD_seekable_customFile sr
 
 static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, size_t len, unsigned long long offset)
 {
+    unsigned long long eos;
+    unsigned long long targetEnd;
+    U32 targetFrame;
+    U32 noOutputProgressCount = 0;
+    size_t srcBytesRead = 0;
     if (zs->seekTable.entries == NULL) return ERROR(init_missing);
-    unsigned long long const eos = zs->seekTable.entries[zs->seekTable.tableLen].dOffset;
+    eos = zs->seekTable.entries[zs->seekTable.tableLen].dOffset;
     if (offset > eos) return ERROR(parameter_outOfBound);
     if (len > eos - offset) {
         len = (size_t)(eos - offset);
     }
+    targetEnd = offset + len;
 
-    U32 targetFrame = ZSTD_seekable_offsetToFrameIndex(zs, offset);
-    U32 noOutputProgressCount = 0;
-    size_t srcBytesRead = 0;
+    targetFrame = ZSTD_seekable_offsetToFrameIndex(zs, offset);
     do {
         /* check if we can continue from a previous decompress job */
         if (targetFrame != zs->curFrame || offset < zs->decompressedOffset) {
@@ -528,7 +686,9 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
              * rather than reuse uninitialized or stale input state. */
             zs->curFrame = (U32)-1;
 
-            assert(zs->seekTable.entries[targetFrame].cOffset < LLONG_MAX);
+            if (zs->seekTable.entries[targetFrame].cOffset > (U64)LLONG_MAX) {
+                return ERROR(corruption_detected);
+            }
             CHECK_IO(zs->src.seek(zs->src.opaque,
                                   (long long)zs->seekTable.entries[targetFrame].cOffset,
                                   SEEK_SET));
@@ -542,7 +702,7 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
             zs->curFrame = targetFrame;
         }
 
-        while (zs->decompressedOffset < offset + len) {
+        while (zs->decompressedOffset < targetEnd) {
             size_t toRead;
             ZSTD_outBuffer outTmp;
             size_t prevOutPos;
@@ -562,11 +722,11 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
                 return toRead;
             }
 
-            if (zs->seekTable.checksumFlag) {
-                XXH64_update(&zs->xxhState, (BYTE*)outTmp.dst + prevOutPos,
-                             outTmp.pos - prevOutPos);
-            }
             forwardProgress = outTmp.pos - prevOutPos;
+            if (zs->seekTable.checksumFlag && forwardProgress > 0) {
+                XXH64_update(&zs->xxhState, (const BYTE*)outTmp.dst + prevOutPos,
+                             forwardProgress);
+            }
             if (forwardProgress == 0) {
                 if (noOutputProgressCount++ > ZSTD_SEEKABLE_NO_OUTPUT_PROGRESS_MAX) {
                     return ERROR(seekableIO);
@@ -594,7 +754,7 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
                     return ERROR(corruption_detected);
                 }
 
-                if (zs->decompressedOffset < offset + len) {
+                if (zs->decompressedOffset < targetEnd) {
                     /* The checked boundary must advance to a later entry. */
                     U32 const nextFrame = ZSTD_seekable_offsetToFrameIndex(zs, zs->decompressedOffset);
                     assert(nextFrame > targetFrame);
@@ -611,8 +771,8 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
                 zs->in.size = toRead;
                 zs->in.pos = 0;
             }
-        }  /* while (zs->decompressedOffset < offset + len) */
-    } while (zs->decompressedOffset != offset + len);
+        }  /* while (zs->decompressedOffset < targetEnd) */
+    } while (zs->decompressedOffset != targetEnd);
 
     return len;
 }
@@ -633,9 +793,11 @@ size_t ZSTD_seekable_decompressFrame(ZSTD_seekable* zs, void* dst, size_t dstSiz
         return ERROR(frameIndex_tooLarge);
     }
 
-    {   size_t const decompressedSize =
+    {   U64 const diff =
                 zs->seekTable.entries[frameIndex + 1].dOffset -
                 zs->seekTable.entries[frameIndex].dOffset;
+        size_t const decompressedSize = (size_t)diff;
+        assert(diff <= UINT_MAX);
         if (dstSize < decompressedSize) {
             return ERROR(dstSize_tooSmall);
         }

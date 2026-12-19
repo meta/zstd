@@ -63,6 +63,15 @@ struct ZSTD_seekable_CStream_s {
     int writingSeekTable;
 };
 
+static int ZSTD_frameLog_checkedMulSize(size_t a, size_t b, size_t* out)
+{
+    if (a != 0 && b > ((size_t)-1) / a) {
+        return 0;
+    }
+    *out = a * b;
+    return 1;
+}
+
 static size_t ZSTD_seekable_frameLog_allocVec(ZSTD_frameLog* fl)
 {
     /* allocate some initial space */
@@ -90,7 +99,7 @@ ZSTD_frameLog* ZSTD_seekable_createFrameLog(int checksumFlag)
         return NULL;
     }
 
-    fl->checksumFlag = checksumFlag;
+    fl->checksumFlag = checksumFlag ? 1 : 0;
     fl->seekTablePos = 0;
     fl->seekTableIndex = 0;
     fl->size = 0;
@@ -152,7 +161,7 @@ size_t ZSTD_seekable_initCStream(ZSTD_seekable_CStream* zcs,
     zcs->maxFrameSize = maxFrameSize ?
                         maxFrameSize : ZSTD_SEEKABLE_MAX_FRAME_DECOMPRESSED_SIZE;
 
-    zcs->framelog.checksumFlag = checksumFlag;
+    zcs->framelog.checksumFlag = checksumFlag ? 1 : 0;
     if (zcs->framelog.checksumFlag) {
         XXH64_reset(&zcs->xxhState, 0);
     }
@@ -175,9 +184,17 @@ size_t ZSTD_seekable_logFrame(ZSTD_frameLog* fl,
     /* grow the buffer if required */
     if (fl->size == fl->capacity) {
         /* exponential size increase for constant amortized runtime */
-        size_t const newCapacity = fl->capacity * 2;
-        framelogEntry_t* const newEntries = (framelogEntry_t*)realloc(fl->entries,
-                sizeof(framelogEntry_t) * newCapacity);
+        size_t newCapacity = (size_t)fl->capacity * 2;
+        size_t allocBytes;
+        framelogEntry_t* newEntries;
+        if (newCapacity == 0) newCapacity = 16;
+        if (newCapacity > ZSTD_SEEKABLE_MAXFRAMES) {
+            newCapacity = ZSTD_SEEKABLE_MAXFRAMES;
+        }
+        if (!ZSTD_frameLog_checkedMulSize(sizeof(framelogEntry_t), newCapacity, &allocBytes)) {
+            return ERROR(memory_allocation);
+        }
+        newEntries = (framelogEntry_t*)realloc(fl->entries, allocBytes);
 
         if (newEntries == NULL) return ERROR(memory_allocation);
 
@@ -227,8 +244,10 @@ size_t ZSTD_seekable_endFrame(ZSTD_seekable_CStream* zcs, ZSTD_outBuffer* output
 
 size_t ZSTD_seekable_compressStream(ZSTD_seekable_CStream* zcs, ZSTD_outBuffer* output, ZSTD_inBuffer* input)
 {
-    const BYTE* const inBase = (const BYTE*) input->src + input->pos;
-    size_t inLen = input->size - input->pos;
+    size_t inLen;
+    if (input->pos > input->size) return ERROR(srcSize_wrong);
+    if (output->pos > output->size) return ERROR(dstSize_tooSmall);
+    inLen = input->size - input->pos;
 
     assert(zcs->maxFrameSize < INT_MAX);
     ZSTD_CCtx_setParameter(zcs->cstream, ZSTD_c_srcSizeHint, (int)zcs->maxFrameSize);
@@ -236,6 +255,7 @@ size_t ZSTD_seekable_compressStream(ZSTD_seekable_CStream* zcs, ZSTD_outBuffer* 
 
     /* if we haven't finished flushing the last frame, don't start writing a new one */
     if (inLen > 0) {
+        const BYTE* const inBase = (const BYTE*)input->src + input->pos;
         ZSTD_inBuffer inTmp = { inBase, inLen, 0 };
         size_t const prevOutPos = output->pos;
 
@@ -279,17 +299,23 @@ static inline size_t ZSTD_stwrite32(ZSTD_frameLog* fl,
                                     ZSTD_outBuffer* output, U32 const value,
                                     U32 const offset)
 {
+    assert(output->pos <= output->size);
     if (fl->seekTablePos < offset + 4) {
-        BYTE tmp[4]; /* so that we can work with buffers too small to write a whole word to */
-        size_t const lenWrite =
-                MIN(output->size - output->pos, offset + 4 - fl->seekTablePos);
-        MEM_writeLE32(tmp, value);
-        memcpy((BYTE*)output->dst + output->pos,
-               tmp + (fl->seekTablePos - offset), lenWrite);
-        output->pos += lenWrite;
-        fl->seekTablePos += (U32)lenWrite;
+        if (fl->seekTablePos < offset) return ERROR(GENERIC);
+        {   BYTE tmp[4]; /* so that we can work with buffers too small to write a whole word to */
+            size_t const alreadyWritten = (size_t)(fl->seekTablePos - offset);
+            size_t const wordRem = 4 - alreadyWritten;
+            size_t const lenWrite = MIN(output->size - output->pos, wordRem);
+            if (lenWrite > 0) {
+                MEM_writeLE32(tmp, value);
+                memcpy((BYTE*)output->dst + output->pos,
+                       tmp + alreadyWritten, lenWrite);
+                output->pos += lenWrite;
+                fl->seekTablePos += (U32)lenWrite;
+            }
 
-        if (lenWrite < 4) return ZSTD_seekable_seekTableSize(fl) - fl->seekTablePos;
+            if (lenWrite < wordRem) return ZSTD_seekable_seekTableSize(fl) - fl->seekTablePos;
+        }
     }
     return 0;
 }
@@ -305,6 +331,8 @@ size_t ZSTD_seekable_writeSeekTable(ZSTD_frameLog* fl, ZSTD_outBuffer* output)
 
     size_t const sizePerFrame = 8 + (fl->checksumFlag?4:0);
     size_t const seekTableLen = ZSTD_seekable_seekTableSize(fl);
+
+    if (output->pos > output->size) return ERROR(dstSize_tooSmall);
 
     CHECK_Z(ZSTD_stwrite32(fl, output, ZSTD_MAGIC_SKIPPABLE_START | 0xE, 0));
     assert(seekTableLen <= (size_t)UINT_MAX);
@@ -336,7 +364,7 @@ size_t ZSTD_seekable_writeSeekTable(ZSTD_frameLog* fl, ZSTD_outBuffer* output)
 
     if (output->size - output->pos < 1) return seekTableLen - fl->seekTablePos;
     if (fl->seekTablePos < seekTableLen - 4) {
-        BYTE const sfd = (BYTE)((fl->checksumFlag) << 7);
+        BYTE const sfd = (BYTE)((fl->checksumFlag ? 1U : 0U) << 7);
 
         ((BYTE*)output->dst)[output->pos] = sfd;
         output->pos++;
