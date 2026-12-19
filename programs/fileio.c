@@ -571,6 +571,7 @@ FIO_prefs_t* FIO_createPreferences(void)
     ret->ldmBucketSizeLog = FIO_LDM_PARAM_NOTSET;
     ret->ldmHashRateLog = FIO_LDM_PARAM_NOTSET;
     ret->streamSrcSize = 0;
+    ret->hasStreamSrcSize = 0;
     ret->targetCBlockSize = 0;
     ret->srcSizeHint = 0;
     ret->testMode = 0;
@@ -679,6 +680,7 @@ void FIO_setRsyncable(FIO_prefs_t* const prefs, int rsyncable) {
 
 void FIO_setStreamSrcSize(FIO_prefs_t* const prefs, size_t streamSrcSize) {
     prefs->streamSrcSize = streamSrcSize;
+    prefs->hasStreamSrcSize = 1;
 }
 
 void FIO_setTargetCBlockSize(FIO_prefs_t* const prefs, size_t targetCBlockSize) {
@@ -1548,7 +1550,7 @@ static cRess_t FIO_createCResources(FIO_prefs_t* const prefs,
         U64 const dictSize = UTIL_getFileSizeStat(&ress.dictFileStat);
         unsigned long long const ssSize = (unsigned long long)prefs->streamSrcSize;
         useMMap |= dictSize > prefs->memLimit;
-        FIO_adjustParamsForPatchFromMode(prefs, &comprParams, dictSize, ssSize > 0 ? ssSize : maxSrcFileSize, cLevel);
+        FIO_adjustParamsForPatchFromMode(prefs, &comprParams, dictSize, prefs->hasStreamSrcSize ? ssSize : maxSrcFileSize, cLevel);
     }
 
     dictBufferType = (useMMap && !forceNoUseMMap) ? FIO_mmapDict : FIO_mallocDict;
@@ -1928,7 +1930,7 @@ FIO_compressZstdFrame(FIO_ctx_t* const fCtx,
     if (fileSize != UTIL_FILESIZE_UNKNOWN) {
         pledgedSrcSize = fileSize;
         CHECK(ZSTD_CCtx_setPledgedSrcSize(ress->cctx, fileSize));
-    } else if (prefs->streamSrcSize > 0) {
+    } else if (prefs->hasStreamSrcSize) {
       /* unknown source size; use the declared stream size */
       pledgedSrcSize = prefs->streamSrcSize;
       CHECK( ZSTD_CCtx_setPledgedSrcSize(ress->cctx, prefs->streamSrcSize) );
@@ -2547,7 +2549,7 @@ void FIO_displayCompressionParameters(const FIO_prefs_t* prefs)
         DISPLAY(" --adapt=min=%d,max=%d", prefs->minAdaptLevel, prefs->maxAdaptLevel);
     DISPLAY("%s", INDEX(rowMatchFinderOptions, prefs->useRowMatchFinder));
     DISPLAY("%s", prefs->rsyncable ? " --rsyncable" : "");
-    if (prefs->streamSrcSize)
+    if (prefs->hasStreamSrcSize)
         DISPLAY(" --stream-size=%u", (unsigned) prefs->streamSrcSize);
     if (prefs->srcSizeHint)
         DISPLAY(" --size-hint=%d", prefs->srcSizeHint);
