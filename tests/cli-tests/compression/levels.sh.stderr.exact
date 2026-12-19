@@ -74,6 +74,10 @@ ZSTD_CLEVEL=3a7 zstd -f file -o file-env.zst -q    ; cmp file.zst file-env.zst
 Ignore environment variable setting ZSTD_CLEVEL=3a7: not a valid integer value 
 ZSTD_CLEVEL=5000000000 zstd -f file -o file-env.zst -q ; cmp file.zst file-env.zst
 Ignore environment variable setting ZSTD_CLEVEL=5000000000: numeric value too large 
+ZSTD_CLEVEL=3000000000 zstd -f file -o file-env.zst -q ; cmp file.zst file-env.zst
+Ignore environment variable setting ZSTD_CLEVEL=3000000000: numeric value too large 
+ZSTD_CLEVEL=-3000000000 zstd -f file -o file-env.zst -q ; cmp file.zst file-env.zst
+Ignore environment variable setting ZSTD_CLEVEL=-3000000000: numeric value too large 
 
 # Test environment clevel is overridden by command line
 ZSTD_CLEVEL=10 zstd -f file -1 -o file-1-env.zst -q
