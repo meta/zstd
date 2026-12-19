@@ -7161,6 +7161,8 @@ size_t ZSTD_compressSequences(ZSTD_CCtx* cctx,
     /* Transparent initialization stage, same as compressStream2() */
     DEBUGLOG(4, "ZSTD_compressSequences (nbSeqs=%zu,dstCapacity=%zu)", inSeqsSize, dstCapacity);
     assert(cctx != NULL);
+    RETURN_ERROR_IF(cctx->requestedParams.nbWorkers != 0, parameter_unsupported,
+                    "ZSTD_compressSequences does not support nbWorkers != 0");
     FORWARD_IF_ERROR(ZSTD_CCtx_init_compressStream2(cctx, ZSTD_e_end, srcSize), "CCtx initialization failed");
 
     /* Begin writing output, starting with frame header */
@@ -8189,6 +8191,8 @@ ZSTD_compressSequencesAndLiterals(ZSTD_CCtx* cctx,
     /* Transparent initialization stage, same as compressStream2() */
     DEBUGLOG(4, "ZSTD_compressSequencesAndLiterals (dstCapacity=%zu)", dstCapacity);
     assert(cctx != NULL);
+    RETURN_ERROR_IF(cctx->requestedParams.nbWorkers != 0, parameter_unsupported,
+                    "ZSTD_compressSequencesAndLiterals does not support nbWorkers != 0");
     if (litCapacity < litSize || litCapacity - litSize < 8) {
         RETURN_ERROR(workSpace_tooSmall, "literals buffer is not large enough: must be at least 8 bytes larger than litSize (risk of read out-of-bound)");
     }
