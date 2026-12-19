@@ -1067,9 +1067,10 @@ ZEXTERN int ZEXPORT z_inflateBackInit_ _Z_OF((z_streamp strm, int windowBits,
                                          const char *version,
                                          int stream_size))
 {
-    if (g_ZWRAPdecompressionType == ZWRAP_FORCE_ZLIB || !strm->reserved)
-        return inflateBackInit_(strm, windowBits, window, version, stream_size);
-    return ZWRAPD_finishWithErrorMsg(strm, "inflateBackInit is not supported!");
+    int const ret = inflateBackInit_(strm, windowBits, window, version, stream_size);
+    if (ret == Z_OK)
+        strm->reserved = ZWRAP_ZLIB_STREAM;
+    return ret;
 }
 
 
