@@ -44,7 +44,7 @@ cli: safer file handling: no output through symbolic links (#4906), `-r` no long
 cli: `--output-dir-flat` fails on output filename collisions before processing (#4974), by @daniellerozenblit
 cli: fix `zstd -l` infinite loop on a large skippable frame (#4833)
 cli: fix `--memlimit-decompress=` parsing (#4916), `--adapt` bounds (#4982), `--patch-from` with an empty file (#4896), `--check` with `--format=lz4` (#5011)
-cli: fix `ZSTD_NBTHREADS=0` (#4334), 
+cli: fix `ZSTD_NBTHREADS=0` (#4334),
 cli: fix decode-only benchmark of multiple files (#4714, #4945)
 cli: `zstdgrep` exits 0 when any of several files matches (#4967)
 zdict: fix out-of-bounds reads with small training sets (#4690, #4710, #4922), and COVER results no longer depend on memory addresses (#4765)
@@ -53,7 +53,7 @@ contrib: zlibWrapper: no longer writes an empty gzip member after `Z_FINISH` (#4
 build: `ZSTD_LEGACY_SUPPORT` defaults to `0` in all build systems (#4554, #4781)
 build: root `CMakeLists.txt` wrapper (#4491)
 build: cmake: C++ only required for tests (#4357), ASM only enabled when needed (#4504), separate export groups (#4494), static API visibility applied to the shared library (#4789), Android build (#4447)
-build: fix cmake with clang-cl (#4810, #4972), 
+build: fix cmake with clang-cl (#4810, #4972),
 build: fix meson on Windows (#4322), duplicate `LC_RPATH` on macOS 15.4+ (#4371), Swift module map (#4531), musl (#4336), OpenBSD and NetBSD (#4463)
 build: meson calls `meson.override_dependency()` (#4472), by @bgilbert
 build: Windows release binaries support lz4 (#4327), and new Windows ARM64 binaries (#4465)

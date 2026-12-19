@@ -207,7 +207,7 @@ static void compressFile_orDie(const char* fname, int cLevel, unsigned frameSize
         job->src = malloc_orDie(frameSize);
         job->dst = malloc_orDie(dstSize);
         job->srcSize = fread_orDie(job->src, frameSize, fin);
-        job->dstSize = dstSize; 
+        job->dstSize = dstSize;
         POOL_add(pool, compressFrame, job);
         if (feof(fin))
             break;
