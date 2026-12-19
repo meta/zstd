@@ -308,6 +308,7 @@ class TestCase:
             stdin = subprocess.DEVNULL
         cwd = self._scratch_dir
         env = self._test_environment()
+        env["PWD"] = cwd
         self._test_process = subprocess.Popen(
             args=args,
             stdin=stdin,
@@ -523,6 +524,7 @@ class TestSuite:
         env = copy.copy(os.environ)
         for k, v in self._opts.env.items():
             env[k] = v
+        env["PWD"] = cwd
         try:
             subprocess.run(
                 args=[script],
