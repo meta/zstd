@@ -39,11 +39,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ruby ruby-dev
-          sudo gem install ronn
+          sudo apt-get install -y go-md2man mandoc markdownlint
 
-      - name: Display ronn version
-        run: ronn --version
+      - name: Display go-md2man version
+        run: go-md2man --version
 
       - name: Save current man pages
         run: |
