@@ -708,7 +708,9 @@ static size_t ZDICT_analyzeEntropy(void*  dstBuffer, size_t maxDstSize,
     HUF_CREATE_STATIC_CTABLE(hufTable, 255);
     unsigned offcodeCount[OFFCODE_MAX+1];
     short offcodeNCount[OFFCODE_MAX+1];
-    U32 offcodeMax = ZSTD_highbit32((U32)(dictBufferSize + 128 KB));
+    /* compute the bound before the cast : a dictionary of 4 GB or more must not wrap around */
+    U32 offcodeMax = (dictBufferSize > (size_t)(0xFFFFFFFFU - 128 KB)) ?
+                     OFFCODE_MAX+1 : ZSTD_highbit32((U32)(dictBufferSize + 128 KB));
     unsigned matchLengthCount[MaxML+1];
     short matchLengthNCount[MaxML+1];
     unsigned litLengthCount[MaxLL+1];
