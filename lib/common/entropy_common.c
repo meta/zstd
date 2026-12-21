@@ -43,32 +43,39 @@ FORCE_INLINE_TEMPLATE
 size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigned* tableLogPtr,
                            const void* headerBuffer, size_t hbSize)
 {
-    const BYTE* const istart = (const BYTE*) headerBuffer;
-    const BYTE* const iend = istart + hbSize;
-    const BYTE* ip = istart;
+    const BYTE* istart;
+    const BYTE* ilimit;
+    const BYTE* iend;
+    const BYTE* ip;
     int nbBits;
     int remaining;
     int threshold;
     U32 bitStream;
     int bitCount;
-    unsigned charnum = 0;
-    unsigned const maxSV1 = *maxSVPtr + 1;
+    size_t charnum = 0;
+    size_t const maxSV1 = (size_t)*maxSVPtr + 1;
     int previous0 = 0;
+    /* The body below only works when hbSize >= 8. For a smaller input, run
+     * it on a zero-padded copy, and reject below if the description needs
+     * any of the padded bytes. */
+    char buffer[8];
+    size_t const inputSize = hbSize;
 
     if (hbSize < 8) {
-        /* This function only works when hbSize >= 8 */
-        char buffer[8] = {0};
-        ZSTD_memcpy(buffer, headerBuffer, hbSize);
-        {   size_t const countSize = FSE_readNCount(normalizedCounter, maxSVPtr, tableLogPtr,
-                                                    buffer, sizeof(buffer));
-            if (FSE_isError(countSize)) return countSize;
-            if (countSize > hbSize) return ERROR(corruption_detected);
-            return countSize;
-    }   }
+        ZSTD_memset(buffer, 0, sizeof(buffer));
+        if (hbSize != 0) ZSTD_memcpy(buffer, headerBuffer, hbSize);
+        istart = (const BYTE*)buffer;
+        hbSize = sizeof(buffer);
+    } else {
+        istart = (const BYTE*)headerBuffer;
+    }
+    iend = istart + hbSize;
+    ilimit = iend - 4;
+    ip = istart;
     assert(hbSize >= 8);
 
     /* init */
-    ZSTD_memset(normalizedCounter, 0, (*maxSVPtr+1) * sizeof(normalizedCounter[0]));   /* all symbols not present in NCount have a frequency of 0 */
+    ZSTD_memset(normalizedCounter, 0, maxSV1 * sizeof(normalizedCounter[0]));   /* all symbols not present in NCount have a frequency of 0 */
     bitStream = MEM_readLE32(ip);
     nbBits = (bitStream & 0xF) + FSE_MIN_TABLELOG;   /* extract tableLog */
     if (nbBits > FSE_TABLELOG_ABSOLUTE_MAX) return ERROR(tableLog_tooLarge);
@@ -87,18 +94,21 @@ size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigne
              * Avoid UB by setting the high bit to 1.
              */
             int repeats = ZSTD_countTrailingZeros32(~bitStream | 0x80000000) >> 1;
+            int repeatOverflow = 0;
             while (repeats >= 12) {
                 charnum += 3 * 12;
-                if (LIKELY(ip <= iend-7)) {
+                /* Stop once the repeat run passes the symbol limit. */
+                if (charnum >= maxSV1) { repeatOverflow = 1; break; }
+                if (LIKELY(ip <= ilimit - 3)) {
                     ip += 3;
                 } else {
-                    bitCount -= (int)(8 * (iend - 7 - ip));
-                    bitCount &= 31;
-                    ip = iend - 4;
+                    bitCount -= (int)(8 * (ilimit - 3 - ip));
+                    ip = ilimit;
                 }
-                bitStream = MEM_readLE32(ip) >> bitCount;
+                bitStream = bitCount < 32 ? MEM_readLE32(ip) >> bitCount : 0;
                 repeats = ZSTD_countTrailingZeros32(~bitStream | 0x80000000) >> 1;
             }
+            if (repeatOverflow) break;
             charnum += 3 * repeats;
             bitStream >>= 2 * repeats;
             bitCount += 2 * repeats;
@@ -118,16 +128,16 @@ size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigne
              * because we already memset the whole buffer to 0.
              */
 
-            if (LIKELY(ip <= iend-7) || (ip + (bitCount>>3) <= iend-4)) {
+            assert(ip <= ilimit);
+            if (LIKELY(ip <= ilimit - 3) || ((size_t)(ilimit - ip) >= (size_t)(bitCount >> 3))) {
                 assert((bitCount >> 3) <= 3); /* For first condition to work */
                 ip += bitCount>>3;
                 bitCount &= 7;
             } else {
-                bitCount -= (int)(8 * (iend - 4 - ip));
-                bitCount &= 31;
-                ip = iend - 4;
+                bitCount -= (int)(8 * (ilimit - ip));
+                ip = ilimit;
             }
-            bitStream = MEM_readLE32(ip) >> bitCount;
+            bitStream = bitCount < 32 ? MEM_readLE32(ip) >> bitCount : 0;
         }
         {
             int const max = (2*threshold-1) - remaining;
@@ -167,15 +177,15 @@ size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigne
             }
             if (charnum >= maxSV1) break;
 
-            if (LIKELY(ip <= iend-7) || (ip + (bitCount>>3) <= iend-4)) {
+            assert (ip <= ilimit);
+            if (LIKELY(ip <= ilimit - 3) || ((size_t)(ilimit - ip) >= (size_t)(bitCount >> 3))) {
                 ip += bitCount>>3;
                 bitCount &= 7;
             } else {
-                bitCount -= (int)(8 * (iend - 4 - ip));
-                bitCount &= 31;
-                ip = iend - 4;
+                bitCount -= (int)(8 * (ilimit - ip));
+                ip = ilimit;
             }
-            bitStream = MEM_readLE32(ip) >> bitCount;
+            bitStream = bitCount < 32 ? MEM_readLE32(ip) >> bitCount : 0;
     }   }
     if (remaining != 1) return ERROR(corruption_detected);
     /* Only possible when there are too many zeros. */
@@ -185,10 +195,14 @@ size_t FSE_readNCount_body(short* normalizedCounter, unsigned* maxSVPtr, unsigne
      * only if no other symbol has a nonzero probability, which is invalid:
      * "there must be two or more symbols with nonzero probability". */
     if (normalizedCounter[charnum-1] == (short)(1 << *tableLogPtr)) return ERROR(corruption_detected);
-    *maxSVPtr = charnum-1;
+    *maxSVPtr = (unsigned)(charnum-1);
 
-    ip += (bitCount+7)>>3;
-    return ip-istart;
+    {   size_t const bytesRead = (size_t)(ip - istart) + (size_t)((bitCount+7)>>3);
+        assert(bytesRead <= hbSize);
+        /* This can happen in the hbSize < 8 case */
+        if (bytesRead > inputSize) return ERROR(corruption_detected);
+        return bytesRead;
+    }
 }
 
 /* Avoids the FORCE_INLINE of the _body() function. */
@@ -266,22 +280,27 @@ HUF_readStats_body(BYTE* huffWeight, size_t hwSize, U32* rankStats,
         if (iSize+1 > srcSize) return ERROR(srcSize_wrong);
         if (oSize >= hwSize) return ERROR(corruption_detected);
         ip += 1;
-        {   U32 n;
+        {   size_t n;
             for (n=0; n<oSize; n+=2) {
                 huffWeight[n]   = ip[n/2] >> 4;
                 huffWeight[n+1] = ip[n/2] & 15;
     }   }   }
     else  {   /* header compressed with FSE (normal case) */
         if (iSize+1 > srcSize) return ERROR(srcSize_wrong);
-        /* max (hwSize-1) values decoded, as last one is implied */
-        oSize = FSE_decompress_wksp_bmi2(huffWeight, hwSize-1, ip+1, iSize, 6, workSpace, wkspSize, bmi2);
+        /* max (hwSize-1) values decoded, as last one is implied.
+         * The FSE symbols are the weights themselves, so the tight
+         * bound is maxTableLog (11 in a frame, 12 in a dictionary):
+         * a table description naming a larger symbol is corrupted,
+         * even if the stream never outputs it. */
+        if (!hwSize) return ERROR(corruption_detected);
+        oSize = FSE_decompress_wksp_bmi2(huffWeight, hwSize-1, ip+1, iSize, 6, maxTableLog, workSpace, wkspSize, bmi2);
         if (FSE_isError(oSize)) return oSize;
     }
 
     /* collect weight stats */
     ZSTD_memset(rankStats, 0, (maxTableLog + 1) * sizeof(U32));
     weightTotal = 0;
-    {   U32 n; for (n=0; n<oSize; n++) {
+    {   size_t n; for (n=0; n<oSize; n++) {
             if (huffWeight[n] > maxTableLog) return ERROR(corruption_detected);
             rankStats[huffWeight[n]]++;
             weightTotal += (1 << huffWeight[n]) >> 1;

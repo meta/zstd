@@ -42,17 +42,6 @@
 
 #endif
 
-/**
-  On MSVC qsort requires that functions passed into it use the __cdecl calling conversion(CC).
-  This explicitly marks such functions as __cdecl so that the code will still compile
-  if a CC other than __cdecl has been made the default.
-*/
-#if  defined(_MSC_VER)
-#  define WIN_CDECL __cdecl
-#else
-#  define WIN_CDECL
-#endif
-
 /* UNUSED_ATTR tells the compiler it is okay if the function is unused. */
 #if defined(__GNUC__) || defined(__clang__) || defined(__IAR_SYSTEMS_ICC__)  /* clang-cl defines __clang__ but not __GNUC__ */
 #  define UNUSED_ATTR __attribute__((unused))
@@ -379,7 +368,7 @@ MEM_STATIC int ZSTD_isPower2(size_t u) {
 #ifndef ZSTD_ALLOW_POINTER_OVERFLOW_ATTR
 #  if __has_attribute(no_sanitize)
 #    if !defined(__clang__) && defined(__GNUC__) && __GNUC__ < 8
-       /* gcc < 8 only has signed-integer-overlow which triggers on pointer overflow */
+       /* gcc < 8 only has signed-integer-overflow which triggers on pointer overflow */
 #      define ZSTD_ALLOW_POINTER_OVERFLOW_ATTR __attribute__((no_sanitize("signed-integer-overflow")))
 #    else
        /* older versions of clang [3.7, 5.0) will warn that pointer-overflow is ignored. */

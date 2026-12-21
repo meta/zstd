@@ -743,7 +743,7 @@ jobs:
           sudo apt install -y musl-tools
       - name: Compile with musl-gcc and test-zstd
         run: |
-          CC=musl-gcc CFLAGS="-Werror -O3" CPPFLAGS=-DZDICT_QSORT=ZDICT_QSORT_C90 make -j -C tests test-zstd V=1
+          CC=musl-gcc CFLAGS="-Werror -O3" make -j -C tests test-zstd V=1
 
   intel-cet-compatibility:
     runs-on: ubuntu-latest
@@ -789,7 +789,8 @@ jobs:
         make -j zstd CC=${{ matrix.cc }} MOREFLAGS=-Werror V=1
         # Fail if the compiler or the assembler is too old to build the APX code.
         nm zstd | grep -q 'asm_loop_apx$'
-        nm zstd | grep -q ' ZSTD_decompressSequences_apxf'
+        nm zstd | grep -q ' ZSTD_decompressSequencesLoop_apxf'
+        nm zstd | grep -q ' ZSTD_decompressSequencesLoop_prefetch_apxf'
     - name: Get Intel SDE
       run: |
         curl -fsSL -o sde.tar.xz "$SDE_URL"

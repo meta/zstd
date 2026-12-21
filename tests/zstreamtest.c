@@ -1485,6 +1485,37 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
         ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
         DISPLAYLEVEL(3, "OK \n");
     }
+    DISPLAYLEVEL(3, "test%3i : maxWindowSize applies to a whole frame in one call : ", testNb++);
+    {   /* Single_Segment_flag, Frame_Content_Size = Window_Size = 1025,
+         * one RLE block of 1025 'A' */
+        static const BYTE singleSegmentFrame[] = {
+            0x28, 0xb5, 0x2f, 0xfd, 0x60, 0x01, 0x03, 0x0b, 0x20, 0x00, 0x41
+        };
+        /* Window_Size = 2 GB (windowLog 31), Frame_Content_Size = 256,
+         * one RLE block of 256 'B' */
+        static const BYTE largeWindowFrame[] = {
+            0x28, 0xb5, 0x2f, 0xfd, 0x40, 0xa8, 0x00, 0x00, 0x03, 0x08, 0x00, 0x42
+        };
+        const BYTE* const frames[2] = { singleSegmentFrame, largeWindowFrame };
+        size_t const frameSizes[2] = { sizeof(singleSegmentFrame), sizeof(largeWindowFrame) };
+        int frameNb;
+        for (frameNb = 0; frameNb < 2; frameNb++) {
+            ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+            CHECK_Z( ZSTD_DCtx_setParameter(zd, ZSTD_d_windowLogMax, 10) );  /* 1 KB */
+            outBuff.dst = decodedBuffer;
+            outBuff.size = CNBufferSize;   /* large enough for the whole frame */
+            outBuff.pos = 0;
+            inBuff.src = frames[frameNb];
+            inBuff.size = frameSizes[frameNb];
+            inBuff.pos = 0;
+            {   size_t const r = ZSTD_decompressStream(zd, &outBuff, &inBuff);
+                if (ZSTD_getErrorCode(r) != ZSTD_error_frameParameter_windowTooLarge)
+                    goto _output_error;
+            }
+        }
+        ZSTD_DCtx_reset(zd, ZSTD_reset_session_and_parameters);
+    }
+    DISPLAYLEVEL(3, "OK \n");
 
     DISPLAYLEVEL(3, "test%3i : dictionary source size and level : ", testNb++);
     {   ZSTD_DCtx* const dctx = ZSTD_createDCtx();
