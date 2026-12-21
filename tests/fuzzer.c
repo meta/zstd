@@ -4463,6 +4463,93 @@ static void FUZ_mdict_testGrowth(void)
     for (i = 0; i < COUNTOF(ddicts); ++i) CHECK_Z(ZSTD_freeDDict(ddicts[i]));
 }
 
+typedef struct {
+    unsigned allocations;
+    size_t lastSize;
+    int fail;
+} FUZ_mdict_allocState;
+
+static void* FUZ_mdict_recordingAlloc(void* opaque, size_t size)
+{
+    FUZ_mdict_allocState* const state = (FUZ_mdict_allocState*)opaque;
+    ++state->allocations;
+    state->lastSize = size;
+    return state->fail ? NULL : malloc(size);
+}
+
+/* No allocator can grow a real set far enough for its byte count to wrap, so
+ * this test replaces the size and count of a real one-entry set; the fuzzer
+ * already includes the decompression internals. The custom allocator refuses
+ * every allocation once it's armed and records what the expansion asked for.
+ * That refusal is also why the set at the limit is safe to present even
+ * though the limit itself isn't a power of two: expansion stops at the
+ * allocation, before anything probes or rehashes the table. */
+static void FUZ_mdict_testGrowthOverflow(void)
+{
+    /* The largest table whose doubled byte count still fits in size_t. */
+    size_t const limit = (size_t)-1 / (2 * sizeof(ZSTD_DDict*));
+    FUZ_mdict_allocState state = {0, 0, 0};
+    ZSTD_customMem const mem = {FUZ_mdict_recordingAlloc, FUZ_mdict_free, &state};
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx_advanced(mem);
+    ZSTD_DDict* const a = FUZ_mdict_createDict(1111, 'A');
+    ZSTD_DDict* const b = FUZ_mdict_createDict(2222, 'B');
+    const ZSTD_DDict** table;
+    size_t realSize;
+    BYTE frame[32], out[32];
+    size_t n, r;
+    CHECK(dctx != NULL);
+    CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_refMultipleDDicts, 1));
+    CHECK_Z(ZSTD_DCtx_refDDict(dctx, a));
+    CHECK(dctx->ddictSet != NULL && dctx->ddictSet->ddictPtrCount == 1);
+    table = dctx->ddictSet->ddictPtrTable;
+    realSize = dctx->ddictSet->ddictPtrTableSize;
+    state.fail = 1;
+
+    /* At the limit, expansion still tries to allocate, and the size it asks
+     * for is the real doubled byte count rather than a wrapped one. The
+     * load-factor products don't wrap either, since count and size are both
+     * the limit here. */
+    dctx->ddictSet->ddictPtrTableSize = limit;
+    dctx->ddictSet->ddictPtrCount = limit;
+    state.allocations = 0;
+    r = ZSTD_DCtx_refDDict(dctx, b);
+    CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_memory_allocation);
+    CHECK_EQ(state.allocations, 1);
+    CHECK_EQ(state.lastSize, limit * 2 * sizeof(ZSTD_DDict*));
+    CHECK(dctx->ddictSet->ddictPtrTable == table);
+    CHECK_EQ(dctx->ddictSet->ddictPtrTableSize, limit);
+    CHECK_EQ(dctx->ddictSet->ddictPtrCount, limit);
+
+    /* One entry past the limit, the doubled byte count wraps -- to zero on
+     * 32-bit and 64-bit builds alike -- so expansion must refuse before it
+     * asks the allocator for anything at all, and it must leave the set as
+     * it found it. */
+    dctx->ddictSet->ddictPtrTableSize = limit + 1;
+    dctx->ddictSet->ddictPtrCount = limit + 1;
+    state.allocations = 0;
+    r = ZSTD_DCtx_refDDict(dctx, b);
+    CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_memory_allocation);
+    CHECK_EQ(state.allocations, 0);
+    CHECK(dctx->ddictSet->ddictPtrTable == table);
+    CHECK_EQ(dctx->ddictSet->ddictPtrTableSize, limit + 1);
+    CHECK_EQ(dctx->ddictSet->ddictPtrCount, limit + 1);
+
+    /* With the real size and count back, the same set still holds its entry,
+     * accepts another, and selects either one. */
+    dctx->ddictSet->ddictPtrTableSize = realSize;
+    dctx->ddictSet->ddictPtrCount = 1;
+    state.fail = 0;
+    CHECK_Z(ZSTD_DCtx_refDDict(dctx, b));
+    n = FUZ_mdict_makeFrame(frame, 1111, 0);
+    r = ZSTD_decompressDCtx(dctx, out, sizeof(out), frame, n);
+    FUZ_mdict_checkOutput(r, out, "AAAAAAAA");
+    n = FUZ_mdict_makeFrame(frame, 2222, 0);
+    r = ZSTD_decompressDCtx(dctx, out, sizeof(out), frame, n);
+    FUZ_mdict_checkOutput(r, out, "BBBBBBBB");
+    CHECK_Z(ZSTD_freeDCtx(dctx));
+    CHECK_Z(ZSTD_freeDDict(a)); CHECK_Z(ZSTD_freeDDict(b));
+}
+
 static unsigned test_multipleDDicts(unsigned testNb)
 {
     static const struct { const char* name; void (*run)(void); } tests[] = {
@@ -4478,6 +4565,7 @@ static unsigned test_multipleDDicts(unsigned testNb)
         {"empty dictionaries", FUZ_mdict_testEmptyDDict},
         {"dictionary-free frames", FUZ_mdict_testNoDictionary},
         {"hash-table growth", FUZ_mdict_testGrowth},
+        {"hash-table growth overflow", FUZ_mdict_testGrowthOverflow},
     };
     size_t i;
     for (i = 0; i < COUNTOF(tests); ++i) {
