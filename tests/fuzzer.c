@@ -3359,6 +3359,96 @@ static void test_decompressTinyDictionary(unsigned tnb)
     ZSTD_freeDCtx(dctx);
 }
 
+/* ddictIsCold only selects prefetching, so check the internal flag directly:
+ * decoded output can't distinguish the answers. */
+static void test_decompressColdDDict(unsigned tnb)
+{
+    /* Last raw block, "hello". Raw blocks don't clear ddictIsCold. */
+    static const BYTE rawFrame[] = { 0x28, 0xB5, 0x2F, 0xFD, 0, 0,
+                                     0x29, 0, 0, 'h', 'e', 'l', 'l', 'o' };
+    BYTE out[32], prefixA[15] = { 0 }, prefixB[15] = { 0 };
+    ZSTD_DDict* const a = FUZ_mdict_createDict(1111, 'A');
+    ZSTD_DDict* const b = FUZ_mdict_createDict(2222, 'B');
+    ZSTD_DDict* const raw = FUZ_mdict_createDict(0, 'R');
+    ZSTD_DDict* const empty = ZSTD_createDDict(NULL, 0);
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    DISPLAYLEVEL(3, "test%3u : cold-dictionary identity : ", tnb);
+    CHECK(dctx != NULL && empty != NULL);
+
+#define CHECK_COLD(ddict, cold) do { \
+        CHECK_Z(ZSTD_decompressBegin_usingDDict(dctx, (ddict))); \
+        CHECK_EQ(dctx->ddictIsCold, (cold)); \
+    } while (0)
+    /* A different ID looks new, and beginning without a dictionary forgets
+     * the identity, whether through ZSTD_decompressBegin() or a NULL or
+     * empty DDict. Raw dictionaries repeat hot, despite sharing ID 0. */
+    CHECK_COLD(a, 1);
+    CHECK_COLD(a, 0);
+    CHECK_COLD(b, 1);
+    CHECK_Z(ZSTD_decompressBegin(dctx));
+    CHECK_COLD(b, 1);
+    CHECK_Z(ZSTD_decompressBegin_usingDDict(dctx, NULL));
+    CHECK_COLD(b, 1);
+    CHECK_COLD(raw, 1);
+    CHECK_COLD(empty, 0);
+    CHECK_COLD(raw, 1);
+    CHECK_COLD(raw, 0);
+
+    /* A prefix of a different size looks new, since size is the only thing
+     * separating ID 0 dictionaries. Another prefix of that size doesn't,
+     * which is this identity's main blind spot. */
+#define CHECK_PREFIX(prefix, cold) do { \
+        CHECK_Z(ZSTD_DCtx_refPrefix(dctx, (prefix), sizeof(prefix))); \
+        FUZ_mdict_checkOutput(ZSTD_decompressDCtx(dctx, out, sizeof(out), \
+                rawFrame, sizeof(rawFrame)), out, "hello"); \
+        CHECK_EQ(dctx->ddictIsCold, (cold)); \
+    } while (0)
+    CHECK_PREFIX(prefixA, 1);
+    CHECK_PREFIX(prefixA, 0);
+    CHECK_PREFIX(prefixB, 0);
+#undef CHECK_PREFIX
+
+    /* Inserting history in two places moves dictEnd onto the first buffer,
+     * as a wrapping ring buffer does. The identity stays put, and the next
+     * begin doesn't need the freed buffer. */
+    {   BYTE* const dst = (BYTE*)malloc(32);
+        CHECK(dst != NULL);
+        CHECK_COLD(a, 1);
+        CHECK_EQ(ZSTD_insertBlock(dctx, dst, 8), 8);
+        CHECK_EQ(ZSTD_insertBlock(dctx, dst + 16, 4), 4);
+        CHECK(dctx->dictEnd == dst + 8);
+        free(dst);
+        CHECK_COLD(a, 0);
+    }
+
+    /* Dictionary bytes record their size too, even though only DDicts
+     * compute coldness. A raw DDict of that size then looks familiar. */
+    CHECK_Z(ZSTD_decompressBegin_usingDict(dctx, out, 16));
+    CHECK_EQ(dctx->dictSize, 16);
+    CHECK_COLD(raw, 0);
+#undef CHECK_COLD
+
+    /* The initializer defines the identity in an unzeroed workspace. */
+    {   size_t const workspaceSize = ZSTD_estimateDCtxSize();
+        void* const workspace = malloc(workspaceSize);
+        ZSTD_DCtx* staticDCtx;
+        CHECK(workspace != NULL);
+        memset(workspace, 0xFF, workspaceSize);
+        staticDCtx = ZSTD_initStaticDCtx(workspace, workspaceSize);
+        CHECK(staticDCtx != NULL);
+        CHECK_EQ(staticDCtx->dictSize, 0);
+        CHECK_EQ(staticDCtx->dictID, 0);
+        free(workspace);
+    }
+
+    ZSTD_freeDDict(a);
+    ZSTD_freeDDict(b);
+    ZSTD_freeDDict(raw);
+    ZSTD_freeDDict(empty);
+    ZSTD_freeDCtx(dctx);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_reservedFrameContentSize(unsigned tnb)
 {
     /* 2^64-1 and 2^64-2 are ZSTD_CONTENTSIZE_UNKNOWN and ZSTD_CONTENTSIZE_ERROR:
@@ -5020,6 +5110,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_huffmanStreamsAgree(testNb++);
 
     test_decompressTinyDictionary(testNb++);
+
+    test_decompressColdDDict(testNb++);
 
     test_reservedFrameContentSize(testNb++);
 
