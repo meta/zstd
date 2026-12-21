@@ -127,7 +127,7 @@ ZSTD_CCtx* ZSTD_createCCtx_advanced(ZSTD_customMem customMem)
     ZSTD_STATIC_ASSERT(zcss_init==0);
     ZSTD_STATIC_ASSERT(ZSTD_CONTENTSIZE_UNKNOWN==(0ULL - 1));
     if ((!customMem.customAlloc) ^ (!customMem.customFree)) return NULL;
-    {   ZSTD_CCtx* const cctx = (ZSTD_CCtx*)ZSTD_customMalloc(sizeof(ZSTD_CCtx), customMem);
+    {   ZSTD_CCtx* const cctx = (ZSTD_CCtx*)ZSTD_customMalloc(sizeof(ZSTD_CCtx), &customMem);
         if (!cctx) return NULL;
         ZSTD_initCCtx(cctx, customMem);
         return cctx;
@@ -166,7 +166,7 @@ ZSTD_CCtx* ZSTD_initStaticCCtx(void* workspace, size_t workspaceSize)
  */
 static void ZSTD_clearAllDicts(ZSTD_CCtx* cctx)
 {
-    ZSTD_customFree(cctx->localDict.dictBuffer, cctx->customMem);
+    ZSTD_customFree(cctx->localDict.dictBuffer, &cctx->customMem);
     ZSTD_freeCDict(cctx->localDict.cdict);
     ZSTD_memset(&cctx->localDict, 0, sizeof(cctx->localDict));
     ZSTD_memset(&cctx->prefixDict, 0, sizeof(cctx->prefixDict));
@@ -199,7 +199,7 @@ size_t ZSTD_freeCCtx(ZSTD_CCtx* cctx)
                     "not compatible with static CCtx");
     {   int cctxInWorkspace = ZSTD_cwksp_owns_buffer(&cctx->workspace, cctx);
         ZSTD_freeCCtxContent(cctx);
-        if (!cctxInWorkspace) ZSTD_customFree(cctx, cctx->customMem);
+        if (!cctxInWorkspace) ZSTD_customFree(cctx, &cctx->customMem);
     }
     return 0;
 }
@@ -352,7 +352,7 @@ static ZSTD_CCtx_params* ZSTD_createCCtxParams_advanced(
     ZSTD_CCtx_params* params;
     if ((!customMem.customAlloc) ^ (!customMem.customFree)) return NULL;
     params = (ZSTD_CCtx_params*)ZSTD_customCalloc(
-            sizeof(ZSTD_CCtx_params), customMem);
+            sizeof(ZSTD_CCtx_params), &customMem);
     if (!params) { return NULL; }
     ZSTD_CCtxParams_init(params, ZSTD_CLEVEL_DEFAULT);
     params->customMem = customMem;
@@ -367,7 +367,7 @@ ZSTD_CCtx_params* ZSTD_createCCtxParams(void)
 size_t ZSTD_freeCCtxParams(ZSTD_CCtx_params* params)
 {
     if (params == NULL) { return 0; }
-    ZSTD_customFree(params, params->customMem);
+    ZSTD_customFree(params, &params->customMem);
     return 0;
 }
 
@@ -1330,7 +1330,7 @@ size_t ZSTD_CCtx_loadDictionary_advanced(
         void* dictBuffer;
         RETURN_ERROR_IF(cctx->staticSize, memory_allocation,
                         "static CCtx can't allocate for an internal copy of dictionary");
-        dictBuffer = ZSTD_customMalloc(dictSize, cctx->customMem);
+        dictBuffer = ZSTD_customMalloc(dictSize, &cctx->customMem);
         RETURN_ERROR_IF(dictBuffer==NULL, memory_allocation,
                         "allocation failed for dictionary content");
         ZSTD_memcpy(dictBuffer, dict, dictSize);
@@ -3515,7 +3515,7 @@ size_t ZSTD_generateSequences(ZSTD_CCtx* zc, ZSTD_Sequence* outSeqs,
         RETURN_ERROR_IF(nbWorkers != 0, parameter_unsupported, "nbWorkers != 0");
     }
 
-    dst = ZSTD_customMalloc(dstCapacity, ZSTD_defaultCMem);
+    dst = ZSTD_customMalloc(dstCapacity, &ZSTD_defaultCMem);
     RETURN_ERROR_IF(dst == NULL, memory_allocation, "NULL pointer!");
 
     seqCollector.collectSequences = 1;
@@ -3527,7 +3527,7 @@ size_t ZSTD_generateSequences(ZSTD_CCtx* zc, ZSTD_Sequence* outSeqs,
     {
         const size_t ret = ZSTD_compress2(zc, dst, dstCapacity, src, srcSize);
         nbSeqs = zc->seqCollector.seqIndex;
-        ZSTD_customFree(dst, ZSTD_defaultCMem);
+        ZSTD_customFree(dst, &ZSTD_defaultCMem);
         /* Stop collecting: later compressions with @zc must neither skip
          * entropy coding nor write into @outSeqs. */
         ZSTD_memset(&zc->seqCollector, 0, sizeof(zc->seqCollector));
@@ -5661,9 +5661,9 @@ ZSTD_createCDict_advanced_internal(size_t dictSize,
         ZSTD_CDict* cdict;
 
         if (ZSTD_isError(workspaceSize)) return NULL;
-        workspace = ZSTD_customMalloc(workspaceSize, customMem);
+        workspace = ZSTD_customMalloc(workspaceSize, &customMem);
         if (!workspace) {
-            ZSTD_customFree(workspace, customMem);
+            ZSTD_customFree(workspace, &customMem);
             return NULL;
         }
 
@@ -5800,7 +5800,7 @@ size_t ZSTD_freeCDict(ZSTD_CDict* cdict)
         int cdictInWorkspace = ZSTD_cwksp_owns_buffer(&cdict->workspace, cdict);
         ZSTD_cwksp_free(&cdict->workspace, cMem);
         if (!cdictInWorkspace) {
-            ZSTD_customFree(cdict, cMem);
+            ZSTD_customFree(cdict, &cMem);
         }
         return 0;
     }

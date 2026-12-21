@@ -23,18 +23,18 @@
 
 /* custom memory allocation functions */
 
-MEM_STATIC void* ZSTD_customMalloc(size_t size, ZSTD_customMem customMem)
+MEM_STATIC void* ZSTD_customMalloc(size_t size, const ZSTD_customMem* customMem)
 {
-    if (customMem.customAlloc)
-        return customMem.customAlloc(customMem.opaque, size);
+    if (customMem->customAlloc)
+        return customMem->customAlloc(customMem->opaque, size);
     return ZSTD_malloc(size);
 }
 
-MEM_STATIC void* ZSTD_customCalloc(size_t size, ZSTD_customMem customMem)
+MEM_STATIC void* ZSTD_customCalloc(size_t size, const ZSTD_customMem* customMem)
 {
-    if (customMem.customAlloc) {
+    if (customMem->customAlloc) {
         /* calloc implemented as malloc+memset */
-        void* const ptr = customMem.customAlloc(customMem.opaque, size);
+        void* const ptr = customMem->customAlloc(customMem->opaque, size);
 
         if (ptr == NULL) {
             return NULL;
@@ -46,11 +46,11 @@ MEM_STATIC void* ZSTD_customCalloc(size_t size, ZSTD_customMem customMem)
     return ZSTD_calloc(1, size);
 }
 
-MEM_STATIC void ZSTD_customFree(void* ptr, ZSTD_customMem customMem)
+MEM_STATIC void ZSTD_customFree(void* ptr, const ZSTD_customMem* customMem)
 {
     if (ptr!=NULL) {
-        if (customMem.customFree)
-            customMem.customFree(customMem.opaque, ptr);
+        if (customMem->customFree)
+            customMem->customFree(customMem->opaque, ptr);
         else
             ZSTD_free(ptr);
     }
