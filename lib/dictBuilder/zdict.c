@@ -197,8 +197,9 @@ static dictItem ZDICT_analyzePos(
         /* skip and mark segment */
         U16 const pattern16 = MEM_read16(b+pos+4);
         U32 u, patternEnd = 6;
-        while (MEM_read16(b+pos+patternEnd) == pattern16) patternEnd+=2 ;
-        if (b[pos+patternEnd] == b[pos+patternEnd-1]) patternEnd++;
+        /* stop at the end of the samples : the guard band must not extend the pattern */
+        while ((pos + patternEnd + 2 <= bufferSize) && (MEM_read16(b+pos+patternEnd) == pattern16)) patternEnd+=2 ;
+        if ((pos + patternEnd < bufferSize) && (b[pos+patternEnd] == b[pos+patternEnd-1])) patternEnd++;
         for (u=1; u<patternEnd; u++)
             doneMarks[pos+u] = 1;
         return solution;
