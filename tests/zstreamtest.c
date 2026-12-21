@@ -529,6 +529,157 @@ _output_error:
     return 1;
 }
 
+/* NULL with size zero is how a caller says it has nothing this time, on
+ * either side, so the streaming driver must take a frame to completion
+ * through such calls. A stable output
+ * buffer of size zero carries no identity either: a different empty buffer
+ * may drive the frame, but the size must still stay at zero, so no sequence
+ * of empty buffers can switch the real output buffer mid-frame. */
+static int FUZ_testEmptyStreamingBuffers(U32 seed, int testNb)
+{
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    BYTE data[256];
+    BYTE decoded[sizeof(data)];
+    BYTE decoded2[sizeof(data)];
+    BYTE emptyFrame[64];
+    BYTE skippable[128];
+    BYTE compressed[512];
+    size_t emptySize, skippableSize, cSize;
+    int result = 1;
+    int k;
+    CHECK(dctx == NULL, "memory allocation failure");
+    memset(data, 'a', sizeof(data));
+    CHECK_Z(emptySize = ZSTD_compress(emptyFrame, sizeof(emptyFrame), NULL, 0, 1));
+    CHECK_Z(skippableSize = ZSTD_writeSkippableFrame(skippable, sizeof(skippable), data, 64, 0));
+    CHECK_Z(cSize = ZSTD_compress(compressed, sizeof(compressed), data, sizeof(data), 1));
+
+    /* Buffered mode: NULL input and output at init, in the middle of the
+     * header, while reading and loading a block, and while the internal
+     * buffer can't flush. A real drain then regenerates the data, and an
+     * empty frame in one call takes the single-pass shortcut. */
+    {   ZSTD_outBuffer out = { NULL, 0, 0 };
+        ZSTD_inBuffer in = { NULL, 0, 0 };
+        ZSTD_inBuffer emptyIn = { NULL, 0, 0 };
+        size_t r = ZSTD_decompressStream(dctx, &out, &in);
+        CHECK_Z(r);
+        CHECK(r == 0, "empty input can't complete a frame");
+        in.src = compressed; in.size = 1; in.pos = 0;
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &in));
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &emptyIn));
+        in.size = ZSTD_frameHeaderSize(compressed, cSize);
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &in));
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &emptyIn));
+        in.size = cSize / 2;
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &in));
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &emptyIn));
+        in.size = cSize;
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &in));
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &emptyIn));
+        out.dst = decoded; out.size = sizeof(decoded); out.pos = 0;
+        r = ZSTD_decompressStream(dctx, &out, &in);
+        CHECK_Z(r);
+        CHECK(r != 0 || in.pos != cSize || out.pos != sizeof(data)
+              || memcmp(decoded, data, sizeof(data)) != 0, "drain must regenerate the data");
+        out.dst = NULL; out.size = 0; out.pos = 0;
+        in.src = emptyFrame; in.size = emptySize; in.pos = 0;
+        r = ZSTD_decompressStream(dctx, &out, &in);
+        CHECK_Z(r);
+        CHECK(r != 0 || in.pos != emptySize || out.pos != 0, "empty frame must complete");
+    }
+
+    /* Stable mode: the first call records an empty output buffer and finds
+     * the header incomplete. A different empty buffer must then drive the
+     * empty frame to completion, whether the recorded buffer was real or
+     * NULL. The completed frame also leaves the context in zdss_init, so
+     * the next frame may use a real stable buffer again. */
+    {   void* const first[2]  = { decoded, NULL };
+        void* const second[2] = { NULL, decoded + sizeof(decoded) };
+        for (k = 0; k < 2; ++k) {
+            ZSTD_outBuffer out = { first[k], 0, 0 };
+            ZSTD_inBuffer in = { emptyFrame, 1, 0 };
+            size_t r;
+            CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_stableOutBuffer, 1));
+            CHECK_Z(ZSTD_decompressStream(dctx, &out, &in));
+            out.dst = second[k];
+            in.size = emptySize;
+            r = ZSTD_decompressStream(dctx, &out, &in);
+            CHECK_Z(r);
+            CHECK(r != 0 || in.pos != emptySize || out.pos != 0,
+                  "case %d: different empty stable buffer must complete the frame", k);
+        }
+        {   ZSTD_outBuffer out = { decoded, sizeof(decoded), 0 };
+            ZSTD_inBuffer in = { compressed, cSize, 0 };
+            size_t const r = ZSTD_decompressStream(dctx, &out, &in);
+            CHECK_Z(r);
+            CHECK(r != 0 || out.pos != sizeof(data)
+                  || memcmp(decoded, data, sizeof(data)) != 0, "next frame must decode normally");
+        }
+    }
+
+    /* Stable mode, past the header: a skippable frame lets empty buffers
+     * change between calls that reach the end of the driver, where the
+     * recorded buffer is overwritten. The recorded size is still zero, so
+     * a nonzero buffer must fail afterwards, even at the very pointer the
+     * last empty buffer named. */
+    for (k = 0; k < 2; ++k) {
+        ZSTD_outBuffer out = { decoded, 0, 0 };
+        ZSTD_inBuffer in = { skippable, 20, 0 };
+        size_t r;
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_stableOutBuffer, 1));
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &in));
+        out.dst = decoded2; in.size = 40;
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &in));
+        in.size = skippableSize;
+        if (k == 0) {
+            out.dst = NULL;
+            r = ZSTD_decompressStream(dctx, &out, &in);
+            CHECK_Z(r);
+            CHECK(r != 0 || in.pos != skippableSize, "skippable frame must complete");
+        } else {
+            out.size = sizeof(decoded2);
+            r = ZSTD_decompressStream(dctx, &out, &in);
+            CHECK(ZSTD_getErrorCode(r) != ZSTD_error_dstBuffer_wrong,
+                  "empty buffers must not switch the output, got %s",
+                  ZSTD_getErrorName(r));
+        }
+    }
+
+    /* Stable mode with no shortcut to take: an unknown content size sends
+     * a compressed block with no literals and no sequences straight to
+     * sequence decoding with a NULL destination. */
+    CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+    CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_stableOutBuffer, 1));
+    {   static const BYTE unknownEmpty[] = { 0x28, 0xB5, 0x2F, 0xFD, 0, 0,
+                                             0x15, 0, 0, 0, 0 };
+        ZSTD_outBuffer out = { NULL, 0, 0 };
+        ZSTD_inBuffer in = { unknownEmpty, sizeof(unknownEmpty), 0 };
+        size_t const r = ZSTD_decompressStream(dctx, &out, &in);
+        CHECK_Z(r);
+        CHECK(r != 0 || in.pos != sizeof(unknownEmpty) || out.pos != 0,
+              "unknown-size empty frame must complete");
+    }
+
+    /* A different dst still fails when the recorded size isn't zero. */
+    CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+    CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_stableOutBuffer, 1));
+    {   ZSTD_outBuffer out = { decoded, sizeof(decoded), 0 };
+        ZSTD_inBuffer in = { compressed, 1, 0 };
+        size_t r;
+        CHECK_Z(ZSTD_decompressStream(dctx, &out, &in));
+        out.dst = decoded2; in.size = cSize;
+        r = ZSTD_decompressStream(dctx, &out, &in);
+        CHECK(ZSTD_getErrorCode(r) != ZSTD_error_dstBuffer_wrong,
+              "nonzero stable buffer must keep its identity, got %s",
+              ZSTD_getErrorName(r));
+    }
+    result = 0;
+_output_error:
+    ZSTD_freeDCtx(dctx);
+    return result;
+}
+
 static int basicUnitTests(U32 seed, double compressibility, int bigTests)
 {
     size_t const CNBufferSize = COMPRESSIBLE_NOISE_LENGTH;
@@ -1137,6 +1288,10 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
 
         ZSTD_freeDCtx(dctx);
     }
+
+    DISPLAYLEVEL(3, "test%3i : ZSTD_decompressStream() empty buffers : ", testNb++);
+    CHECK(FUZ_testEmptyStreamingBuffers(seed, testNb - 1), "empty streaming buffer tests failed");
+    DISPLAYLEVEL(3, "OK \n");
 
     /* Compression with ZSTD_c_stable{In,Out}Buffer */
     {   ZSTD_CCtx* const cctx = ZSTD_createCCtx();
