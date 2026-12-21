@@ -748,30 +748,27 @@ static size_t ZSTD_decodeFrameHeader(ZSTD_DCtx* dctx, const void* src, size_t he
     return 0;
 }
 
-static ZSTD_frameSizeInfo ZSTD_errorFrameSizeInfo(size_t ret)
+/* Writes the size of the first frame in @p src to @p out.
+ * @return 0 on success, or an error. */
+static size_t ZSTD_findFrameSizeInfo(ZSTD_frameSizeInfo* out, const void* src, size_t srcSize, ZSTD_format_e format)
 {
-    ZSTD_frameSizeInfo frameSizeInfo;
-    frameSizeInfo.compressedSize = ret;
-    frameSizeInfo.decompressedBound = ZSTD_CONTENTSIZE_ERROR;
-    return frameSizeInfo;
-}
-
-static ZSTD_frameSizeInfo ZSTD_findFrameSizeInfo(const void* src, size_t srcSize, ZSTD_format_e format)
-{
-    ZSTD_frameSizeInfo frameSizeInfo;
-    ZSTD_memset(&frameSizeInfo, 0, sizeof(ZSTD_frameSizeInfo));
+    ZSTD_memset(out, 0, sizeof(ZSTD_frameSizeInfo));
 
 #if defined(ZSTD_LEGACY_SUPPORT) && (ZSTD_LEGACY_SUPPORT >= 1)
-    if (format == ZSTD_f_zstd1 && ZSTD_isLegacy(src, srcSize))
-        return ZSTD_findFrameSizeInfoLegacy(src, srcSize);
+    if (format == ZSTD_f_zstd1 && ZSTD_isLegacy(src, srcSize)) {
+        /* The legacy decoders report errors in the struct, so translate. */
+        *out = ZSTD_findFrameSizeInfoLegacy(src, srcSize);
+        FORWARD_IF_ERROR(out->compressedSize, "");
+        return 0;
+    }
 #endif
 
     if (format == ZSTD_f_zstd1 && (srcSize >= ZSTD_SKIPPABLEHEADERSIZE)
         && (MEM_readLE32(src) & ZSTD_MAGIC_SKIPPABLE_MASK) == ZSTD_MAGIC_SKIPPABLE_START) {
-        frameSizeInfo.compressedSize = readSkippableFrameSize(src, srcSize);
-        assert(ZSTD_isError(frameSizeInfo.compressedSize) ||
-               frameSizeInfo.compressedSize <= srcSize);
-        return frameSizeInfo;
+        out->compressedSize = readSkippableFrameSize(src, srcSize);
+        FORWARD_IF_ERROR(out->compressedSize, "");
+        assert(out->compressedSize <= srcSize);
+        return 0;
     } else {
         const BYTE* ip = (const BYTE*)src;
         const BYTE* const ipstart = ip;
@@ -781,10 +778,8 @@ static ZSTD_frameSizeInfo ZSTD_findFrameSizeInfo(const void* src, size_t srcSize
 
         /* Extract Frame Header */
         {   size_t const ret = ZSTD_getFrameHeader_advanced(&zfh, src, srcSize, format);
-            if (ZSTD_isError(ret))
-                return ZSTD_errorFrameSizeInfo(ret);
-            if (ret > 0)
-                return ZSTD_errorFrameSizeInfo(ERROR(srcSize_wrong));
+            FORWARD_IF_ERROR(ret, "");
+            RETURN_ERROR_IF(ret > 0, srcSize_wrong, "");
         }
 
         ip += zfh.headerSize;
@@ -794,11 +789,8 @@ static ZSTD_frameSizeInfo ZSTD_findFrameSizeInfo(const void* src, size_t srcSize
         while (1) {
             blockProperties_t blockProperties;
             size_t const cBlockSize = ZSTD_getcBlockSize(ip, remainingSize, &blockProperties);
-            if (ZSTD_isError(cBlockSize))
-                return ZSTD_errorFrameSizeInfo(cBlockSize);
-
-            if (ZSTD_blockHeaderSize + cBlockSize > remainingSize)
-                return ZSTD_errorFrameSizeInfo(ERROR(srcSize_wrong));
+            FORWARD_IF_ERROR(cBlockSize, "");
+            RETURN_ERROR_IF(ZSTD_blockHeaderSize + cBlockSize > remainingSize, srcSize_wrong, "");
 
             ip += ZSTD_blockHeaderSize + cBlockSize;
             remainingSize -= ZSTD_blockHeaderSize + cBlockSize;
@@ -809,23 +801,23 @@ static ZSTD_frameSizeInfo ZSTD_findFrameSizeInfo(const void* src, size_t srcSize
 
         /* Final frame content checksum */
         if (zfh.checksumFlag) {
-            if (remainingSize < 4)
-                return ZSTD_errorFrameSizeInfo(ERROR(srcSize_wrong));
+            RETURN_ERROR_IF(remainingSize < 4, srcSize_wrong, "");
             ip += 4;
         }
 
-        frameSizeInfo.nbBlocks = nbBlocks;
-        frameSizeInfo.compressedSize = (size_t)(ip - ipstart);
-        frameSizeInfo.decompressedBound = (zfh.frameContentSize != ZSTD_CONTENTSIZE_UNKNOWN)
-                                        ? zfh.frameContentSize
-                                        : (unsigned long long)nbBlocks * zfh.blockSizeMax;
-        return frameSizeInfo;
+        out->nbBlocks = nbBlocks;
+        out->compressedSize = (size_t)(ip - ipstart);
+        out->decompressedBound = (zfh.frameContentSize != ZSTD_CONTENTSIZE_UNKNOWN)
+                                ? zfh.frameContentSize
+                                : (unsigned long long)nbBlocks * zfh.blockSizeMax;
+        return 0;
     }
 }
 
 static size_t ZSTD_findFrameCompressedSize_advanced(const void *src, size_t srcSize, ZSTD_format_e format) {
-    ZSTD_frameSizeInfo const frameSizeInfo = ZSTD_findFrameSizeInfo(src, srcSize, format);
-    return frameSizeInfo.compressedSize;
+    ZSTD_frameSizeInfo info;
+    FORWARD_IF_ERROR(ZSTD_findFrameSizeInfo(&info, src, srcSize, format), "");
+    return info.compressedSize;
 }
 
 /** ZSTD_findFrameCompressedSize() :
@@ -847,20 +839,18 @@ unsigned long long ZSTD_decompressBound(const void* src, size_t srcSize)
     unsigned long long bound = 0;
     /* Iterate over each frame */
     while (srcSize > 0) {
-        ZSTD_frameSizeInfo const frameSizeInfo = ZSTD_findFrameSizeInfo(src, srcSize, ZSTD_f_zstd1);
-        size_t const compressedSize = frameSizeInfo.compressedSize;
-        unsigned long long const decompressedBound = frameSizeInfo.decompressedBound;
-        if (ZSTD_isError(compressedSize) || decompressedBound == ZSTD_CONTENTSIZE_ERROR)
+        ZSTD_frameSizeInfo info;
+        if (ZSTD_isError(ZSTD_findFrameSizeInfo(&info, src, srcSize, ZSTD_f_zstd1)))
             return ZSTD_CONTENTSIZE_ERROR;
         /* Invariant: bound < ZSTD_CONTENTSIZE_ERROR, so this subtraction
          * cannot underflow. Keep the sum below both reserved values, which
          * also prevents unsigned overflow. */
-        if (decompressedBound >= ZSTD_CONTENTSIZE_ERROR - bound)
+        if (info.decompressedBound >= ZSTD_CONTENTSIZE_ERROR - bound)
             return ZSTD_CONTENTSIZE_ERROR;
-        assert(srcSize >= compressedSize);
-        src = (const BYTE*)src + compressedSize;
-        srcSize -= compressedSize;
-        bound += decompressedBound;
+        assert(srcSize >= info.compressedSize);
+        src = (const BYTE*)src + info.compressedSize;
+        srcSize -= info.compressedSize;
+        bound += info.decompressedBound;
     }
     return bound;
 }
@@ -872,14 +862,10 @@ size_t ZSTD_decompressionMargin(void const* src, size_t srcSize)
 
     /* Iterate over each frame */
     while (srcSize > 0) {
-        ZSTD_frameSizeInfo const frameSizeInfo = ZSTD_findFrameSizeInfo(src, srcSize, ZSTD_f_zstd1);
-        size_t const compressedSize = frameSizeInfo.compressedSize;
-        unsigned long long const decompressedBound = frameSizeInfo.decompressedBound;
+        ZSTD_frameSizeInfo info;
         ZSTD_FrameHeader zfh;
-
         FORWARD_IF_ERROR(ZSTD_getFrameHeader(&zfh, src, srcSize), "");
-        if (ZSTD_isError(compressedSize) || decompressedBound == ZSTD_CONTENTSIZE_ERROR)
-            return ERROR(corruption_detected);
+        FORWARD_IF_ERROR(ZSTD_findFrameSizeInfo(&info, src, srcSize, ZSTD_f_zstd1), "");
 
         if (zfh.frameType == ZSTD_frame) {
             /* Add the frame header to our margin */
@@ -887,19 +873,19 @@ size_t ZSTD_decompressionMargin(void const* src, size_t srcSize)
             /* Add the checksum to our margin */
             margin += zfh.checksumFlag ? 4 : 0;
             /* Add 3 bytes per block */
-            margin += 3 * frameSizeInfo.nbBlocks;
+            margin += 3 * info.nbBlocks;
 
             /* Compute the max block size */
             maxBlockSize = MAX(maxBlockSize, zfh.blockSizeMax);
         } else {
             assert(zfh.frameType == ZSTD_skippableFrame);
             /* Add the entire skippable frame size to our margin. */
-            margin += compressedSize;
+            margin += info.compressedSize;
         }
 
-        assert(srcSize >= compressedSize);
-        src = (const BYTE*)src + compressedSize;
-        srcSize -= compressedSize;
+        assert(srcSize >= info.compressedSize);
+        src = (const BYTE*)src + info.compressedSize;
+        srcSize -= info.compressedSize;
     }
 
     /* Add the max block size back to the margin. */
