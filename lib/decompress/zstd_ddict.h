@@ -48,7 +48,7 @@ size_t ZSTD_createDDict_advanced_internal(ZSTD_DDict** ddictPtr,
                                           const void* dict, size_t dictSize,
                                           ZSTD_dictLoadMethod_e dictLoadMethod,
                                           ZSTD_dictContentType_e dictContentType,
-                                          ZSTD_customMem customMem);
+                                          const ZSTD_customMem* customMem);
 
 
 

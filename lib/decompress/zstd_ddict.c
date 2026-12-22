@@ -141,7 +141,7 @@ static size_t ZSTD_initDDict_internal(ZSTD_DDict* ddict,
         ddict->dictContent = dict;
         if (!dict) dictSize = 0;
     } else {
-        void* const internalBuffer = ZSTD_customMalloc(dictSize, ddict->cMem);
+        void* const internalBuffer = ZSTD_customMalloc(dictSize, &ddict->cMem);
         ddict->dictBuffer = internalBuffer;
         ddict->dictContent = internalBuffer;
         if (!internalBuffer) return ERROR(memory_allocation);
@@ -160,16 +160,16 @@ size_t ZSTD_createDDict_advanced_internal(ZSTD_DDict** ddictPtr,
                                           const void* dict, size_t dictSize,
                                           ZSTD_dictLoadMethod_e dictLoadMethod,
                                           ZSTD_dictContentType_e dictContentType,
-                                          ZSTD_customMem customMem)
+                                          const ZSTD_customMem* customMem)
 {
     ZSTD_DDict* ddict;
     *ddictPtr = NULL;
-    RETURN_ERROR_IF((!customMem.customAlloc) ^ (!customMem.customFree),
+    RETURN_ERROR_IF((!customMem->customAlloc) ^ (!customMem->customFree),
                     parameter_combination_unsupported, "Invalid custom allocator");
 
     ddict = (ZSTD_DDict*) ZSTD_customMalloc(sizeof(ZSTD_DDict), customMem);
     RETURN_ERROR_IF(ddict == NULL, memory_allocation, "");
-    ddict->cMem = customMem;
+    ddict->cMem = *customMem;
     {   size_t const initResult = ZSTD_initDDict_internal(ddict,
                                         dict, dictSize,
                                         dictLoadMethod, dictContentType);
@@ -188,7 +188,7 @@ ZSTD_DDict* ZSTD_createDDict_advanced(const void* dict, size_t dictSize,
 {
     ZSTD_DDict* ddict;
     size_t const err = ZSTD_createDDict_advanced_internal(&ddict,
-                            dict, dictSize, dictLoadMethod, dictContentType, customMem);
+                            dict, dictSize, dictLoadMethod, dictContentType, &customMem);
     if (ZSTD_isError(err)) return NULL;
     return ddict;
 }
@@ -242,8 +242,8 @@ size_t ZSTD_freeDDict(ZSTD_DDict* ddict)
 {
     if (ddict==NULL) return 0;   /* support free on NULL */
     {   ZSTD_customMem const cMem = ddict->cMem;
-        ZSTD_customFree(ddict->dictBuffer, cMem);
-        ZSTD_customFree(ddict, cMem);
+        ZSTD_customFree(ddict->dictBuffer, &cMem);
+        ZSTD_customFree(ddict, &cMem);
         return 0;
     }
 }
