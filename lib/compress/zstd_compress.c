@@ -4802,6 +4802,19 @@ static size_t ZSTD_compressContinue_internal (ZSTD_CCtx* cctx,
 
     if (!srcSize) return fhSize;  /* do not generate an empty block if no input */
 
+    /* control src size before compressing : blockSizeMax can be as small as pledgedSrcSize,
+     * so excess input may need more than ZSTD_compressBound(srcSize) and fail with dstSize_tooSmall */
+    assert(!(cctx->appliedParams.fParams.contentSizeFlag && cctx->pledgedSrcSizePlusOne == 0));
+    if (cctx->pledgedSrcSizePlusOne != 0) {
+        ZSTD_STATIC_ASSERT(ZSTD_CONTENTSIZE_UNKNOWN == (unsigned long long)-1);
+        RETURN_ERROR_IF(
+            cctx->consumedSrcSize+srcSize+1 > cctx->pledgedSrcSizePlusOne,
+            srcSize_wrong,
+            "error : pledgedSrcSize = %u, while realSrcSize >= %u",
+            (unsigned)cctx->pledgedSrcSizePlusOne-1,
+            (unsigned)(cctx->consumedSrcSize+srcSize));
+    }
+
     if (!ZSTD_window_update(&ms->window, src, srcSize, ms->forceNonContiguous)) {
         ms->forceNonContiguous = 0;
         ms->nextToUpdate = ms->window.dictLimit;
@@ -4824,16 +4837,6 @@ static size_t ZSTD_compressContinue_internal (ZSTD_CCtx* cctx,
         FORWARD_IF_ERROR(cSize, "%s", frame ? "ZSTD_compress_frameChunk failed" : "ZSTD_compressBlock_internal failed");
         cctx->consumedSrcSize += srcSize;
         cctx->producedCSize += (cSize + fhSize);
-        assert(!(cctx->appliedParams.fParams.contentSizeFlag && cctx->pledgedSrcSizePlusOne == 0));
-        if (cctx->pledgedSrcSizePlusOne != 0) {  /* control src size */
-            ZSTD_STATIC_ASSERT(ZSTD_CONTENTSIZE_UNKNOWN == (unsigned long long)-1);
-            RETURN_ERROR_IF(
-                cctx->consumedSrcSize+1 > cctx->pledgedSrcSizePlusOne,
-                srcSize_wrong,
-                "error : pledgedSrcSize = %u, while realSrcSize >= %u",
-                (unsigned)cctx->pledgedSrcSizePlusOne-1,
-                (unsigned)cctx->consumedSrcSize);
-        }
         return cSize + fhSize;
     }
 }
