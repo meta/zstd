@@ -263,6 +263,9 @@ static void ZSTD_initDCtx_internal(ZSTD_DCtx* dctx, ZSTD_customMem customMem)
     dctx->prefixStart = NULL;
     dctx->dictEnd     = NULL;
     dctx->decodedSize = 0;   /* continuity clips against it before any frame begins */
+    /* The cold-dictionary comparison in the first begin reads these. */
+    dctx->dictSize = 0;
+    dctx->dictID = 0;
     dctx->ddictIsCold = 0;
     dctx->dictUses = ZSTD_dont_use;
     dctx->inBuff      = NULL;
@@ -1005,9 +1008,9 @@ static void ZSTD_DCtx_trace_end(ZSTD_DCtx const* dctx, U64 uncompressedSize, U64
         ZSTD_memset(&trace, 0, sizeof(trace));
         trace.version = ZSTD_VERSION_NUMBER;
         trace.streaming = streaming;
-        if (dctx->traceDictSize != 0) {
+        if (dctx->dictSize != 0) {
             trace.dictionaryID = dctx->dictID;
-            trace.dictionarySize = dctx->traceDictSize;
+            trace.dictionarySize = dctx->dictSize;
             trace.dictionaryIsCold = dctx->ddictIsCold;
         }
         trace.uncompressedSize = (size_t)uncompressedSize;
@@ -1690,7 +1693,6 @@ size_t ZSTD_decompressBegin(ZSTD_DCtx* dctx)
     assert(dctx != NULL);
 #if ZSTD_TRACE
     dctx->traceCtx = (ZSTD_trace_decompress_begin != NULL) ? ZSTD_trace_decompress_begin(dctx) : 0;
-    dctx->traceDictSize = 0;
 #endif
     dctx->expected = ZSTD_startingInputLength(dctx->format);  /* dctx->format must be properly set */
     dctx->stage = ZSTDds_getFrameHeaderSize;
@@ -1700,6 +1702,7 @@ size_t ZSTD_decompressBegin(ZSTD_DCtx* dctx)
     dctx->prefixStart = NULL;
     dctx->extDictSize = 0;
     dctx->dictEnd = NULL;
+    dctx->dictSize = 0;
     dctx->entropy.hufTable[0] = (HUF_DTable)((ZSTD_HUFFDTABLE_CAPACITY_LOG)*0x1000001);  /* cover both little and big endian */
     dctx->litEntropy = dctx->fseEntropy = 0;
     dctx->dictID = 0;
@@ -1721,9 +1724,7 @@ size_t ZSTD_decompressBegin_usingDict(ZSTD_DCtx* dctx, const void* dict, size_t 
         RETURN_ERROR_IF(
             ZSTD_isError(ZSTD_decompress_insertDictionary(dctx, dict, dictSize)),
             dictionary_corrupted, "");
-#if ZSTD_TRACE
-    dctx->traceDictSize = dict ? dictSize : 0;
-#endif
+    dctx->dictSize = dict ? dictSize : 0;
     return 0;
 }
 
@@ -1732,23 +1733,25 @@ size_t ZSTD_decompressBegin_usingDict(ZSTD_DCtx* dctx, const void* dict, size_t 
 
 size_t ZSTD_decompressBegin_usingDDict(ZSTD_DCtx* dctx, const ZSTD_DDict* ddict)
 {
+    size_t dictSize = 0;
     DEBUGLOG(4, "ZSTD_decompressBegin_usingDDict");
     assert(dctx != NULL);
     if (ddict) {
-        const char* const dictStart = (const char*)ZSTD_DDict_dictContent(ddict);
-        size_t const dictSize = ZSTD_DDict_dictSize(ddict);
-        /* An empty DDict may have NULL content. */
-        const void* const dictEnd = dictSize != 0 ? dictStart + dictSize : dictStart;
-        dctx->ddictIsCold = (dctx->dictEnd != dictEnd);
+        dictSize = ZSTD_DDict_dictSize(ddict);
+        /* Identify the dictionary by its ID and size, rather than
+         * a pointer, since the pointer may dangle once the caller frees
+         * the ddict. */
+        dctx->ddictIsCold = dictSize != 0
+                && (ZSTD_getDictID_fromDDict(ddict) != dctx->dictID
+                 || dictSize != dctx->dictSize);
         DEBUGLOG(4, "DDict is %s",
                     dctx->ddictIsCold ? "~cold~" : "hot!");
     }
-    FORWARD_IF_ERROR( ZSTD_decompressBegin(dctx) , "");
+    FORWARD_IF_ERROR( ZSTD_decompressBegin(dctx) , "");   /* clears the identity */
+    /* Always set dictSize, even when not using a ddict. */
+    dctx->dictSize = dictSize;
     if (ddict) {   /* NULL ddict is equivalent to no dictionary */
         ZSTD_copyDDictParameters(dctx, ddict);
-#if ZSTD_TRACE
-        dctx->traceDictSize = ZSTD_DDict_dictSize(ddict);
-#endif
     }
     return 0;
 }
