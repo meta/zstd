@@ -2474,6 +2474,62 @@ static unsigned test_validateSequencesOffsetOverflow(unsigned testNb)
     return testNb;
 }
 
+static unsigned test_compressSequences_nbWorkers(unsigned testNb)
+{
+    size_t const srcSize = (512 KB) + 1024;
+    size_t const dstCapacity = ZSTD_compressBound(srcSize);
+    BYTE* const src = (BYTE*)calloc(1, srcSize);
+    BYTE* const dst = (BYTE*)malloc(dstCapacity);
+    BYTE* const decoded = (BYTE*)malloc(srcSize);
+    BYTE lits[32];
+    ZSTD_Sequence const noDelimSeqs[1] = { { 1, 16, 16, 0 } };
+    ZSTD_Sequence delimSeqs[2];
+    ZSTD_Sequence andLitSeqs[3];
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    size_t cSize;
+
+    DISPLAYLEVEL(3, "test%3u : ZSTD_compressSequences* rejects nbWorkers != 0 : ", testNb++);
+    CHECK(src != NULL && dst != NULL && decoded != NULL && cctx != NULL);
+    memset(lits, 0, sizeof(lits));
+    memset(delimSeqs, 0, sizeof(delimSeqs));
+    delimSeqs[1].offset = 1;
+    delimSeqs[1].litLength = 16;
+    delimSeqs[1].matchLength = (U32)(srcSize - 16);
+    memset(andLitSeqs, 0, sizeof(andLitSeqs));
+    andLitSeqs[1] = delimSeqs[1];
+
+    if (!ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 1))) {
+        /* noBlockDelimiters path (default) */
+        cSize = ZSTD_compressSequences(cctx, dst, dstCapacity, noDelimSeqs, 1, src, srcSize);
+        CHECK_EQ(ZSTD_getErrorCode(cSize), ZSTD_error_parameter_unsupported);
+
+        /* explicitBlockDelimiters path */
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_explicitBlockDelimiters));
+        cSize = ZSTD_compressSequences(cctx, dst, dstCapacity, delimSeqs, 2, src, srcSize);
+        CHECK_EQ(ZSTD_getErrorCode(cSize), ZSTD_error_parameter_unsupported);
+
+        /* ZSTD_compressSequencesAndLiterals path */
+        cSize = ZSTD_compressSequencesAndLiterals(cctx, dst, dstCapacity,
+                    andLitSeqs, 3, lits, 16, sizeof(lits), srcSize);
+        CHECK_EQ(ZSTD_getErrorCode(cSize), ZSTD_error_parameter_unsupported);
+
+        /* Clearing nbWorkers back to 0 must succeed and round-trip. */
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 0));
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+        cSize = ZSTD_compressSequences(cctx, dst, dstCapacity, noDelimSeqs, 1, src, srcSize);
+        CHECK_Z(cSize);
+        CHECK_EQ(ZSTD_decompress(decoded, srcSize, dst, cSize), srcSize);
+        CHECK_EQ(memcmp(src, decoded, srcSize), 0);
+    }
+
+    ZSTD_freeCCtx(cctx);
+    free(decoded);
+    free(dst);
+    free(src);
+    DISPLAYLEVEL(3, "OK \n");
+    return testNb;
+}
+
 static unsigned test_get1BlockSummary(unsigned testNb)
 {
     static const ZSTD_Sequence nseqs[] = {
@@ -8980,6 +9036,7 @@ static int basicUnitTests(U32 const seed, double compressibility)
     testNb = test_get1BlockSummary(testNb);
     testNb = test_blockSplitLimit(testNb);
     testNb = test_validateSequencesOffsetOverflow(testNb);
+    testNb = test_compressSequences_nbWorkers(testNb);
 
     DISPLAYLEVEL(3, "test%3i : ZSTD_compressSequencesAndLiterals : ", testNb++);
     {
