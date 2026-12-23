@@ -346,6 +346,14 @@ FASTCOVER_ctx_init(FASTCOVER_ctx_t* ctx,
         return ERROR(srcSize_wrong);
     }
 
+    /* COVER_sum() overflows into an error code when the sample sizes overflow
+     * size_t; surface that as a normal training error rather than continuing
+     * with a corrupted size. */
+    if (ZDICT_isError(trainingSamplesSize) || ZDICT_isError(testSamplesSize)) {
+        DISPLAYLEVEL(1, "Total samples size is too large to represent\n");
+        return ERROR(srcSize_wrong);
+    }
+
     /* Zero the context */
     memset(ctx, 0, sizeof(*ctx));
     DISPLAYLEVEL(2, "Training on %u samples of total size %u\n", nbTrainSamples,
@@ -500,7 +508,16 @@ static void FASTCOVER_tryParameters(void* opaque)
   { const size_t tail = FASTCOVER_buildDictionary(ctx, freqs, dict, dictBufferCapacity,
                                                     parameters, segmentFreqs);
 
-    const unsigned nbFinalizeSamples = (unsigned)(ctx->nbTrainSamples * ctx->accelParams.finalize / 100);
+    /* Compute the number of samples for the finalize stage in 64-bit, then
+     * clamp: `nbTrainSamples * finalize` can exceed 32 bits for large corpora
+     * (nbTrainSamples is caller-controlled via the public training APIs), and
+     * the unsigned multiply would wrap to a bogus small count. The clamp
+     * keeps the effective value within [0, nbTrainSamples], the documented
+     * domain of the finalize sample count. */
+    const U64 nbFinalizeSamples64 = ((U64)ctx->nbTrainSamples * ctx->accelParams.finalize) / 100;
+    const unsigned nbFinalizeSamples = (nbFinalizeSamples64 >= (U64)ctx->nbTrainSamples)
+                                         ? ctx->nbTrainSamples
+                                         : (unsigned)nbFinalizeSamples64;
     selection = COVER_selectDict(dict + tail, dictBufferCapacity, dictBufferCapacity - tail,
          ctx->samples, ctx->samplesSizes, nbFinalizeSamples, ctx->nbTrainSamples, ctx->nbSamples, parameters, ctx->offsets,
          totalCompressedSize);
@@ -604,7 +621,12 @@ ZDICT_trainFromBuffer_fastCover(void* dictBuffer, size_t dictBufferCapacity,
       U16* segmentFreqs = (U16 *)calloc(((U64)1 << parameters.f), sizeof(U16));
       const size_t tail = FASTCOVER_buildDictionary(&ctx, ctx.freqs, dictBuffer,
                                                 dictBufferCapacity, coverParams, segmentFreqs);
-      const unsigned nbFinalizeSamples = (unsigned)(ctx.nbTrainSamples * ctx.accelParams.finalize / 100);
+      /* Same 64-bit computation + clamp as in FASTCOVER_tryParameters: the
+       * unsigned multiply would wrap for large corpora. */
+      const U64 nbFinalizeSamples64 = ((U64)ctx.nbTrainSamples * ctx.accelParams.finalize) / 100;
+      const unsigned nbFinalizeSamples = (nbFinalizeSamples64 >= (U64)ctx.nbTrainSamples)
+                                           ? ctx.nbTrainSamples
+                                           : (unsigned)nbFinalizeSamples64;
       const size_t dictionarySize = ZDICT_finalizeDictionary(
           dict, dictBufferCapacity, dict + tail, dictBufferCapacity - tail,
           samplesBuffer, samplesSizes, nbFinalizeSamples, coverParams.zParams);
