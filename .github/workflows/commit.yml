@@ -61,8 +61,8 @@ jobs:
       run: make -C tests test-legacy V=1 && make clean
     - name: test-longmatch
       run: make -C tests test-longmatch V=1 && make clean
-    - name: libzstd-nomt build
-      run: make -C lib libzstd-nomt V=1 && make clean
+    - name: shared library build with LDFLAGS
+      run: make -C lib libzstd libzstd-nomt LDFLAGS=-Wl,--as-needed V=1 && make clean
 
   regression-test:
     runs-on: ubuntu-latest
