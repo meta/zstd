@@ -2841,6 +2841,167 @@ static void test_finalizeDictionaryTruncationKeepsSuffix(void)
     CHECK(memcmp(dst + headerSize, content + sizeof(content) - kept, kept) == 0);
 }
 
+static void test_finalizeDictionaryDeepHuffmanTree(void)
+{
+    unsigned target[256];
+    unsigned prevR = 229;
+    unsigned curR = 458;
+    size_t i;
+
+    /* 229 count-1 symbols + 27 Fibonacci-spine symbols (~121M total):
+     * HUF_buildTree() produces height 35; clamping to LitHufLog (11) gives
+     * baseCost = 2^24 and totalCost > 2^31, which overflows 32-bit int
+     * totalCost in HUF_setMaxHeight(). */
+    for (i = 0; i < 229; ++i) target[i] = 1;
+    target[229] = 229;
+    for (i = 230; i < 256; ++i) {
+        unsigned const leaf = prevR + (prevR / 2000) + 10;
+        target[i] = leaf;
+        prevR = curR;
+        curR = curR + leaf;
+    }
+
+    /* Fast histogram check (runs on both 32-bit and 64-bit):
+     * verify both the height-35 ZDICT histogram (targetNbBits = 11) and
+     * a 42-symbol height-41 Fibonacci histogram (largestBits - targetNbBits == 35 >= 32). */
+    {   HUF_CREATE_STATIC_CTABLE(ctable, HUF_SYMBOLVALUE_MAX);
+        U32 wksp[HUF_CTABLE_WORKSPACE_SIZE_U32];
+        U32 dWksp[HUF_DECOMPRESS_WORKSPACE_SIZE_U32];
+        BYTE outHdr[256];
+        size_t maxBits, hdrSize;
+
+        maxBits = HUF_buildCTable_wksp(ctable, target, 255, HUF_TABLELOG_MAX, wksp, sizeof(wksp));
+        CHECK_EQ(maxBits, (size_t)HUF_TABLELOG_MAX);
+        hdrSize = HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, 255, (unsigned)maxBits,
+                                       wksp, sizeof(wksp));
+        CHECK_Z(hdrSize);
+#ifndef HUF_FORCE_DECOMPRESS_X2
+        {   HUF_CREATE_STATIC_DTABLEX1(dt, HUF_TABLELOG_MAX);
+            CHECK_EQ(HUF_readDTableX1_wksp(dt, outHdr, hdrSize, dWksp, sizeof(dWksp), 0), hdrSize);
+        }
+#else
+        {   HUF_CREATE_STATIC_DTABLEX2(dt, HUF_TABLELOG_MAX);
+            CHECK_EQ(HUF_readDTableX2_wksp(dt, outHdr, hdrSize, dWksp, sizeof(dWksp), 0), hdrSize);
+        }
+#endif
+
+        {   unsigned fibCounts[256];
+            unsigned a = 1, b = 1;
+            memset(fibCounts, 0, sizeof(fibCounts));
+            for (i = 0; i < 42; ++i) {
+                unsigned const next = a + b;
+                fibCounts[i] = a;
+                a = b;
+                b = next;
+            }
+            maxBits = HUF_buildCTable_wksp(ctable, fibCounts, 41, 6, wksp, sizeof(wksp));
+            CHECK_EQ(maxBits, 6U);
+            hdrSize = HUF_writeCTable_wksp(outHdr, sizeof(outHdr), ctable, 41, (unsigned)maxBits,
+                                           wksp, sizeof(wksp));
+            CHECK_Z(hdrSize);
+#ifndef HUF_FORCE_DECOMPRESS_X2
+            {   HUF_CREATE_STATIC_DTABLEX1(dt, HUF_TABLELOG_MAX);
+                CHECK_EQ(HUF_readDTableX1_wksp(dt, outHdr, hdrSize, dWksp, sizeof(dWksp), 0), hdrSize);
+            }
+#else
+            {   HUF_CREATE_STATIC_DTABLEX2(dt, HUF_TABLELOG_MAX);
+                CHECK_EQ(HUF_readDTableX2_wksp(dt, outHdr, hdrSize, dWksp, sizeof(dWksp), 0), hdrSize);
+            }
+#endif
+        }
+    }
+
+    /* End-to-end public ZDICT_finalizeDictionary() regression test (64-bit). */
+    if (MEM_64bits()) {
+        size_t const dictSize = 128 KB;
+        size_t const prefixLen = 68;
+        size_t const litChunk = 60000;
+        size_t const tailLen = 60100;
+        size_t const sampleLen = prefixLen + litChunk + tailLen;
+        size_t totalLits = 0;
+        size_t totalSamples, totalBytes, sIdx, dictOutSize;
+        BYTE* dictContent;
+        BYTE* samplesBuffer;
+        size_t* sampleSizes;
+        BYTE* dictOut;
+        unsigned curSym = 229;
+        unsigned curRem = target[229] - 1;
+        ZDICT_params_t zParams;
+
+        for (i = 229; i < 256; ++i) totalLits += (size_t)(target[i] - 1);
+        totalSamples = (totalLits + litChunk - 1) / litChunk;
+        totalBytes = totalSamples * sampleLen;
+
+        dictContent = (BYTE*)malloc(dictSize);
+        samplesBuffer = (BYTE*)malloc(totalBytes);
+        sampleSizes = (size_t*)malloc(totalSamples * sizeof(size_t));
+        dictOut = (BYTE*)malloc(dictSize + 4 KB);
+        CHECK(dictContent != NULL && samplesBuffer != NULL && sampleSizes != NULL && dictOut != NULL);
+
+        for (i = 0; i < dictSize; ++i) {
+            dictContent[i] = (BYTE)((i * 37 + 13 + (i >> 8)) & 0x7F);
+        }
+
+        for (sIdx = 0; sIdx < totalSamples; ++sIdx) {
+            BYTE* const dst = samplesBuffer + sIdx * sampleLen;
+            size_t filled = 0;
+            sampleSizes[sIdx] = sampleLen;
+            memcpy(dst, dictContent + dictSize - prefixLen, prefixLen);
+            while (filled < litChunk) {
+                while (curSym < 256 && curRem == 0) {
+                    curSym++;
+                    if (curSym < 256) curRem = target[curSym] - 1;
+                }
+                if (curSym >= 256) {
+                    memset(dst + prefixLen + filled, 255, litChunk - filled);
+                    filled = litChunk;
+                } else {
+                    size_t take = litChunk - filled;
+                    if (take > curRem) take = curRem;
+                    memset(dst + prefixLen + filled, (BYTE)curSym, take);
+                    filled += take;
+                    curRem -= (unsigned)take;
+                }
+            }
+            memcpy(dst + prefixLen + litChunk, dst + prefixLen, litChunk);
+            memset(dst + prefixLen + 2 * litChunk, dst[prefixLen + litChunk - 1], tailLen - litChunk);
+        }
+
+        memset(&zParams, 0, sizeof(zParams));
+        zParams.compressionLevel = -60000;
+        dictOutSize = ZDICT_finalizeDictionary(dictOut, dictSize + 4 KB,
+                                               dictContent, dictSize,
+                                               samplesBuffer, sampleSizes,
+                                               (unsigned)totalSamples, zParams);
+        CHECK(!ZDICT_isError(dictOutSize));
+
+        /* Verify the generated dictionary has a valid Huffman table and round-trips cleanly. */
+        {   ZSTD_CDict* const cdict = ZSTD_createCDict(dictOut, dictOutSize, 3);
+            ZSTD_DDict* const ddict = ZSTD_createDDict(dictOut, dictOutSize);
+            ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+            ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+            BYTE src[256], cbuf[512], dbuf[256];
+            size_t cSize, dSize;
+            CHECK(cdict != NULL && ddict != NULL && cctx != NULL && dctx != NULL);
+            for (i = 0; i < sizeof(src); ++i) src[i] = (BYTE)i;
+            cSize = ZSTD_compress_usingCDict(cctx, cbuf, sizeof(cbuf), src, sizeof(src), cdict);
+            CHECK_Z(cSize);
+            dSize = ZSTD_decompress_usingDDict(dctx, dbuf, sizeof(dbuf), cbuf, cSize, ddict);
+            CHECK_EQ(dSize, sizeof(src));
+            CHECK(memcmp(src, dbuf, sizeof(src)) == 0);
+            ZSTD_freeDCtx(dctx);
+            ZSTD_freeCCtx(cctx);
+            ZSTD_freeDDict(ddict);
+            ZSTD_freeCDict(cdict);
+        }
+
+        free(dictOut);
+        free(sampleSizes);
+        free(samplesBuffer);
+        free(dictContent);
+    }
+}
+
 static void test_largeDictionaryRepcodes(const void* dict, size_t dictSize)
 {
     U32 const shortCacheMaxDictSize = (1U << (32 - ZSTD_SHORT_CACHE_TAG_BITS)) - ZSTD_WINDOW_START_INDEX;
@@ -7447,6 +7608,10 @@ static int basicUnitTests(U32 const seed, double compressibility)
 
         DISPLAYLEVEL(3, "test%3i : ZDICT_finalizeDictionary keeps content suffix when truncated : ", testNb++);
         test_finalizeDictionaryTruncationKeepsSuffix();
+        DISPLAYLEVEL(3, "OK \n");
+
+        DISPLAYLEVEL(3, "test%3i : ZDICT_finalizeDictionary deep Huffman tree (HUF_setMaxHeight 64-bit cost) : ", testNb++);
+        test_finalizeDictionaryDeepHuffmanTree();
         DISPLAYLEVEL(3, "OK \n");
 
         DISPLAYLEVEL(3, "test%3i : Large dictionary repcodes : ", testNb++);

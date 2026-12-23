@@ -382,30 +382,33 @@ static U32 HUF_setMaxHeight(nodeElt* huffNode, U32 lastNonNull, U32 targetNbBits
     if (largestBits <= targetNbBits) return largestBits;
 
     DEBUGLOG(5, "HUF_setMaxHeight (targetNbBits = %u)", targetNbBits);
+    assert(largestBits - targetNbBits < 64);
 
     /* there are several too large elements (at least >= 2) */
-    {   int totalCost = 0;
-        const U32 baseCost = 1 << (largestBits - targetNbBits);
+    {   U64 totalCost64 = 0;
+        const U64 baseCost = (U64)1 << (largestBits - targetNbBits);
         int n = (int)lastNonNull;
+        int totalCost;
 
         /* Adjust any ranks > targetNbBits to targetNbBits.
          * Compute totalCost, which is how far the sum of the ranks is
          * we are over 2^largestBits after adjust the offending ranks.
          */
         while (huffNode[n].nbBits > targetNbBits) {
-            totalCost += baseCost - (1 << (largestBits - huffNode[n].nbBits));
+            totalCost64 += baseCost - ((U64)1 << (largestBits - huffNode[n].nbBits));
             huffNode[n].nbBits = (BYTE)targetNbBits;
             n--;
         }
         /* n stops at huffNode[n].nbBits <= targetNbBits */
-        assert(huffNode[n].nbBits <= targetNbBits);
+        assert(n >= 0 && huffNode[n].nbBits <= targetNbBits);
         /* n end at index of smallest symbol using < targetNbBits */
         while (huffNode[n].nbBits == targetNbBits) --n;
+        assert(n >= 0);
 
         /* renorm totalCost from 2^largestBits to 2^targetNbBits
          * note : totalCost is necessarily a multiple of baseCost */
-        assert(((U32)totalCost & (baseCost - 1)) == 0);
-        totalCost >>= (largestBits - targetNbBits);
+        assert((totalCost64 & (baseCost - 1)) == 0);
+        totalCost = (int)(totalCost64 >> (largestBits - targetNbBits));
         assert(totalCost > 0);
 
         /* repay normalized cost */
