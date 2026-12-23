@@ -293,17 +293,22 @@ clean:
 	$(RM) -r obj/*
 	@echo Cleaning completed
 
-MD2ROFF = ronn
-MD2ROFF_FLAGS = --roff --warnings --manual="User Commands" --organization="zstd $(ZSTD_VERSION)"
+MD2ROFF = go-md2man
 
 zstd.1: zstd.1.md ../lib/zstd.h
-	cat $< | $(MD2ROFF) $(MD2ROFF_FLAGS) | sed -n '/^\.\\\".*/!p' > $@
+	mdl -r ~MD002,~MD013 $<
+	{ echo '# ZSTD 1 "$(shell date -I)" "zstd $(ZSTD_VERSION)" "User Commands"'; cat $<; } | $(MD2ROFF) > $@
+	mandoc -Tlint $@ | awk '!/STYLE: input text line longer than 80 bytes/ { print; found=1 } END { exit found }'
 
 zstdgrep.1: zstdgrep.1.md ../lib/zstd.h
-	cat $< | $(MD2ROFF) $(MD2ROFF_FLAGS) | sed -n '/^\.\\\".*/!p' > $@
+	mdl -r ~MD002,~MD013 $<
+	{ echo '# ZSTDGREP 1 "$(shell date -I)" "zstd $(ZSTD_VERSION)" "User Commands"'; cat $<; } | $(MD2ROFF) > $@
+	mandoc -Tlint $@ | awk '!/STYLE: input text line longer than 80 bytes/ { print; found=1 } END { exit found }'
 
 zstdless.1: zstdless.1.md ../lib/zstd.h
-	cat $< | $(MD2ROFF) $(MD2ROFF_FLAGS) | sed -n '/^\.\\\".*/!p' > $@
+	mdl -r ~MD002,~MD013 $<
+	{ echo '# ZSTDLESS 1 "$(shell date -I)" "zstd $(ZSTD_VERSION)" "User Commands"'; cat $<; } | $(MD2ROFF) > $@
+	mandoc -Tlint $@ | awk '!/STYLE: input text line longer than 80 bytes/ { print; found=1 } END { exit found }'
 
 .PHONY: man
 man: zstd.1 zstdgrep.1 zstdless.1
