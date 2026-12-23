@@ -131,7 +131,7 @@ static void* ZWRAP_customCalloc(size_t size, ZSTD_customMem customMem)
         /* calloc implemented as malloc+memset;
          * not as efficient as calloc, but next best guess for custom malloc */
         void* const ptr = customMem.customAlloc(customMem.opaque, size);
-        memset(ptr, 0, size);
+        if (ptr != NULL) memset(ptr, 0, size);
         return ptr;
     }
     return calloc(1, size);
@@ -387,7 +387,9 @@ ZEXTERN int ZEXPORT z_deflate _Z_OF((z_streamp strm, int flush))
                                 ZSTD_getErrorName(resetErr));
                     return ZWRAPC_finishWithError(zwc, strm, 0);
                 }
-                resetErr = ZSTD_CCtx_setPledgedSrcSize(zwc->zbc, (flush == Z_FINISH) ? strm->avail_in : zwc->pledgedSrcSize);
+                /* 0 means "not set" here (see ZWRAP_initializeCStream()), not an empty input */
+                resetErr = ZSTD_CCtx_setPledgedSrcSize(zwc->zbc, (flush == Z_FINISH) ? strm->avail_in :
+                                                       zwc->pledgedSrcSize ? zwc->pledgedSrcSize : ZSTD_CONTENTSIZE_UNKNOWN);
                 if (ZSTD_isError(resetErr)) {
                     LOG_WRAPPERC("ERROR: ZSTD_CCtx_setPledgedSrcSize errorCode=%s\n",
                                 ZSTD_getErrorName(resetErr));
@@ -502,6 +504,14 @@ ZEXTERN int ZEXPORT z_deflateParams _Z_OF((z_streamp strm,
         return deflateParams(strm, level, strategy);
     }
 
+    /* the new level is applied when the next zstd frame is initialized :
+     * by the first deflate() after deflateInit() or deflateReset() */
+    {   ZWRAP_CCtx* const zwc = (ZWRAP_CCtx*) strm->state;
+        (void)strategy;
+        if (zwc == NULL) return Z_STREAM_ERROR;
+        if (level == Z_DEFAULT_COMPRESSION) level = ZWRAP_DEFAULT_CLEVEL;
+        zwc->compressionLevel = level;
+    }
     return Z_OK;
 }
 
@@ -604,10 +614,10 @@ ZEXTERN int ZEXPORT z_inflateInit_ _Z_OF((z_streamp strm,
 
     {   ZWRAP_DCtx* const zwd = ZWRAP_createDCtx(strm);
         LOG_WRAPPERD("- inflateInit\n");
-        if (zwd == NULL) return ZWRAPD_finishWithError(zwd, strm, 0);
+        if (zwd == NULL) return ZWRAPD_finishWithError(zwd, strm, Z_MEM_ERROR);
 
         zwd->version = (char*)ZWRAP_customMalloc(strlen(version)+1, zwd->customMem);
-        if (zwd->version == NULL) return ZWRAPD_finishWithError(zwd, strm, 0);
+        if (zwd->version == NULL) return ZWRAPD_finishWithError(zwd, strm, Z_MEM_ERROR);
         strcpy(zwd->version, version);
 
         zwd->stream_size = stream_size;
