@@ -304,10 +304,14 @@ the last one takes effect.
     If input directory is an absolute directory (i.e. "/var/tmp/abc"),
     it will be stored into the "output-dir/var/tmp/abc".
 * `--format=FORMAT`:
-    compress and decompress in other formats. If compiled with
-    support, zstd can compress to or decompress from other compression algorithm
-    formats. Possibly available options are `zstd`, `gzip`, `xz`, `lzma`, and `lz4`.
-    If no such format is provided, `zstd` is the default.
+    specify the compression format to use when compressing files. If compiled
+    with support, zstd can compress to other compression algorithm formats.
+    Available options are `zstd`, `gzip`, `xz`, `lzma`, and `lz4`.
+    If no format is provided, `zstd` is the default.
+
+    Note: This option only affects compression. During decompression (`-d`),
+    FORMAT is ignored and the input format is detected automatically from the
+    file header's magic bytes.
 * `-h`/`-H`, `--help`:
     display help/long help and exit
 * `-V`, `--version`:
