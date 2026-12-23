@@ -1,9 +1,9 @@
 #!/bin/sh -e
 
 # Tool to bundle multiple C/C++ source files, inlining any includes.
-# 
+#
 # TODO: ROOTS, FOUND, etc., as arrays (since they fail on paths with spaces)
-# 
+#
 # Author: Carl Woffenden, Numfum GmbH (this script is released under a CC0 license/Public Domain)
 
 # Common file roots

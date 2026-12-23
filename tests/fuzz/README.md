@@ -127,9 +127,9 @@ There are several steps involved in adding a new fuzzer harness.
 2. Add your harness to the Makefile
 
     2.1 Follow [this example](https://github.com/facebook/zstd/blob/e124e39301381de8f323436a3e4c46539747ba24/tests/fuzz/Makefile#L216) if your fuzzer requires both compression and decompression symbols (prefix `rt_`). If your fuzzer only requires decompression symbols, follow [this example](https://github.com/facebook/zstd/blob/6a0052a409e2604bd40354b76b86272b712edd7d/tests/fuzz/Makefile#L194) (prefix `d_`).
-    
+
     2.2 Add your target to [`FUZZ_TARGETS`](https://github.com/facebook/zstd/blob/6a0052a409e2604bd40354b76b86272b712edd7d/tests/fuzz/Makefile#L108).
-    
+
 3. Add your harness to [`fuzz.py`](https://github.com/facebook/zstd/blob/6a0052a409e2604bd40354b76b86272b712edd7d/tests/fuzz/fuzz.py#L48).
 
 ### Generate seed data
@@ -151,7 +151,7 @@ After running the fuzzer for a while, you will have a large corpus at `tests/fuz
 This corpus must be minimized and zipped before uploading to GitHub for regression testing:
 ```
 ./fuzz.py minimize your_harness
-./fuzz.py zip your_harness 
+./fuzz.py zip your_harness
 ```
 
 ### Upload the zip file to GitHub

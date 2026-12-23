@@ -3,7 +3,7 @@
  * In this example we include \c zstd.h and compile separately the amalgamated
  * \c zstd.c:
  * \code
- *	cc -Wall -Wextra -Werror -I. -Os -g0 zstd.c examples/roundtrip.c 
+ *	cc -Wall -Wextra -Werror -I. -Os -g0 zstd.c examples/roundtrip.c
  * \endcode
  *
  * \author Carl Woffenden, Numfum GmbH (released under a CC0 license)
