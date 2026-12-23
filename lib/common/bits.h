@@ -28,7 +28,7 @@ MEM_STATIC unsigned ZSTD_countTrailingZeros32_fallback(U32 val)
 MEM_STATIC unsigned ZSTD_countTrailingZeros32(U32 val)
 {
     assert(val != 0);
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #  if STATIC_BMI2
     return (unsigned)_tzcnt_u32(val);
 #  else
@@ -40,7 +40,7 @@ MEM_STATIC unsigned ZSTD_countTrailingZeros32(U32 val)
         __assume(0); /* Should not reach this code path */
     }
 #  endif
-#elif defined(__GNUC__) && (__GNUC__ >= 4)
+#elif defined(__clang__) || (defined(__GNUC__) && (__GNUC__ >= 4))
     return (unsigned)__builtin_ctz(val);
 #elif defined(__ICCARM__)
     return (unsigned)__builtin_ctz(val);
@@ -69,7 +69,7 @@ MEM_STATIC unsigned ZSTD_countLeadingZeros32_fallback(U32 val)
 MEM_STATIC unsigned ZSTD_countLeadingZeros32(U32 val)
 {
     assert(val != 0);
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #  if STATIC_BMI2
     return (unsigned)_lzcnt_u32(val);
 #  else
@@ -81,7 +81,7 @@ MEM_STATIC unsigned ZSTD_countLeadingZeros32(U32 val)
         __assume(0); /* Should not reach this code path */
     }
 #  endif
-#elif defined(__GNUC__) && (__GNUC__ >= 4)
+#elif defined(__clang__) || (defined(__GNUC__) && (__GNUC__ >= 4))
     return (unsigned)__builtin_clz(val);
 #elif defined(__ICCARM__)
     return (unsigned)__builtin_clz(val);
@@ -93,7 +93,7 @@ MEM_STATIC unsigned ZSTD_countLeadingZeros32(U32 val)
 MEM_STATIC unsigned ZSTD_countTrailingZeros64(U64 val)
 {
     assert(val != 0);
-#if defined(_MSC_VER) && defined(_WIN64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_WIN64)
 #  if STATIC_BMI2
     return (unsigned)_tzcnt_u64(val);
 #  else
@@ -105,7 +105,7 @@ MEM_STATIC unsigned ZSTD_countTrailingZeros64(U64 val)
         __assume(0); /* Should not reach this code path */
     }
 #  endif
-#elif defined(__GNUC__) && (__GNUC__ >= 4) && defined(__LP64__)
+#elif defined(__clang__) || (defined(__GNUC__) && (__GNUC__ >= 4) && defined(__LP64__))
     return (unsigned)__builtin_ctzll(val);
 #elif defined(__ICCARM__)
     return (unsigned)__builtin_ctzll(val);
@@ -125,7 +125,7 @@ MEM_STATIC unsigned ZSTD_countTrailingZeros64(U64 val)
 MEM_STATIC unsigned ZSTD_countLeadingZeros64(U64 val)
 {
     assert(val != 0);
-#if defined(_MSC_VER) && defined(_WIN64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_WIN64)
 #  if STATIC_BMI2
     return (unsigned)_lzcnt_u64(val);
 #  else
@@ -137,7 +137,7 @@ MEM_STATIC unsigned ZSTD_countLeadingZeros64(U64 val)
         __assume(0); /* Should not reach this code path */
     }
 #  endif
-#elif defined(__GNUC__) && (__GNUC__ >= 4)
+#elif defined(__clang__) || (defined(__GNUC__) && (__GNUC__ >= 4))
     return (unsigned)(__builtin_clzll(val));
 #elif defined(__ICCARM__)
     return (unsigned)(__builtin_clzll(val));
