@@ -25,6 +25,8 @@ legacy
 decodecorpus
 pool
 poolTests
+adaptTests
+adaptSim
 invalidDictionaries
 checkTag
 zcat

@@ -18,8 +18,10 @@ zstd -f file --adapt=max=3000000000 -c > /dev/null && die "--adapt=max=300000000
 
 datagen -g100M > file100M
 
-# Pick parameters to force fast adaptation, even on slow systems
-zstd --adapt -vvvv -19 --zstd=wlog=10 file100M -o /dev/null 2>&1 | grep -q "faster speed , lighter compression"
+# Pick parameters to force fast adaptation, even on slow systems :
+# compression is the bottleneck, so a decision must lower the level below 19.
+# 1 worker settles in 2 jobs, and keeps the run long enough for a decision on fast systems.
+zstd --adapt -vvvv -19 -T1 --zstd=wlog=10 file100M -o /dev/null 2>&1 | grep -Eq "adapt : .* => level (-?[0-9]|1[0-8]) "
 
 # Adaption still happens with --no-progress
-zstd --no-progress --adapt -vvvv -19 --zstd=wlog=10 file100M -o /dev/null 2>&1 | grep -q "faster speed , lighter compression"
+zstd --no-progress --adapt -vvvv -19 -T1 --zstd=wlog=10 file100M -o /dev/null 2>&1 | grep -Eq "adapt : .* => level (-?[0-9]|1[0-8]) "
