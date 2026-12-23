@@ -235,8 +235,11 @@ local z_size_t gz_write(gz_statep state, voidpc buf, z_size_t len) {
                 n = len;
             state.state->strm.avail_in = (uInt)n;
             state.state->x.pos += n;
-            if (gz_comp(state, Z_NO_FLUSH) == -1)
+            if (gz_comp(state, Z_NO_FLUSH) == -1) {
+                state.state->strm.avail_in = 0;
+                state.state->strm.next_in = state.state->in;
                 return 0;
+            }
             len -= n;
         } while (len);
     }
