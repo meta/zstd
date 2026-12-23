@@ -50,6 +50,7 @@ typedef struct FIO_prefs_s {
     int ldmBucketSizeLog;
     int ldmHashRateLog;
     size_t streamSrcSize;
+    int hasStreamSrcSize;       /* 1 when --stream-size was given: 0 is a valid declared size */
     size_t targetCBlockSize;
     int srcSizeHint;
     int testMode;
