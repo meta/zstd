@@ -263,13 +263,19 @@ size_t HUF_writeCTable_wksp(void* dst, size_t maxDstSize,
     /* check conditions */
     if (workspaceSize < sizeof(HUF_WriteCTableWksp)) return ERROR(GENERIC);
     if (maxSymbolValue > HUF_SYMBOLVALUE_MAX) return ERROR(maxSymbolValue_tooLarge);
+    if (maxSymbolValue == 0) return ERROR(GENERIC);
+    if (huffLog > HUF_TABLELOG_MAX) return ERROR(tableLog_tooLarge);
+    if (huffLog == 0) return ERROR(GENERIC);
 
     /* convert to weight */
     wksp->bitsToWeight[0] = 0;
     for (n=1; n<huffLog+1; n++)
         wksp->bitsToWeight[n] = (BYTE)(huffLog + 1 - n);
-    for (n=0; n<maxSymbolValue; n++)
-        wksp->huffWeight[n] = wksp->bitsToWeight[HUF_getNbBits(ct[n])];
+    for (n=0; n<maxSymbolValue; n++) {
+        size_t const nbBits = HUF_getNbBits(ct[n]);
+        if (nbBits > huffLog) return ERROR(GENERIC);
+        wksp->huffWeight[n] = wksp->bitsToWeight[nbBits];
+    }
 
     /* attempt weights compression by FSE */
     if (maxDstSize < 1) return ERROR(dstSize_tooSmall);
@@ -691,7 +697,8 @@ static int HUF_buildTree(nodeElt* huffNode, U32 maxSymbolValue)
     DEBUGLOG(5, "HUF_buildTree (alphabet size = %u)", maxSymbolValue + 1);
     /* init for parents */
     nonNullRank = (int)maxSymbolValue;
-    while(huffNode[nonNullRank].count == 0) nonNullRank--;
+    while (nonNullRank >= 0 && huffNode[nonNullRank].count == 0) nonNullRank--;
+    if (nonNullRank < 1) return nonNullRank;
     lowS = nonNullRank; nodeRoot = nodeNb + lowS - 1; lowN = nodeNb;
     huffNode[nodeNb].count = huffNode[lowS].count + huffNode[lowS-1].count;
     huffNode[lowS].parent = huffNode[lowS-1].parent = (U16)nodeNb;
@@ -761,8 +768,8 @@ HUF_buildCTable_wksp(HUF_CElt* CTable, const unsigned* count, U32 maxSymbolValue
 {
     HUF_buildCTable_wksp_tables* const wksp_tables =
         (HUF_buildCTable_wksp_tables*)HUF_alignUpWorkspace(workSpace, &wkspSize, ZSTD_ALIGNOF(U32));
-    nodeElt* const huffNode0 = wksp_tables->huffNodeTbl;
-    nodeElt* const huffNode = huffNode0+1;
+    nodeElt* huffNode0;
+    nodeElt* huffNode;
     int nonNullRank;
 
     HUF_STATIC_ASSERT(HUF_CTABLE_WORKSPACE_SIZE == sizeof(HUF_buildCTable_wksp_tables));
@@ -775,6 +782,11 @@ HUF_buildCTable_wksp(HUF_CElt* CTable, const unsigned* count, U32 maxSymbolValue
     if (maxNbBits == 0) maxNbBits = HUF_TABLELOG_DEFAULT;
     if (maxSymbolValue > HUF_SYMBOLVALUE_MAX)
         return ERROR(maxSymbolValue_tooLarge);
+    if (maxNbBits > HUF_TABLELOG_MAX)
+        return ERROR(tableLog_tooLarge);
+
+    huffNode0 = wksp_tables->huffNodeTbl;
+    huffNode = huffNode0 + 1;
     ZSTD_memset(huffNode0, 0, sizeof(huffNodeTable));
 
     /* sort, decreasing order */
@@ -783,10 +795,13 @@ HUF_buildCTable_wksp(HUF_CElt* CTable, const unsigned* count, U32 maxSymbolValue
 
     /* build tree */
     nonNullRank = HUF_buildTree(huffNode, maxSymbolValue);
+    if (nonNullRank < 1) return ERROR(GENERIC);
+    /* Kraft's inequality: at most 2^maxNbBits symbols can fit in a tree of height maxNbBits */
+    if ((U32)(nonNullRank + 1) > (1U << maxNbBits)) return ERROR(GENERIC);
 
     /* determine and enforce maxTableLog */
     maxNbBits = HUF_setMaxHeight(huffNode, (U32)nonNullRank, maxNbBits);
-    if (maxNbBits > HUF_TABLELOG_MAX) return ERROR(GENERIC);   /* check fit into table */
+    assert(maxNbBits <= HUF_TABLELOG_MAX);
 
     HUF_buildCTableFromTree(CTable, huffNode, nonNullRank, maxSymbolValue, maxNbBits);
 
@@ -862,8 +877,11 @@ static size_t HUF_initCStream(HUF_CStream_t* bitC,
     ZSTD_memset(bitC, 0, sizeof(*bitC));
     bitC->startPtr = (BYTE*)startPtr;
     bitC->ptr = bitC->startPtr;
+    if (dstCapacity <= sizeof(bitC->bitContainer[0])) {
+        bitC->endPtr = bitC->startPtr;
+        return ERROR(dstSize_tooSmall);
+    }
     bitC->endPtr = bitC->startPtr + dstCapacity - sizeof(bitC->bitContainer[0]);
-    if (dstCapacity <= sizeof(bitC->bitContainer[0])) return ERROR(dstSize_tooSmall);
     return 0;
 }
 
