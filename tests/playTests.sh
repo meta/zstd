@@ -240,6 +240,17 @@ println "test : compress to stdout"
 zstd tmp -c > tmpCompressed
 zstd tmp --stdout > tmpCompressed       # long command format
 
+println "test : no error message when the reader stops reading early"
+# The reader takes in bytes, then closes the pipe while zstd is still writing.
+datagen -g20M | zstd -q > tmpPipe.zst
+(
+    # Ignoring SIGPIPE makes Unix report this as a write error, like Windows does
+    trap '' PIPE
+    zstd -dc tmpPipe.zst 2> tmpPipeErrors | dd bs=1000 count=1 of="$INTOVOID" 2> "$INTOVOID"
+)
+test -s tmpPipeErrors && die "zstd should not print an error when the reader closes the pipe"
+rm -f tmpPipe.zst tmpPipeErrors
+
 println "test : compress to named file (-o)"
 rm -f tmpCompressed
 zstd tmp -o tmpCompressed
