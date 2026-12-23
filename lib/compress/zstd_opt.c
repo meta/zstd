@@ -587,7 +587,8 @@ void ZSTD_updateTree_internal(
 }
 
 void ZSTD_updateTree(ZSTD_MatchState_t* ms, const BYTE* ip, const BYTE* iend) {
-    ZSTD_updateTree_internal(ms, ip, iend, ms->cParams.minMatch, ZSTD_noDict);
+    U32 const mls = BOUNDED(3, ms->cParams.minMatch, 6);   /* as ZSTD_selectBtGetAllMatches() */
+    ZSTD_updateTree_internal(ms, ip, iend, mls, ZSTD_noDict);
 }
 
 FORCE_INLINE_TEMPLATE
