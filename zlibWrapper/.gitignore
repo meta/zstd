@@ -15,6 +15,8 @@ minigzip
 minigzip_zstd
 gzfinishtest
 gzfinishtest_zstd
+gzbuffertest
+gzbuffertest_zstd
 example
 example_zstd
 fitblk

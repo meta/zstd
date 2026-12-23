@@ -157,6 +157,11 @@ local int gz_zero(gz_statep state, z_off64_t len) {
     unsigned n;
     z_streamp strm = &(state.state->strm);
 
+    /* allocate memory if this is the first time through -- the input buffer
+       must exist before it is zeroed below */
+    if (state.state->size == 0 && gz_init(state) == -1)
+        return -1;
+
     /* consume whatever's left in the input buffer */
     if (strm->avail_in && gz_comp(state, Z_NO_FLUSH) == -1)
         return -1;
@@ -575,7 +580,8 @@ int ZEXPORT gzsetparams(gzFile file, int level, int strategy) {
     strm = &(state.state->strm);
 
     /* check that we're writing and that there's no error */
-    if (state.state->mode != GZ_WRITE || state.state->err != Z_OK)
+    if (state.state->mode != GZ_WRITE || state.state->err != Z_OK ||
+        state.state->direct)
         return Z_STREAM_ERROR;
 
     /* if no change is requested, then do nothing */
