@@ -1825,14 +1825,27 @@ static unsigned test_histCountWksp(unsigned seed, unsigned testNb)
 
     DISPLAYLEVEL(3, "test%3u : HIST_count_wksp with empty source : ", testNb++);
     {
-        /* With NULL source UBSan of older Clang could fail: applying zero offset to null pointer. */
-        static const unsigned char source[4] = { 0 };
-        unsigned count[1] = { 0 };
+        unsigned count[256] = { 0 };
         unsigned maxSym = 0;
-        res = HIST_count_wksp(count, &maxSym, source, 0, workspace, sizeof(workspace));
+        res = HIST_count_wksp(count, &maxSym, NULL, 0, workspace, sizeof(workspace));
         CHECK_EQ(res, 0);
         CHECK_EQ(maxSym, 0);
         CHECK_EQ(count[0], 0);
+        maxSym = 255;
+        res = HIST_count_wksp(count, &maxSym, NULL, 0, workspace, sizeof(workspace));
+        CHECK_EQ(res, 0);
+        CHECK_EQ(maxSym, 0);
+        CHECK_EQ(count[0], 0);
+#ifndef ZSTD_NO_UNUSED_FUNCTIONS
+        maxSym = 10;
+        res = HIST_count(count, &maxSym, NULL, 0);
+        CHECK_EQ(res, 0);
+        CHECK_EQ(maxSym, 0);
+#endif
+        HIST_add(count, NULL, 0);
+        maxSym = 10;
+        CHECK_EQ(HIST_count_simple(count, &maxSym, NULL, 0), 0U);
+        CHECK_EQ(maxSym, 0U);
     }
     DISPLAYLEVEL(3, "OK \n");
 
@@ -1862,15 +1875,58 @@ static unsigned test_histCountWksp(unsigned seed, unsigned testNb)
 
     DISPLAYLEVEL(3, "test%3u : HIST_count_wksp with symbol out of range, small size : ", testNb++);
     {
-        /* For less elements HIST_count_parallel_wksp would fail. */
-        static const unsigned char source[4] = { 1, 4, 0, 2 };
-        static const unsigned expected[6] = { 0 };
-        unsigned count[6] = { 0 };
-        unsigned maxSym = 2;
-        res = HIST_count_wksp(count, &maxSym, source, sizeof(source), workspace, sizeof(workspace));
-        CHECK_EQ(res, ERROR(maxSymbolValue_tooSmall));
-        CHECK_EQ(maxSym, 2);
-        for (i = 0; i < COUNTOF(expected); ++i) CHECK_EQ(count[i], expected[i]);
+        size_t len;
+        for (len = 1; len <= 24; ++len) {
+            unsigned char* const source = (unsigned char*)malloc(len);
+            unsigned count[6] = { 0 };
+            unsigned maxSym = 2;
+            CHECK(source != NULL);
+            memset(source, 1, len);
+            source[len - 1] = 4; /* out of range (> maxSym) */
+            res = HIST_count_wksp(count, &maxSym, source, len, workspace, sizeof(workspace));
+            CHECK_EQ(res, ERROR(maxSymbolValue_tooSmall));
+            CHECK_EQ(maxSym, 2);
+            for (i = 0; i < COUNTOF(count); ++i) CHECK_EQ(count[i], 0);
+#ifndef ZSTD_NO_UNUSED_FUNCTIONS
+            res = HIST_count(count, &maxSym, source, len);
+            CHECK_EQ(res, ERROR(maxSymbolValue_tooSmall));
+            CHECK_EQ(maxSym, 2);
+            for (i = 0; i < COUNTOF(count); ++i) CHECK_EQ(count[i], 0);
+#endif
+            /* Exact heap buffers (1..24 bytes) with in-range symbols and maxSymbolValue < 255. */
+            source[len - 1] = 2;
+            for (i = maxSym + 1; i < COUNTOF(count); ++i) count[i] = ~0U;
+            res = HIST_count_wksp(count, &maxSym, source, len, workspace, sizeof(workspace));
+            CHECK_EQ(res, len > 1 ? len - 1 : 1);
+            CHECK_EQ(maxSym, 2);
+            CHECK_EQ(count[0], 0U);
+            CHECK_EQ(count[1], (unsigned)(len - 1));
+            CHECK_EQ(count[2], 1U);
+            for (i = maxSym + 1; i < COUNTOF(count); ++i) CHECK_EQ(count[i], ~0U);
+#ifndef ZSTD_NO_UNUSED_FUNCTIONS
+            memset(count, 0, sizeof(count));
+            maxSym = 2;
+            for (i = maxSym + 1; i < COUNTOF(count); ++i) count[i] = ~0U;
+            res = HIST_count(count, &maxSym, source, len);
+            CHECK_EQ(res, len > 1 ? len - 1 : 1);
+            CHECK_EQ(maxSym, 2);
+            CHECK_EQ(count[0], 0U);
+            CHECK_EQ(count[1], (unsigned)(len - 1));
+            CHECK_EQ(count[2], 1U);
+            for (i = maxSym + 1; i < COUNTOF(count); ++i) CHECK_EQ(count[i], ~0U);
+#endif
+            {   BYTE dst[64];
+                U64 hufWksp[HUF_WORKSPACE_SIZE_U64];
+                HUF_CREATE_STATIC_CTABLE(ctable, HUF_SYMBOLVALUE_MAX);
+                HUF_repeat rep = HUF_repeat_none;
+                CHECK_Z(HUF_compress1X_repeat(dst, sizeof(dst), source, len, 100, HUF_TABLELOG_MAX,
+                                              hufWksp, sizeof(hufWksp), ctable, &rep, 0));
+                rep = HUF_repeat_none;
+                CHECK_Z(HUF_compress4X_repeat(dst, sizeof(dst), source, len, 100, HUF_TABLELOG_MAX,
+                                              hufWksp, sizeof(hufWksp), ctable, &rep, 0));
+            }
+            free(source);
+        }
     }
     DISPLAYLEVEL(3, "OK \n");
 
