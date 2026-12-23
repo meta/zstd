@@ -268,6 +268,16 @@ _start: /* Requires: ip0 */
 
         /* check repcode at ip[2] */
         if ((MEM_read32(ip2) == rval) & (rep_offset1 > 0)) {
+            const BYTE* const repMatch = ip2 - rep_offset1;
+            if ((MEM_read32(ip2 + 4) != MEM_read32(repMatch + 4))
+                && matchFound(ip0, base, matchIdx, prefixStartIndex)) {
+                const size_t hashLen = ZSTD_count(ip0 + 4, base + matchIdx + 4, iend) + 4;
+                if (hashLen > 10) {
+                    hashTable[hash1] = (U32)(ip1 - base);
+                    goto _offset;
+                }
+            }
+
             ip0 = ip2;
             match0 = ip0 - rep_offset1;
             mLength = ip0[-1] == match0[-1];
@@ -284,7 +294,7 @@ _start: /* Requires: ip0 */
             goto _match;
         }
 
-         if (matchFound(ip0, base, matchIdx, prefixStartIndex)) {
+        if (matchFound(ip0, base, matchIdx, prefixStartIndex)) {
             /* Write next hash table entry (it's already calculated).
             * This write is known to be safe because the ip1 == ip0 + 1,
             * so searching will resume after ip1 */
