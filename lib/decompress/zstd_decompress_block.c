@@ -803,10 +803,10 @@ typedef enum { ZSTD_lo_isRegularOffset, ZSTD_lo_isLongOffset=1 } ZSTD_longOffset
  * ZSTD_decodeSequence():
  * @p longOffsets : tells the decoder to reload more bit while decoding large offsets
  *                  only used in 32-bit mode
- * @return : Sequence (litL + matchL + offset)
+ * Writes the sequence to @p sequence.
  */
-FORCE_INLINE_TEMPLATE seq_t
-ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, const int isLastSeq)
+FORCE_INLINE_TEMPLATE void
+ZSTD_decodeSequence(seq_t* sequence, seqState_t* seqState, const ZSTD_longOffset_e longOffsets, const int isLastSeq)
 {
     seq_t seq;
 /* This variant only reloads the bitstream for a 64-bit size_t, so exclude the ILP32 ABIs (x32, aarch64 ILP32). */
@@ -1018,7 +1018,7 @@ ZSTD_decodeSequence(seqState_t* seqState, const ZSTD_longOffset_e longOffsets, c
     seqState->prevOffset[2] = prevOffset2;
 #endif  /* defined(__aarch64__) */
 
-    return seq;
+    *sequence = seq;
 }
 
 /* Whether the decoder checks that every sequence is valid, which only the fuzzers want. */
@@ -1138,24 +1138,24 @@ typedef struct {
  * that the sequences before it regenerate.
  * @returns the output position after the sequence */
 FORCE_INLINE_TEMPLATE size_t
-ZSTD_prefetchMatch(size_t prefetchPos, seq_t const sequence,
+ZSTD_prefetchMatch(size_t prefetchPos, seq_t const* sequence,
                    const BYTE* const prefixStart, const BYTE* const dictEnd)
 {
-    prefetchPos += sequence.litLength;
+    prefetchPos += sequence->litLength;
     /* The address is computed as an integer, because it is outside of its buffer for a corrupt offset.
      * Converting it to a pointer is implementation-defined, but not undefined, and it is only prefetched.
      * size_t is as wide as a pointer on every target, and C89 has no uintptr_t.
      * Each branch adds its own buffer base, which clang compiles to fewer live registers. */
-    if (LIKELY(sequence.offset <= prefetchPos)) {
-        size_t const match = (size_t)prefixStart + prefetchPos - sequence.offset;
+    if (LIKELY(sequence->offset <= prefetchPos)) {
+        size_t const match = (size_t)prefixStart + prefetchPos - sequence->offset;
         PREFETCH_L1((const void*)match);
         PREFETCH_L1((const void*)(match + CACHELINE_SIZE));
     } else {
-        size_t const match = (size_t)dictEnd + prefetchPos - sequence.offset;
+        size_t const match = (size_t)dictEnd + prefetchPos - sequence->offset;
         PREFETCH_L1((const void*)match);
         PREFETCH_L1((const void*)(match + CACHELINE_SIZE));
     }
-    return prefetchPos + sequence.matchLength;
+    return prefetchPos + sequence->matchLength;
 }
 
 /**
@@ -1247,7 +1247,7 @@ FORCE_INLINE_TEMPLATE int ZSTD_maybeExecSequence(
     BYTE* const out, size_t* const outIdxPtr, size_t const outLimit,
     const BYTE* const dictEnd, size_t const extDictSize,
     const BYTE** const litPtrPtr, const BYTE* const litLimit,
-    seq_t const sequence)
+    seq_t const* sequence)
 {
     size_t const outIdx = *outIdxPtr;
     const BYTE* const litPtr = *litPtrPtr;
@@ -1261,11 +1261,12 @@ FORCE_INLINE_TEMPLATE int ZSTD_maybeExecSequence(
     assert(outIdx <= outLimit);
     assert(outLimit <= ZSTD_OUTPUT_LIMIT);
     assert(litPtr <= litLimit);
-    assert(sequence.litLength <= ZSTD_SEQ_LENGTH_MAX);
-    assert(sequence.matchLength <= ZSTD_SEQ_LENGTH_MAX);
+    assert(sequence->litLength <= ZSTD_SEQ_LENGTH_MAX);
+    assert(sequence->matchLength <= ZSTD_SEQ_LENGTH_MAX);
 
-    {   size_t const litLength = sequence.litLength;
-        size_t const matchLength = sequence.matchLength;
+    {   size_t const litLength = sequence->litLength;
+        size_t const matchLength = sequence->matchLength;
+        size_t const offset = sequence->offset;
         /* None of these wrap, because outIdx <= ZSTD_OUTPUT_LIMIT. */
         size_t const outMatchIdx = outIdx + litLength;
         size_t const outNextIdx = outMatchIdx + matchLength;
@@ -1297,10 +1298,10 @@ FORCE_INLINE_TEMPLATE int ZSTD_maybeExecSequence(
         }
 
         /* Find the match. Invalid offsets are (size_t)-1, see ZSTD_decodeSequence(). */
-        if (UNLIKELY(sequence.offset > outMatchIdx)) {
+        if (UNLIKELY(offset > outMatchIdx)) {
             /* The offset reaches before the start of the prefix -> go into extDict.
              * The offset is not converted until we know it is smaller than extDictSize. */
-            size_t const extDictOffset = sequence.offset - outMatchIdx;
+            size_t const extDictOffset = offset - outMatchIdx;
             /* Offset too large -> corruption, leave it to ZSTD_execSequenceExact().
              * Also leave extDict matches that cross into the prefix. */
             if (UNLIKELY(extDictOffset > extDictSize || matchLength > extDictOffset)) {
@@ -1316,7 +1317,7 @@ FORCE_INLINE_TEMPLATE int ZSTD_maybeExecSequence(
             }
         } else {
             /* The match is entirely in the prefix. */
-            matchSrc = out + (outMatchIdx - sequence.offset);
+            matchSrc = out + (outMatchIdx - offset);
         }
 #if defined(__aarch64__)
         /* prefetch sequence starting from match that will be used for copy later */
@@ -1324,11 +1325,11 @@ FORCE_INLINE_TEMPLATE int ZSTD_maybeExecSequence(
 #endif
 
         /* Copy the match */
-        if (UNLIKELY(sequence.offset < matchLength)) {
+        if (UNLIKELY(offset < matchLength)) {
             /* Overlapping match, which repeats the last `offset` bytes. (Never an extDict match.)
              * Spread the offset to >= 8 bytes, and continue with a wildcopy. */
             BYTE* op = matchDst;
-            ZSTD_overlapCopy8(&op, &matchSrc, sequence.offset);
+            ZSTD_overlapCopy8(&op, &matchSrc, offset);
             if (matchLength > 8) {
                 ZSTD_wildcopy(op, matchSrc, matchLength - 8, ZSTD_overlap_src_before_dst);
             }
@@ -1395,8 +1396,9 @@ ZSTD_decompressSequencesLoop_body(ZSTD_DecompressSequencesState* state, int cons
 
     /* Fill the queue, so that it is one short of full. */
     while (queued < depth - 1 && decodable > 0) {
-        seq_t const sequence = ZSTD_decodeSequence(&seqState, isLongOffset, /* isLastSeq */ 0);
-        prefetchPos = ZSTD_prefetchMatch(prefetchPos, sequence, out, dictEnd);
+        seq_t sequence;
+        ZSTD_decodeSequence(&sequence, &seqState, isLongOffset, /* isLastSeq */ 0);
+        prefetchPos = ZSTD_prefetchMatch(prefetchPos, &sequence, out, dictEnd);
         queue[(head + queued) & (ZSTD_SEQ_QUEUE_SIZE - 1)] = sequence;
         ++queued;
         --decodable;
@@ -1407,15 +1409,17 @@ ZSTD_decompressSequencesLoop_body(ZSTD_DecompressSequencesState* state, int cons
      * that it decoded if the regular loop. */
     if (depth == 1 || (queued == depth - 1 && decodable > 0)) {
         do {
-            seq_t const next = ZSTD_decodeSequence(&seqState, isLongOffset, /* isLastSeq */ 0);
-            seq_t sequence = next;
+            seq_t next;
+            seq_t sequence;
+            ZSTD_decodeSequence(&next, &seqState, isLongOffset, /* isLastSeq */ 0);
+            sequence = next;
             if (depth > 1) {
                 sequence = queue[head];
-                prefetchPos = ZSTD_prefetchMatch(prefetchPos, next, out, dictEnd);
+                prefetchPos = ZSTD_prefetchMatch(prefetchPos, &next, out, dictEnd);
                 queue[(head + depth - 1) & (ZSTD_SEQ_QUEUE_SIZE - 1)] = next;
             }
             if (UNLIKELY(ZSTD_maybeExecSequence(out, &outIdx, outLimit, dictEnd, extDictSize,
-                                                &litPtr, litLimit, sequence))) {
+                                                &litPtr, litLimit, &sequence))) {
                 if (depth == 1) {
                     /* The regular loop doesn't need head anywhere else. Reading it here keeps it out of a register. */
                     state->queue[state->head] = sequence;
@@ -1576,13 +1580,13 @@ FORCE_NOINLINE size_t
 ZSTD_execSequenceExact(BYTE* const out, size_t* const outIdxPtr, size_t const outEnd,
                        const BYTE* const dictEnd, size_t const extDictSize,
                        const BYTE** const litPtrPtr, const BYTE* const litEnd,
-                       seq_t const sequence)
+                       seq_t const* sequence)
 {
     size_t const outIdx = *outIdxPtr;
     const BYTE* const litPtr = *litPtrPtr;
-    size_t const litLength = sequence.litLength;
-    size_t const matchLength = sequence.matchLength;
-    size_t const offset = sequence.offset;
+    size_t const litLength = sequence->litLength;
+    size_t const matchLength = sequence->matchLength;
+    size_t const offset = sequence->offset;
     /* The match is copied to out[matchIdx], which is also the size of the prefix at that point. */
     size_t matchIdx;
 
@@ -1617,18 +1621,19 @@ ZSTD_execSequenceExact(BYTE* const out, size_t* const outIdxPtr, size_t const ou
  * the loop declined.
  * @return 0, or an error */
 FORCE_INLINE_TEMPLATE size_t
-ZSTD_execOneSequence(ZSTD_DecompressSequencesState* state, seq_t const sequence)
+ZSTD_execOneSequence(ZSTD_DecompressSequencesState* state, seq_t const* sequencePtr)
 {
+    seq_t const sequence = *sequencePtr;
     size_t outIdx = state->outIdx;
     if (state->seqsLeft == 1 && outIdx + WILDCOPY_OVERLENGTH <= state->outLimit && state->litPtr <= state->litLimit
         && !ZSTD_maybeExecSequence(state->out, &outIdx, state->outLimit - WILDCOPY_OVERLENGTH, state->dictEnd, state->extDictSize,
-                                   &state->litPtr, state->litLimit, sequence)) {
+                                   &state->litPtr, state->litLimit, &sequence)) {
         state->outIdx = outIdx;
         RETURN_ERROR_IF(state->litPtr > state->litEnd, corruption_detected, "try to read beyond literal buffer");
     } else {
         size_t const err = ZSTD_execSequenceExact(state->out, &state->outIdx, state->outEnd,
                                                   state->dictEnd, state->extDictSize,
-                                                  &state->litPtr, state->litEnd, sequence);
+                                                  &state->litPtr, state->litEnd, &sequence);
         assert(!ZSTD_FUZZ_CHECKS || !ZSTD_isError(err));
         FORWARD_IF_ERROR(err, "");
     }
@@ -1760,12 +1765,13 @@ ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
             /* Decode a sequence if the queue has room. The regular decoder executes it right away,
              * as it queues only a sequence that the fast loop declined. */
             if (state.seqsLeft > state.queued && state.queued < queueDepth) {
-                seq_t const next = ZSTD_decodeSequence(&state.seqState, isLongOffset, state.seqsLeft - state.queued == 1);
+                seq_t next;
+                ZSTD_decodeSequence(&next, &state.seqState, isLongOffset, state.seqsLeft - state.queued == 1);
                 if (usePrefetch) {
-                    state.prefetchPos = ZSTD_prefetchMatch(state.prefetchPos, next, state.out, dictEnd);
+                    state.prefetchPos = ZSTD_prefetchMatch(state.prefetchPos, &next, state.out, dictEnd);
                 }
                 if (queueDepth == 1) {
-                    FORWARD_IF_ERROR(ZSTD_execOneSequence(&state, next), "");
+                    FORWARD_IF_ERROR(ZSTD_execOneSequence(&state, &next), "");
                     --state.seqsLeft;
                     continue;
                 }
@@ -1774,7 +1780,7 @@ ZSTD_decompressSequences(ZSTD_DCtx* dctx, void* dst, size_t maxDstSize,
             }
             /* Execute the oldest queued sequence when the queue is full or holds the rest of the block. */
             if (state.queued == queueDepth || state.queued == state.seqsLeft) {
-                FORWARD_IF_ERROR(ZSTD_execOneSequence(&state, state.queue[state.head]), "");
+                FORWARD_IF_ERROR(ZSTD_execOneSequence(&state, &state.queue[state.head]), "");
                 state.head = (state.head + 1) & (ZSTD_SEQ_QUEUE_SIZE - 1);
                 --state.queued;
                 --state.seqsLeft;
