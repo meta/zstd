@@ -2,7 +2,7 @@
 
 GET_PERMS="stat -c %a"
 case "$UNAME" in
-    Darwin | FreeBSD | OpenBSD | NetBSD) GET_PERMS="stat -f %Lp" ;;
+    Darwin | FreeBSD | OpenBSD | NetBSD | MidnightBSD) GET_PERMS="stat -f %Lp" ;;
 esac
 
 assertFilePermissions() {
