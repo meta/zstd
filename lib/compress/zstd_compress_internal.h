@@ -248,6 +248,24 @@ typedef struct {
     ZSTD_OptPrice_e priceType;   /* prices can be determined dynamically, or follow a pre-defined cost structure */
     const ZSTD_entropyCTables_t* symbolCosts;  /* pre-calculated dictionary statistics */
     ZSTD_ParamSwitch_e literalCompressionMode;
+    /* Decode-cost model (experimental, ZSTD_c_decodeCostLevel). Fields are resolved
+     * once per block; all zero except bcDefaultSeq for the disabled case. */
+    U32 bcLambda;       /* decode cycles -> price units */
+    U32 bcSeq;          /* fixed cycles per match */
+    U32 bcLit;          /* cycles per literal byte */
+    U32 bcMatchDiv;     /* match byte cost = 1/bcMatchDiv cycles */
+    U32 bcOff;          /* extra cycles for a far match */
+    U32 bcOffThr;       /* offCode threshold for "far" */
+    U32 bcDefaultSeq;   /* the classic BITCOST_MULTIPLIER/5 heuristic when disabled */
+    /* Adaptive decode-cost model (levels 109+): exact statistics of the previous block.
+     * Only maintained while bcTrackStats != 0; reset at the start of every block
+     * after they have been used to pick the current block's coefficients. */
+    U32 bcTrackStats;   /* non-zero when the current level is >= 109 */
+    U32 bcSeqCount;     /* sequences in the previous block */
+    U32 bcLitBytes;     /* literal bytes in the previous block */
+    U32 bcMatchBytes;   /* match bytes in the previous block */
+    U32 bcShortCount;   /* matches with length <= 8 in the previous block */
+    U32 bcPressureEMA;  /* smoothed adaptive pressure (0..1000), updated once per block */
 } optState_t;
 
 typedef struct {
@@ -309,6 +327,9 @@ struct ZSTD_MatchState_t {
      * This behavior is controlled from the cctx ms.
      * This parameter has no effect in the cdict ms. */
     int prefetchCDictTables;
+
+    /* Experimental decode-cost model level for the optimal parser. */
+    int decodeCostLevel;
 
     /* When == 0, lazy match finders insert every position.
      * When != 0, lazy match finders only insert positions they search.
@@ -419,6 +440,9 @@ struct ZSTD_CCtx_params_s {
 
     /* Param for deciding whether to use row-based matchfinder */
     ZSTD_ParamSwitch_e useRowMatchFinder;
+
+    /* Experimental decode-cost model level for the optimal parser. */
+    int decodeCostLevel;
 
     /* Always load a dictionary in ext-dict mode (not prefix mode)? */
     int deterministicRefPrefix;
