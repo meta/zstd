@@ -758,6 +758,21 @@ static size_t ZSTD_decodeFrameHeader(ZSTD_DCtx* dctx, const void* src, size_t he
     return 0;
 }
 
+/* ZSTD_checkBlockSizes() :
+ * Block_Maximum_Size applies to the compressed size of a block, and to the
+ * Block_Size an RLE_Block regenerates, which its 1-byte compressed size says
+ * nothing about. Both are checked as soon as the Block_Header is read, so that
+ * frame inspection and decompression agree, and so that an oversized
+ * RLE_Block is rejected before ZSTD_setRleBlock() writes it out.
+ * @return : 0, or an error code */
+static size_t ZSTD_checkBlockSizes(size_t cBlockSize, const blockProperties_t* bp, size_t blockSizeMax)
+{
+    RETURN_ERROR_IF(cBlockSize > blockSizeMax, corruption_detected, "Block Size Exceeds Maximum");
+    RETURN_ERROR_IF(bp->blockType == bt_rle && bp->origSize > blockSizeMax,
+                    corruption_detected, "Block Size Exceeds Maximum");
+    return 0;
+}
+
 static ZSTD_frameSizeInfo ZSTD_errorFrameSizeInfo(size_t ret)
 {
     ZSTD_frameSizeInfo frameSizeInfo;
@@ -806,6 +821,10 @@ static ZSTD_frameSizeInfo ZSTD_findFrameSizeInfo(const void* src, size_t srcSize
             size_t const cBlockSize = ZSTD_getcBlockSize(ip, remainingSize, &blockProperties);
             if (ZSTD_isError(cBlockSize))
                 return ZSTD_errorFrameSizeInfo(cBlockSize);
+            {   size_t const blockSizeCheck = ZSTD_checkBlockSizes(cBlockSize, &blockProperties, zfh.blockSizeMax);
+                if (ZSTD_isError(blockSizeCheck))
+                    return ZSTD_errorFrameSizeInfo(blockSizeCheck);
+            }
 
             if (ZSTD_blockHeaderSize + cBlockSize > remainingSize)
                 return ZSTD_errorFrameSizeInfo(ERROR(srcSize_wrong));
@@ -1076,8 +1095,7 @@ static size_t ZSTD_decompressFrame(ZSTD_DCtx* dctx,
         ip += ZSTD_blockHeaderSize;
         remainingSrcSize -= ZSTD_blockHeaderSize;
         RETURN_ERROR_IF(cBlockSize > remainingSrcSize, srcSize_wrong, "");
-        /* An RLE block's compressed size is 1 byte, whatever size it regenerates */
-        RETURN_ERROR_IF(cBlockSize > dctx->fParams.blockSizeMax, corruption_detected, "Block Size Exceeds Maximum");
+        FORWARD_IF_ERROR(ZSTD_checkBlockSizes(cBlockSize, &blockProperties, dctx->fParams.blockSizeMax), "");
 
         oBlockEnd = ZSTD_blockOutputEnd(op, oend, ip, cBlockSize);
 
@@ -1417,7 +1435,7 @@ size_t ZSTD_decompressContinue(ZSTD_DCtx* dctx, void* dst, size_t dstCapacity, c
         {   blockProperties_t bp;
             size_t const cBlockSize = ZSTD_getcBlockSize(src, ZSTD_blockHeaderSize, &bp);
             if (ZSTD_isError(cBlockSize)) return cBlockSize;
-            RETURN_ERROR_IF(cBlockSize > dctx->fParams.blockSizeMax, corruption_detected, "Block Size Exceeds Maximum");
+            FORWARD_IF_ERROR(ZSTD_checkBlockSizes(cBlockSize, &bp, dctx->fParams.blockSizeMax), "");
             dctx->expected = cBlockSize;
             dctx->bType = bp.blockType;
             dctx->rleSize = bp.origSize;

@@ -891,6 +891,8 @@ static void test_decompressBlockMaximumSize(unsigned tnb)
     static const BYTE window1KB[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00 };
     /* A single segment header with Frame_Content_Size = 0: Window_Size = 0 */
     static const BYTE window0[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x00 };
+    /* Window_Size = 256 KB, so Block_Maximum_Size is capped at 128 KB */
+    static const BYTE window256KB[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x40 };
     static const struct {
         const BYTE* header;
         BYTE block[4];        /* 3-byte block header and one byte of payload */
@@ -905,13 +907,17 @@ static void test_decompressBlockMaximumSize(unsigned tnb)
         { window0, { 0x03, 0x00, 0x00, 'a' }, 0, 0 },
         /* The same block, in a frame where it is allowed */
         { window1KB, { 0x03, 0x00, 0x00, 'a' }, 0, 1 },
+        /* RLE block that regenerates the largest Block_Size a header can hold */
+        { window1KB, { 0xFB, 0xFF, 0xFF, 'a' }, 0, 0 },
+        /* RLE block that regenerates one byte more than the 128 KB hard maximum */
+        { window256KB, { 0x0B, 0x00, 0x10, 'a' }, 0, 0 },
     };
     ZSTD_DCtx* const dctx = ZSTD_createDCtx();
     BYTE dst[2 KB];
     size_t i;
     CHECK(dctx != NULL);
 
-    DISPLAYLEVEL(3, "test%3u : RLE block compressed size is limited by Block_Maximum_Size : ", tnb);
+    DISPLAYLEVEL(3, "test%3u : Block_Header sizes are limited by Block_Maximum_Size : ", tnb);
     for (i = 0; i < COUNTOF(frames); i++) {
         BYTE frame[sizeof(window1KB) + 4];
         size_t const frameSize = sizeof(window1KB) + 4;
@@ -927,8 +933,16 @@ static void test_decompressBlockMaximumSize(unsigned tnb)
             if (frames[i].valid) {
                 CHECK_EQ(results[j], frames[i].decodedSize);
             } else {
-                CHECK(ZSTD_isError(results[j]));
+                CHECK_EQ(ZSTD_getErrorCode(results[j]), ZSTD_error_corruption_detected);
             }
+        }
+        /* Frame inspection must reach the same verdict as decompression */
+        if (frames[i].valid) {
+            CHECK_EQ(ZSTD_findFrameCompressedSize(frame, frameSize), frameSize);
+            CHECK(ZSTD_decompressBound(frame, frameSize) != ZSTD_CONTENTSIZE_ERROR);
+        } else {
+            CHECK_EQ(ZSTD_getErrorCode(ZSTD_findFrameCompressedSize(frame, frameSize)), ZSTD_error_corruption_detected);
+            CHECK_EQ(ZSTD_decompressBound(frame, frameSize), ZSTD_CONTENTSIZE_ERROR);
         }
     }
     DISPLAYLEVEL(3, "OK \n");
