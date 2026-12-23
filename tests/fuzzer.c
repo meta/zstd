@@ -7425,6 +7425,200 @@ static int basicUnitTests(U32 const seed, double compressibility)
         }
         DISPLAYLEVEL(3, "OK \n");
 
+        DISPLAYLEVEL(3, "test%3i : FASTCOVER/COVER invalid parameter bounds and loop wraparound : ", testNb++);
+        {   unsigned const badF[] = { 32, 64, 65, (unsigned)-1 };
+            unsigned const badD[] = { 4, 7, 10, (unsigned)-1 };
+            BYTE errDict[ZDICT_DICTSIZE_MIN];
+            size_t idx;
+            { U32 u; for (u=0; u<nbSamples; u++) samplesSizes[u] = sampleUnitSize; }
+            for (idx = 0; idx < sizeof(badF) / sizeof(badF[0]); idx++) {
+                ZDICT_fastCover_params_t fcParams;
+                size_t res;
+                memset(&fcParams, 0, sizeof(fcParams));
+                fcParams.d = 8;
+                fcParams.f = badF[idx];
+                fcParams.steps = 1;
+                res = ZDICT_optimizeTrainFromBuffer_fastCover(
+                    errDict, sizeof(errDict),
+                    CNBuffer, samplesSizes, nbSamples, &fcParams);
+                if (!ZDICT_isError(res) || ZSTD_getErrorCode(res) != ZSTD_error_parameter_outOfBound)
+                    goto _output_error;
+
+                fcParams.k = 200;
+                res = ZDICT_trainFromBuffer_fastCover(
+                    errDict, sizeof(errDict),
+                    CNBuffer, samplesSizes, nbSamples, fcParams);
+                if (!ZDICT_isError(res) || ZSTD_getErrorCode(res) != ZSTD_error_parameter_outOfBound)
+                    goto _output_error;
+            }
+            if (MEM_32bits()) {
+                unsigned const badF32[] = { 30, 31 };
+                for (idx = 0; idx < sizeof(badF32) / sizeof(badF32[0]); idx++) {
+                    ZDICT_fastCover_params_t fcParams;
+                    size_t res;
+                    memset(&fcParams, 0, sizeof(fcParams));
+                    fcParams.d = 8;
+                    fcParams.f = badF32[idx];
+                    fcParams.steps = 1;
+                    res = ZDICT_optimizeTrainFromBuffer_fastCover(
+                        errDict, sizeof(errDict),
+                        CNBuffer, samplesSizes, nbSamples, &fcParams);
+                    if (!ZDICT_isError(res) || ZSTD_getErrorCode(res) != ZSTD_error_parameter_outOfBound)
+                        goto _output_error;
+
+                    fcParams.k = 200;
+                    res = ZDICT_trainFromBuffer_fastCover(
+                        errDict, sizeof(errDict),
+                        CNBuffer, samplesSizes, nbSamples, fcParams);
+                    if (!ZDICT_isError(res) || ZSTD_getErrorCode(res) != ZSTD_error_parameter_outOfBound)
+                        goto _output_error;
+                }
+            }
+            for (idx = 0; idx < sizeof(badD) / sizeof(badD[0]); idx++) {
+                ZDICT_fastCover_params_t fcParams;
+                size_t res;
+                memset(&fcParams, 0, sizeof(fcParams));
+                fcParams.d = badD[idx];
+                fcParams.f = 10;
+                fcParams.steps = 1;
+                res = ZDICT_optimizeTrainFromBuffer_fastCover(
+                    errDict, sizeof(errDict),
+                    CNBuffer, samplesSizes, nbSamples, &fcParams);
+                if (!ZDICT_isError(res) || ZSTD_getErrorCode(res) != ZSTD_error_parameter_outOfBound)
+                    goto _output_error;
+            }
+            /* Extreme k/d = UINT_MAX must terminate cleanly without loop wraparound */
+            {   ZDICT_fastCover_params_t fcParams;
+                ZDICT_cover_params_t cParams;
+                size_t res;
+                memset(&fcParams, 0, sizeof(fcParams));
+                fcParams.d = 8;
+                fcParams.k = (unsigned)-1;
+                fcParams.f = 10;
+                fcParams.steps = 1;
+                res = ZDICT_optimizeTrainFromBuffer_fastCover(
+                    errDict, sizeof(errDict),
+                    CNBuffer, samplesSizes, nbSamples, &fcParams);
+                if (!ZDICT_isError(res)) goto _output_error;
+
+                memset(&cParams, 0, sizeof(cParams));
+                cParams.d = 8;
+                cParams.k = (unsigned)-1;
+                cParams.steps = 1;
+                res = ZDICT_optimizeTrainFromBuffer_cover(
+                    errDict, sizeof(errDict),
+                    CNBuffer, samplesSizes, nbSamples, &cParams);
+                if (!ZDICT_isError(res)) goto _output_error;
+
+                memset(&cParams, 0, sizeof(cParams));
+                cParams.d = (unsigned)-1;
+                cParams.k = (unsigned)-1;
+                cParams.steps = 1;
+                res = ZDICT_optimizeTrainFromBuffer_cover(
+                    errDict, sizeof(errDict),
+                    CNBuffer, samplesSizes, nbSamples, &cParams);
+                if (!ZDICT_isError(res)) goto _output_error;
+            }
+        }
+        DISPLAYLEVEL(3, "OK \n");
+
+        DISPLAYLEVEL(3, "test%3i : COVER_computeEpochs overflow and zero-input safety : ", testNb++);
+        {   COVER_epoch_info_t e;
+            /* k * 10 wraps U32 to 4 without overflow guard, producing (9, 555)
+             * instead of a single epoch covering all 5000 dmers */
+            e = COVER_computeEpochs(0xFFFFFFFFU, 5000U, 0x1999999AU, 1U);
+            if (e.num != 1 || e.size != 5000) goto _output_error;
+
+            /* Zero nbDmers, k, or passes must return (0, 0) instead of dividing by zero */
+            e = COVER_computeEpochs(1024U, 0U, 64U, 1U);
+            if (e.num != 0 || e.size != 0) goto _output_error;
+
+            e = COVER_computeEpochs(1024U, 1000U, 0U, 1U);
+            if (e.num != 0 || e.size != 0) goto _output_error;
+
+            e = COVER_computeEpochs(1024U, 1000U, 64U, 0U);
+            if (e.num != 0 || e.size != 0) goto _output_error;
+
+            e = COVER_computeEpochs(112640U, 1000000U, 200U, 1U);
+            if (e.num != 500 || e.size != 2000) goto _output_error;
+        }
+        DISPLAYLEVEL(3, "OK \n");
+
+        DISPLAYLEVEL(3, "test%3i : COVER_checkTotalCompressedSize rejects oversize sample bound : ", testNb++);
+        {   ZDICT_cover_params_t params;
+            size_t oversizeSamples[1];
+            size_t sampleOffsets[2] = { 0, 0 };
+            BYTE dummySample[16];
+            BYTE dummyDict[ZDICT_DICTSIZE_MIN];
+            size_t res;
+            memset(&params, 0, sizeof(params));
+            memset(dummySample, 0, sizeof(dummySample));
+            memset(dummyDict, 0x41, sizeof(dummyDict));
+            params.splitPoint = 1.0;
+            oversizeSamples[0] = (size_t)ZSTD_MAX_INPUT_SIZE;
+            res = COVER_checkTotalCompressedSize(
+                params, oversizeSamples, dummySample, sampleOffsets,
+                1, 1, dummyDict, sizeof(dummyDict));
+            if (!ZSTD_isError(res) || ZSTD_getErrorCode(res) != ZSTD_error_srcSize_wrong)
+                goto _output_error;
+        }
+        DISPLAYLEVEL(3, "OK \n");
+
+        DISPLAYLEVEL(3, "test%3i : COVER_best_finish ignores error selections and preserves best : ", testNb++);
+        {   COVER_best_t best;
+            ZDICT_cover_params_t params;
+            BYTE sampleDict[16];
+            COVER_dictSelection_t validSel;
+            COVER_dictSelection_t nullSel;
+            memset(&params, 0, sizeof(params));
+            memset(sampleDict, 0x5A, sizeof(sampleDict));
+            COVER_best_init(&best);
+
+            /* Error codes like memory_allocation/dstSize_tooSmall are < (size_t)-1;
+             * COVER_best_finish must ignore them and leave best.dict NULL. */
+            COVER_best_start(&best);
+            COVER_best_finish(&best, params, COVER_dictSelectionError(ERROR(memory_allocation)));
+            if (best.dict != NULL || !ZSTD_isError(best.compressedSize) || best.dictSize != 0) {
+                COVER_best_destroy(&best);
+                goto _output_error;
+            }
+            COVER_best_start(&best);
+            COVER_best_finish(&best, params, COVER_dictSelectionError(ERROR(dstSize_tooSmall)));
+            if (best.dict != NULL || !ZSTD_isError(best.compressedSize) || best.dictSize != 0) {
+                COVER_best_destroy(&best);
+                goto _output_error;
+            }
+
+            /* Record a valid dictionary, then verify later errors do not clobber it. */
+            validSel.dictContent = sampleDict;
+            validSel.dictSize = sizeof(sampleDict);
+            validSel.totalCompressedSize = 500;
+            COVER_best_start(&best);
+            COVER_best_finish(&best, params, validSel);
+            if (best.dict == NULL || best.dictSize != sizeof(sampleDict)
+                || best.compressedSize != 500
+                || memcmp(best.dict, sampleDict, sizeof(sampleDict)) != 0) {
+                COVER_best_destroy(&best);
+                goto _output_error;
+            }
+
+            nullSel.dictContent = NULL;
+            nullSel.dictSize = 32;
+            nullSel.totalCompressedSize = 100;
+            COVER_best_start(&best);
+            COVER_best_finish(&best, params, nullSel);
+            COVER_best_start(&best);
+            COVER_best_finish(&best, params, COVER_dictSelectionError(ERROR(memory_allocation)));
+            if (best.dict == NULL || best.dictSize != sizeof(sampleDict)
+                || best.compressedSize != 500
+                || memcmp(best.dict, sampleDict, sizeof(sampleDict)) != 0) {
+                COVER_best_destroy(&best);
+                goto _output_error;
+            }
+            COVER_best_destroy(&best);
+        }
+        DISPLAYLEVEL(3, "OK \n");
+
         DISPLAYLEVEL(3, "test%3i : check dictID : ", testNb++);
         dictID = ZDICT_getDictID(dictBuffer, dictSize);
         if (dictID==0) goto _output_error;
