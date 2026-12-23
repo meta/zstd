@@ -420,6 +420,262 @@ cleanup:
     return failed;
 }
 
+static int testSeekTableValidation(void)
+{
+    ZSTD_seekable* const stream = ZSTD_seekable_create();
+    size_t validSize;
+    void* const validArchive = createRepeatedFrameArchive("abcdefg", 1, 1, &validSize);
+    int success = 0;
+    if (stream == NULL || validArchive == NULL) goto _cleanup;
+
+    /* Reject numFrames values that would overflow U32 tableSize math
+     * (with and without checksumFlag) before computing table offsets. */
+    {   uint8_t const badFooters[4][17] = {
+            { 0x5e, 0x2a, 0x4d, 0x18, 0x09, 0x00, 0x00, 0x00,
+              0x00, 0x00, 0x00, 0x40, 0x00, 0xb1, 0xea, 0x92, 0x8f },
+            { 0x5e, 0x2a, 0x4d, 0x18, 0x09, 0x00, 0x00, 0x00,
+              0xff, 0xff, 0xff, 0xff, 0x00, 0xb1, 0xea, 0x92, 0x8f },
+            { 0x5e, 0x2a, 0x4d, 0x18, 0x09, 0x00, 0x00, 0x00,
+              0x00, 0x00, 0x00, 0x40, 0x80, 0xb1, 0xea, 0x92, 0x8f },
+            { 0x5e, 0x2a, 0x4d, 0x18, 0x09, 0x00, 0x00, 0x00,
+              0xff, 0xff, 0xff, 0xff, 0x80, 0xb1, 0xea, 0x92, 0x8f },
+        };
+        size_t i;
+        for (i = 0; i < sizeof(badFooters) / sizeof(badFooters[0]); ++i) {
+            size_t const st = ZSTD_seekable_initBuff(stream, badFooters[i], sizeof(badFooters[i]));
+            if (ZSTD_getErrorCode(st) != ZSTD_error_corruption_detected
+                || !isUninitialized(stream)) goto _cleanup;
+        }
+    }
+
+    /* Reject skippable payload sizes that would wrap U32 when adding header size. */
+    {   uint8_t const badPayloadHeaders[2][17] = {
+            { 0x5e, 0x2a, 0x4d, 0x18, 0xf8, 0xff, 0xff, 0xff,
+              0x00, 0x00, 0x00, 0x00, 0x00, 0xb1, 0xea, 0x92, 0x8f },
+            { 0x5e, 0x2a, 0x4d, 0x18, 0xff, 0xff, 0xff, 0xff,
+              0x00, 0x00, 0x00, 0x00, 0x00, 0xb1, 0xea, 0x92, 0x8f },
+        };
+        size_t i;
+        for (i = 0; i < sizeof(badPayloadHeaders) / sizeof(badPayloadHeaders[0]); ++i) {
+            size_t const st = ZSTD_seekable_initBuff(stream, badPayloadHeaders[i], sizeof(badPayloadHeaders[i]));
+            if (ZSTD_getErrorCode(st) != ZSTD_error_prefix_unknown
+                || !isUninitialized(stream)) goto _cleanup;
+        }
+    }
+
+    /* Reject truncated inputs whose footer or seek table extends before byte 0. */
+    {   uint8_t const shortBuf[4] = { 0, 0, 0, 0 };
+        uint8_t const oversizedTable[17] = {
+            0x5e, 0x2a, 0x4d, 0x18, 0x29, 0x00, 0x00, 0x00,
+            0x04, 0x00, 0x00, 0x00, 0x00, 0xb1, 0xea, 0x92, 0x8f,
+        };
+        if (ZSTD_getErrorCode(ZSTD_seekable_initBuff(stream, shortBuf, sizeof(shortBuf))) != ZSTD_error_seekableIO
+            || !isUninitialized(stream)) goto _cleanup;
+        if (ZSTD_getErrorCode(ZSTD_seekable_initBuff(stream, oversizedTable, sizeof(oversizedTable))) != ZSTD_error_seekableIO
+            || !isUninitialized(stream)) goto _cleanup;
+    }
+
+    /* Reject NULL sources and callbacks, discarding any previously loaded table. */
+    {   buffWrapperWithTotal_t validBuff = {validArchive, validSize, 0, 0};
+        ZSTD_seekable_customFile const nullRead = {&validBuff, NULL, &seekBuffWithTotal};
+        ZSTD_seekable_customFile const nullSeek = {&validBuff, &readBuffWithTotal, NULL};
+        ZSTD_seekable_customFile const nullBoth = {NULL, NULL, NULL};
+        unsigned step;
+        for (step = 0; step < 6; ++step) {
+            size_t st;
+            if (ZSTD_isError(ZSTD_seekable_initBuff(stream, validArchive, validSize))) goto _cleanup;
+            switch (step) {
+            case 0: st = ZSTD_seekable_initBuff(stream, NULL, 0); break;
+            case 1: st = ZSTD_seekable_initBuff(stream, NULL, 16); break;
+            case 2: st = ZSTD_seekable_initFile(stream, NULL); break;
+            case 3: st = ZSTD_seekable_initAdvanced(stream, nullRead); break;
+            case 4: st = ZSTD_seekable_initAdvanced(stream, nullSeek); break;
+            default: st = ZSTD_seekable_initAdvanced(stream, nullBoth); break;
+            }
+            if (ZSTD_getErrorCode(st) != ZSTD_error_seekableIO
+                || !isUninitialized(stream)) goto _cleanup;
+        }
+    }
+
+    /* Zero-length decompression on a checksummed archive must not touch dst. */
+    if (ZSTD_isError(ZSTD_seekable_initBuff(stream, validArchive, validSize))) goto _cleanup;
+    if (ZSTD_seekable_decompress(stream, NULL, 0, 0) != 0) goto _cleanup;
+    if (ZSTD_seekable_decompress(stream, NULL, 0, 3) != 0) goto _cleanup;
+
+    success = 1;
+_cleanup:
+    free(validArchive);
+    ZSTD_seekable_free(stream);
+    return success;
+}
+
+static int testChecksumFlagAndSeekTableWrites(void)
+{
+    int const truthyFlags[3] = {2, -1, -2};
+    char const payload[] = "seekable checksum test";
+    size_t const payloadSize = sizeof(payload) - 1;
+    ZSTD_seekable* const stream = ZSTD_seekable_create();
+    ZSTD_seekable_CStream* const zcs = ZSTD_seekable_createCStream();
+    size_t fi;
+    int success = 0;
+    if (stream == NULL || zcs == NULL) goto _cleanup;
+
+    for (fi = 0; fi < sizeof(truthyFlags) / sizeof(truthyFlags[0]); ++fi) {
+        int const flag = truthyFlags[fi];
+        unsigned char archive[256];
+        char out[64];
+
+        /* Raw frameLog API: normalize checksumFlag, allow zero-sized query,
+         * and finish the remaining table in one call after a 1-byte write. */
+        {   size_t const cSize = ZSTD_compress(archive, sizeof(archive), payload, payloadSize, 1);
+            ZSTD_frameLog* const fl = ZSTD_seekable_createFrameLog(flag);
+            size_t const expectedTableSize = 8 + 12 + ZSTD_seekTableFooterSize;
+            ZSTD_outBuffer nullOut = {NULL, 0, 0};
+            ZSTD_outBuffer tinyOut = {archive, cSize + 1, cSize};
+            ZSTD_outBuffer restOut;
+            size_t rem;
+            if (ZSTD_isError(cSize) || fl == NULL) {
+                ZSTD_seekable_freeFrameLog(fl);
+                goto _cleanup;
+            }
+            if (ZSTD_isError(ZSTD_seekable_logFrame(fl, (unsigned)cSize, (unsigned)payloadSize,
+                                                    (unsigned)XXH64(payload, payloadSize, 0)))) {
+                ZSTD_seekable_freeFrameLog(fl);
+                goto _cleanup;
+            }
+            if (ZSTD_seekable_writeSeekTable(fl, &nullOut) != expectedTableSize) {
+                ZSTD_seekable_freeFrameLog(fl);
+                goto _cleanup;
+            }
+            rem = ZSTD_seekable_writeSeekTable(fl, &tinyOut);
+            if (rem != expectedTableSize - 1 || tinyOut.pos != cSize + 1) {
+                ZSTD_seekable_freeFrameLog(fl);
+                goto _cleanup;
+            }
+            restOut = (ZSTD_outBuffer){archive, cSize + expectedTableSize, tinyOut.pos};
+            rem = ZSTD_seekable_writeSeekTable(fl, &restOut);
+            ZSTD_seekable_freeFrameLog(fl);
+            if (rem != 0 || restOut.pos != cSize + expectedTableSize) goto _cleanup;
+            if (archive[restOut.pos - 5] != 0x80) goto _cleanup;
+
+            if (ZSTD_isError(ZSTD_seekable_initBuff(stream, archive, restOut.pos))) goto _cleanup;
+            if (ZSTD_seekable_decompress(stream, out, sizeof(out), 0) != payloadSize
+                || memcmp(out, payload, payloadSize) != 0) goto _cleanup;
+
+            /* Corrupting the stored checksum must fail decompression. */
+            archive[restOut.pos - ZSTD_seekTableFooterSize - 4] ^= 0x01;
+            if (ZSTD_isError(ZSTD_seekable_initBuff(stream, archive, restOut.pos))) goto _cleanup;
+            if (ZSTD_getErrorCode(ZSTD_seekable_decompress(stream, out, sizeof(out), 0))
+                != ZSTD_error_corruption_detected) goto _cleanup;
+        }
+
+        /* Streaming compressor API: normalize checksumFlag in initCStream too. */
+        {   ZSTD_inBuffer inb = {payload, payloadSize, 0};
+            ZSTD_outBuffer outb = {archive, sizeof(archive), 0};
+            if (ZSTD_isError(ZSTD_seekable_initCStream(zcs, 1, flag, 128))) goto _cleanup;
+            if (ZSTD_isError(ZSTD_seekable_compressStream(zcs, &outb, &inb))
+                || inb.pos != inb.size) goto _cleanup;
+            if (ZSTD_seekable_endStream(zcs, &outb) != 0) goto _cleanup;
+            if (outb.pos < ZSTD_seekTableFooterSize + 12) goto _cleanup;
+            if (archive[outb.pos - 5] != 0x80) goto _cleanup;
+
+            if (ZSTD_isError(ZSTD_seekable_initBuff(stream, archive, outb.pos))) goto _cleanup;
+            if (ZSTD_seekable_decompress(stream, out, sizeof(out), 0) != payloadSize
+                || memcmp(out, payload, payloadSize) != 0) goto _cleanup;
+
+            archive[outb.pos - ZSTD_seekTableFooterSize - 4] ^= 0x01;
+            if (ZSTD_isError(ZSTD_seekable_initBuff(stream, archive, outb.pos))) goto _cleanup;
+            if (ZSTD_getErrorCode(ZSTD_seekable_decompress(stream, out, sizeof(out), 0))
+                != ZSTD_error_corruption_detected) goto _cleanup;
+        }
+    }
+
+    /* Incremental 1/2/3-byte seek-table writes across all word and footer boundaries. */
+    {   int const modes[2] = {0, 2};
+        size_t mi;
+        for (mi = 0; mi < 2; ++mi) {
+            unsigned char archive[256];
+            char out[64];
+            size_t const cSize = ZSTD_compress(archive, sizeof(archive), payload, payloadSize, 1);
+            ZSTD_frameLog* const fl = ZSTD_seekable_createFrameLog(modes[mi]);
+            size_t cursor;
+            size_t iter = 0;
+            if (ZSTD_isError(cSize) || fl == NULL) {
+                ZSTD_seekable_freeFrameLog(fl);
+                goto _cleanup;
+            }
+            if (ZSTD_isError(ZSTD_seekable_logFrame(fl, (unsigned)cSize, (unsigned)payloadSize,
+                                                    (unsigned)XXH64(payload, payloadSize, 0)))) {
+                ZSTD_seekable_freeFrameLog(fl);
+                goto _cleanup;
+            }
+            cursor = cSize;
+            for (;;) {
+                size_t const step = (iter++ % 3) + 1;
+                size_t const limit = (cursor + step < sizeof(archive)) ? (cursor + step) : sizeof(archive);
+                ZSTD_outBuffer outb = {archive, limit, cursor};
+                size_t const rem = ZSTD_seekable_writeSeekTable(fl, &outb);
+                if (ZSTD_isError(rem) || (rem != 0 && outb.pos <= cursor)) {
+                    ZSTD_seekable_freeFrameLog(fl);
+                    goto _cleanup;
+                }
+                cursor = outb.pos;
+                if (rem == 0) break;
+            }
+            ZSTD_seekable_freeFrameLog(fl);
+
+            if (ZSTD_isError(ZSTD_seekable_initBuff(stream, archive, cursor))) goto _cleanup;
+            if (ZSTD_seekable_decompress(stream, out, sizeof(out), 0) != payloadSize
+                || memcmp(out, payload, payloadSize) != 0) goto _cleanup;
+        }
+    }
+
+    success = 1;
+_cleanup:
+    ZSTD_seekable_freeCStream(zcs);
+    ZSTD_seekable_free(stream);
+    return success;
+}
+
+static int testCompressorBufferBounds(void)
+{
+    unsigned char buf[64];
+    ZSTD_inBuffer badIn = {buf, 10, 11};
+    ZSTD_inBuffer okIn = {buf, 10, 0};
+    ZSTD_inBuffer emptyIn = {buf, 0, 0};
+    ZSTD_inBuffer nullEmptyIn = {NULL, 0, 0};
+    ZSTD_outBuffer badOut = {buf, 10, 11};
+    ZSTD_outBuffer okOut = {buf, sizeof(buf), 0};
+    ZSTD_seekable_CStream* const zcs = ZSTD_seekable_createCStream();
+    ZSTD_frameLog* const fl = ZSTD_seekable_createFrameLog(0);
+    int success = 0;
+    memset(buf, 'x', sizeof(buf));
+    if (zcs == NULL || fl == NULL) goto _cleanup;
+    if (ZSTD_isError(ZSTD_seekable_initCStream(zcs, 1, 0, 128))) goto _cleanup;
+    if (ZSTD_isError(ZSTD_seekable_logFrame(fl, 10, 10, 0))) goto _cleanup;
+
+    if (ZSTD_getErrorCode(ZSTD_seekable_compressStream(zcs, &okOut, &badIn)) != ZSTD_error_srcSize_wrong) goto _cleanup;
+    if (ZSTD_getErrorCode(ZSTD_seekable_compressStream(zcs, &badOut, &okIn)) != ZSTD_error_dstSize_tooSmall) goto _cleanup;
+    if (ZSTD_getErrorCode(ZSTD_seekable_compressStream(zcs, &badOut, &emptyIn)) != ZSTD_error_dstSize_tooSmall) goto _cleanup;
+    if (ZSTD_isError(ZSTD_seekable_compressStream(zcs, &okOut, &nullEmptyIn))) goto _cleanup;
+    if (ZSTD_getErrorCode(ZSTD_seekable_endFrame(zcs, &badOut)) != ZSTD_error_dstSize_tooSmall) goto _cleanup;
+    if (ZSTD_getErrorCode(ZSTD_seekable_endStream(zcs, &badOut)) != ZSTD_error_dstSize_tooSmall) goto _cleanup;
+    if (ZSTD_getErrorCode(ZSTD_seekable_writeSeekTable(fl, &badOut)) != ZSTD_error_dstSize_tooSmall) goto _cleanup;
+
+    /* Reject pos > size even after partially writing up to the descriptor byte. */
+    {   ZSTD_outBuffer partialOut = {buf, 20, 0};
+        size_t const rem = ZSTD_seekable_writeSeekTable(fl, &partialOut);
+        if (rem != 5 || partialOut.pos != 20) goto _cleanup;
+        if (ZSTD_getErrorCode(ZSTD_seekable_writeSeekTable(fl, &badOut)) != ZSTD_error_dstSize_tooSmall) goto _cleanup;
+    }
+
+    success = 1;
+_cleanup:
+    ZSTD_seekable_freeFrameLog(fl);
+    ZSTD_seekable_freeCStream(zcs);
+    return success;
+}
+
 /* Basic unit tests for zstd seekable format */
 int main(int argc, const char** argv)
 {
@@ -967,6 +1223,18 @@ int main(int argc, const char** argv)
 
     printf("Test %u - failed initialization and recovery: ", testNb++);
     if (!testFailedInit()) goto _test_error;
+    printf("Success!\n");
+
+    printf("Test %u - validate seek table headers and null sources: ", testNb++);
+    if (!testSeekTableValidation()) goto _test_error;
+    printf("Success!\n");
+
+    printf("Test %u - normalize checksumFlag and resume seek table writes: ", testNb++);
+    if (!testChecksumFlagAndSeekTableWrites()) goto _test_error;
+    printf("Success!\n");
+
+    printf("Test %u - reject out-of-bounds stream buffers: ", testNb++);
+    if (!testCompressorBufferBounds()) goto _test_error;
     printf("Success!\n");
 
     /* TODO: Add more tests */
