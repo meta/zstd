@@ -7,18 +7,77 @@
  * in the COPYING file in the root directory of this source tree).
  */
 #include "Pzstd.h"
+#include "SkippableFrame.h"
 #include "datagen.h"
 #include "test/RoundTrip.h"
 #include "utils/ScopeGuard.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <gtest/gtest.h>
 #include <memory>
 #include <random>
+#include <vector>
 
 using namespace std;
 using namespace pzstd;
+
+TEST(Pzstd, PledgedStreamSize) {
+  constexpr std::size_t inputSize = 1000;
+  std::vector<std::uint8_t> input(inputSize, 'a');
+  auto inputFd = std::tmpfile();
+  auto outputFd = std::tmpfile();
+  ASSERT_NE(nullptr, inputFd);
+  ASSERT_NE(nullptr, outputFd);
+  auto guard = makeScopeGuard([&] {
+    std::fclose(inputFd);
+    std::fclose(outputFd);
+  });
+
+  ASSERT_EQ(input.size(),
+            std::fwrite(input.data(), 1, input.size(), inputFd));
+  std::rewind(inputFd);
+
+  Options options;
+  options.numThreads = 1;
+  options.streamSize = input.size();
+  options.verbosity = 0;
+  SharedState state(options);
+  WorkQueue<std::shared_ptr<BufferWorkQueue>> outs{2};
+  std::uint64_t bytesRead = 0;
+  {
+    ThreadPool executor(1);
+    ThreadPool readExecutor(1);
+    readExecutor.add([&] {
+      bytesRead = asyncCompressChunks(
+          state,
+          outs,
+          executor,
+          inputFd,
+          0,
+          input.size(),
+          options.numThreads,
+          options.determineParameters());
+    });
+    EXPECT_GT(writeFile(state, outs, outputFd, false), 0);
+  }
+  ASSERT_FALSE(state.errorHolder.hasError());
+  ASSERT_EQ(input.size(), bytesRead);
+
+  std::rewind(outputFd);
+  std::array<std::uint8_t, SkippableFrame::kSize> skippable{};
+  ASSERT_EQ(skippable.size(),
+            std::fread(skippable.data(), 1, skippable.size(), outputFd));
+  const auto frameSize =
+      SkippableFrame::tryRead({skippable.data(), skippable.size()});
+  ASSERT_GT(frameSize, 0);
+  std::vector<std::uint8_t> frame(frameSize);
+  ASSERT_EQ(frame.size(),
+            std::fread(frame.data(), 1, frame.size(), outputFd));
+  EXPECT_EQ(input.size(),
+            ZSTD_getFrameContentSize(frame.data(), frame.size()));
+}
 
 TEST(Pzstd, SmallSizes) {
   unsigned seed = std::random_device{}();
