@@ -75,17 +75,17 @@ github,                             level 4 with dict,                  compress
 github,                             level 5,                            compress cctx,                      135121
 github,                             level 5 with dict,                  compress cctx,                      38755
 github,                             level 6,                            compress cctx,                      135122
-github,                             level 6 with dict,                  compress cctx,                      38665
+github,                             level 6 with dict,                  compress cctx,                      38584
 github,                             level 7,                            compress cctx,                      135122
-github,                             level 7 with dict,                  compress cctx,                      38759
+github,                             level 7 with dict,                  compress cctx,                      38538
 github,                             level 9,                            compress cctx,                      135122
-github,                             level 9 with dict,                  compress cctx,                      39362
+github,                             level 9 with dict,                  compress cctx,                      39154
 github,                             level 13,                           compress cctx,                      132878
-github,                             level 13 with dict,                 compress cctx,                      39948
+github,                             level 13 with dict,                 compress cctx,                      39859
 github,                             level 16,                           compress cctx,                      133209
-github,                             level 16 with dict,                 compress cctx,                      37892
+github,                             level 16 with dict,                 compress cctx,                      37796
 github,                             level 19,                           compress cctx,                      132879
-github,                             level 19 with dict,                 compress cctx,                      37906
+github,                             level 19 with dict,                 compress cctx,                      37810
 github,                             long distance mode,                 compress cctx,                      141069
 github,                             multithreaded,                      compress cctx,                      141069
 github,                             multithreaded long distance mode,   compress cctx,                      141069
@@ -165,17 +165,17 @@ github,                             level 4 with dict,                  zstdcli,
 github,                             level 5,                            zstdcli,                            137121
 github,                             level 5 with dict,                  zstdcli,                            40728
 github,                             level 6,                            zstdcli,                            137122
-github,                             level 6 with dict,                  zstdcli,                            40638
+github,                             level 6 with dict,                  zstdcli,                            40562
 github,                             level 7,                            zstdcli,                            137122
-github,                             level 7 with dict,                  zstdcli,                            40749
+github,                             level 7 with dict,                  zstdcli,                            40523
 github,                             level 9,                            zstdcli,                            137122
-github,                             level 9 with dict,                  zstdcli,                            41393
+github,                             level 9 with dict,                  zstdcli,                            41191
 github,                             level 13,                           zstdcli,                            134878
-github,                             level 13 with dict,                 zstdcli,                            41900
+github,                             level 13 with dict,                 zstdcli,                            41810
 github,                             level 16,                           zstdcli,                            135209
-github,                             level 16 with dict,                 zstdcli,                            39902
+github,                             level 16 with dict,                 zstdcli,                            39806
 github,                             level 19,                           zstdcli,                            134879
-github,                             level 19 with dict,                 zstdcli,                            39916
+github,                             level 19 with dict,                 zstdcli,                            39820
 github,                             long distance mode,                 zstdcli,                            138331
 github,                             multithreaded,                      zstdcli,                            138331
 github,                             multithreaded long distance mode,   zstdcli,                            138331
@@ -330,84 +330,84 @@ github,                             level 5 row 1,                      advanced
 github,                             level 5 row 1 with dict dms,        advanced one pass,                  38754
 github,                             level 5 row 1 with dict dds,        advanced one pass,                  38728
 github,                             level 5 row 1 with dict copy,       advanced one pass,                  38755
-github,                             level 5 row 1 with dict load,       advanced one pass,                  41899
+github,                             level 5 row 1 with dict load,       advanced one pass,                  41307
 github,                             level 5 row 2,                      advanced one pass,                  135121
 github,                             level 5 row 2 with dict dms,        advanced one pass,                  38938
 github,                             level 5 row 2 with dict dds,        advanced one pass,                  38732
 github,                             level 5 row 2 with dict copy,       advanced one pass,                  38934
-github,                             level 5 row 2 with dict load,       advanced one pass,                  41248
+github,                             level 5 row 2 with dict load,       advanced one pass,                  40852
 github,                             level 5,                            advanced one pass,                  135121
 github,                             level 5 with dict,                  advanced one pass,                  38754
 github,                             level 5 with dict dms,              advanced one pass,                  38754
 github,                             level 5 with dict dds,              advanced one pass,                  38728
 github,                             level 5 with dict copy,             advanced one pass,                  38755
-github,                             level 5 with dict load,             advanced one pass,                  41248
+github,                             level 5 with dict load,             advanced one pass,                  40852
 github,                             level 6,                            advanced one pass,                  135122
-github,                             level 6 with dict,                  advanced one pass,                  38669
-github,                             level 6 with dict dms,              advanced one pass,                  38669
-github,                             level 6 with dict dds,              advanced one pass,                  38638
-github,                             level 6 with dict copy,             advanced one pass,                  38665
-github,                             level 6 with dict load,             advanced one pass,                  41153
+github,                             level 6 with dict,                  advanced one pass,                  38588
+github,                             level 6 with dict dms,              advanced one pass,                  38588
+github,                             level 6 with dict dds,              advanced one pass,                  38562
+github,                             level 6 with dict copy,             advanced one pass,                  38584
+github,                             level 6 with dict load,             advanced one pass,                  40683
 github,                             level 7 row 1,                      advanced one pass,                  134584
-github,                             level 7 row 1 with dict dms,        advanced one pass,                  38765
-github,                             level 7 row 1 with dict dds,        advanced one pass,                  38749
-github,                             level 7 row 1 with dict copy,       advanced one pass,                  38759
-github,                             level 7 row 1 with dict load,       advanced one pass,                  43227
+github,                             level 7 row 1 with dict dms,        advanced one pass,                  38543
+github,                             level 7 row 1 with dict dds,        advanced one pass,                  38523
+github,                             level 7 row 1 with dict copy,       advanced one pass,                  38538
+github,                             level 7 row 1 with dict load,       advanced one pass,                  42578
 github,                             level 7 row 2,                      advanced one pass,                  135122
-github,                             level 7 row 2 with dict dms,        advanced one pass,                  38860
-github,                             level 7 row 2 with dict dds,        advanced one pass,                  38766
-github,                             level 7 row 2 with dict copy,       advanced one pass,                  38834
-github,                             level 7 row 2 with dict load,       advanced one pass,                  41153
+github,                             level 7 row 2 with dict dms,        advanced one pass,                  38637
+github,                             level 7 row 2 with dict dds,        advanced one pass,                  38543
+github,                             level 7 row 2 with dict copy,       advanced one pass,                  38610
+github,                             level 7 row 2 with dict load,       advanced one pass,                  40683
 github,                             level 7,                            advanced one pass,                  135122
-github,                             level 7 with dict,                  advanced one pass,                  38765
-github,                             level 7 with dict dms,              advanced one pass,                  38765
-github,                             level 7 with dict dds,              advanced one pass,                  38749
-github,                             level 7 with dict copy,             advanced one pass,                  38759
-github,                             level 7 with dict load,             advanced one pass,                  41153
+github,                             level 7 with dict,                  advanced one pass,                  38543
+github,                             level 7 with dict dms,              advanced one pass,                  38543
+github,                             level 7 with dict dds,              advanced one pass,                  38523
+github,                             level 7 with dict copy,             advanced one pass,                  38538
+github,                             level 7 with dict load,             advanced one pass,                  40683
 github,                             level 9,                            advanced one pass,                  135122
-github,                             level 9 with dict,                  advanced one pass,                  39439
-github,                             level 9 with dict dms,              advanced one pass,                  39439
-github,                             level 9 with dict dds,              advanced one pass,                  39393
-github,                             level 9 with dict copy,             advanced one pass,                  39362
-github,                             level 9 with dict load,             advanced one pass,                  42148
+github,                             level 9 with dict,                  advanced one pass,                  39215
+github,                             level 9 with dict dms,              advanced one pass,                  39215
+github,                             level 9 with dict dds,              advanced one pass,                  39191
+github,                             level 9 with dict copy,             advanced one pass,                  39154
+github,                             level 9 with dict load,             advanced one pass,                  41661
 github,                             level 11 row 1,                     advanced one pass,                  135367
-github,                             level 11 row 1 with dict dms,       advanced one pass,                  39671
-github,                             level 11 row 1 with dict dds,       advanced one pass,                  39671
-github,                             level 11 row 1 with dict copy,      advanced one pass,                  39651
-github,                             level 11 row 1 with dict load,      advanced one pass,                  41744
+github,                             level 11 row 1 with dict dms,       advanced one pass,                  39481
+github,                             level 11 row 1 with dict dds,       advanced one pass,                  39481
+github,                             level 11 row 1 with dict copy,      advanced one pass,                  39461
+github,                             level 11 row 1 with dict load,      advanced one pass,                  41428
 github,                             level 11 row 2,                     advanced one pass,                  135367
-github,                             level 11 row 2 with dict dms,       advanced one pass,                  39671
-github,                             level 11 row 2 with dict dds,       advanced one pass,                  39671
-github,                             level 11 row 2 with dict copy,      advanced one pass,                  39651
-github,                             level 11 row 2 with dict load,      advanced one pass,                  41744
+github,                             level 11 row 2 with dict dms,       advanced one pass,                  39481
+github,                             level 11 row 2 with dict dds,       advanced one pass,                  39481
+github,                             level 11 row 2 with dict copy,      advanced one pass,                  39461
+github,                             level 11 row 2 with dict load,      advanced one pass,                  41428
 github,                             level 12 row 1,                     advanced one pass,                  134402
-github,                             level 12 row 1 with dict dms,       advanced one pass,                  39677
-github,                             level 12 row 1 with dict dds,       advanced one pass,                  39677
-github,                             level 12 row 1 with dict copy,      advanced one pass,                  39677
-github,                             level 12 row 1 with dict load,      advanced one pass,                  41553
+github,                             level 12 row 1 with dict dms,       advanced one pass,                  39509
+github,                             level 12 row 1 with dict dds,       advanced one pass,                  39509
+github,                             level 12 row 1 with dict copy,      advanced one pass,                  39509
+github,                             level 12 row 1 with dict load,      advanced one pass,                  41247
 github,                             level 12 row 2,                     advanced one pass,                  134402
-github,                             level 12 row 2 with dict dms,       advanced one pass,                  39677
-github,                             level 12 row 2 with dict dds,       advanced one pass,                  39677
-github,                             level 12 row 2 with dict copy,      advanced one pass,                  39677
-github,                             level 12 row 2 with dict load,      advanced one pass,                  41553
+github,                             level 12 row 2 with dict dms,       advanced one pass,                  39509
+github,                             level 12 row 2 with dict dds,       advanced one pass,                  39509
+github,                             level 12 row 2 with dict copy,      advanced one pass,                  39509
+github,                             level 12 row 2 with dict load,      advanced one pass,                  41247
 github,                             level 13,                           advanced one pass,                  132878
-github,                             level 13 with dict,                 advanced one pass,                  39900
-github,                             level 13 with dict dms,             advanced one pass,                  39900
-github,                             level 13 with dict dds,             advanced one pass,                  39900
-github,                             level 13 with dict copy,            advanced one pass,                  39948
-github,                             level 13 with dict load,            advanced one pass,                  42643
+github,                             level 13 with dict,                 advanced one pass,                  39810
+github,                             level 13 with dict dms,             advanced one pass,                  39810
+github,                             level 13 with dict dds,             advanced one pass,                  39810
+github,                             level 13 with dict copy,            advanced one pass,                  39859
+github,                             level 13 with dict load,            advanced one pass,                  42337
 github,                             level 16,                           advanced one pass,                  133209
-github,                             level 16 with dict,                 advanced one pass,                  37902
-github,                             level 16 with dict dms,             advanced one pass,                  37902
-github,                             level 16 with dict dds,             advanced one pass,                  37902
-github,                             level 16 with dict copy,            advanced one pass,                  37892
-github,                             level 16 with dict load,            advanced one pass,                  42434
+github,                             level 16 with dict,                 advanced one pass,                  37806
+github,                             level 16 with dict dms,             advanced one pass,                  37806
+github,                             level 16 with dict dds,             advanced one pass,                  37806
+github,                             level 16 with dict copy,            advanced one pass,                  37796
+github,                             level 16 with dict load,            advanced one pass,                  42132
 github,                             level 19,                           advanced one pass,                  132879
-github,                             level 19 with dict,                 advanced one pass,                  37916
-github,                             level 19 with dict dms,             advanced one pass,                  37916
-github,                             level 19 with dict dds,             advanced one pass,                  37916
-github,                             level 19 with dict copy,            advanced one pass,                  37906
-github,                             level 19 with dict load,            advanced one pass,                  40405
+github,                             level 19 with dict,                 advanced one pass,                  37820
+github,                             level 19 with dict dms,             advanced one pass,                  37820
+github,                             level 19 with dict dds,             advanced one pass,                  37820
+github,                             level 19 with dict copy,            advanced one pass,                  37810
+github,                             level 19 with dict load,            advanced one pass,                  40095
 github,                             no source size,                     advanced one pass,                  136331
 github,                             no source size with dict,           advanced one pass,                  41118
 github,                             long distance mode,                 advanced one pass,                  136331
@@ -648,84 +648,84 @@ github,                             level 5 row 1,                      advanced
 github,                             level 5 row 1 with dict dms,        advanced one pass small out,        38754
 github,                             level 5 row 1 with dict dds,        advanced one pass small out,        38728
 github,                             level 5 row 1 with dict copy,       advanced one pass small out,        38755
-github,                             level 5 row 1 with dict load,       advanced one pass small out,        41899
+github,                             level 5 row 1 with dict load,       advanced one pass small out,        41307
 github,                             level 5 row 2,                      advanced one pass small out,        135121
 github,                             level 5 row 2 with dict dms,        advanced one pass small out,        38938
 github,                             level 5 row 2 with dict dds,        advanced one pass small out,        38732
 github,                             level 5 row 2 with dict copy,       advanced one pass small out,        38934
-github,                             level 5 row 2 with dict load,       advanced one pass small out,        41248
+github,                             level 5 row 2 with dict load,       advanced one pass small out,        40852
 github,                             level 5,                            advanced one pass small out,        135121
 github,                             level 5 with dict,                  advanced one pass small out,        38754
 github,                             level 5 with dict dms,              advanced one pass small out,        38754
 github,                             level 5 with dict dds,              advanced one pass small out,        38728
 github,                             level 5 with dict copy,             advanced one pass small out,        38755
-github,                             level 5 with dict load,             advanced one pass small out,        41248
+github,                             level 5 with dict load,             advanced one pass small out,        40852
 github,                             level 6,                            advanced one pass small out,        135122
-github,                             level 6 with dict,                  advanced one pass small out,        38669
-github,                             level 6 with dict dms,              advanced one pass small out,        38669
-github,                             level 6 with dict dds,              advanced one pass small out,        38638
-github,                             level 6 with dict copy,             advanced one pass small out,        38665
-github,                             level 6 with dict load,             advanced one pass small out,        41153
+github,                             level 6 with dict,                  advanced one pass small out,        38588
+github,                             level 6 with dict dms,              advanced one pass small out,        38588
+github,                             level 6 with dict dds,              advanced one pass small out,        38562
+github,                             level 6 with dict copy,             advanced one pass small out,        38584
+github,                             level 6 with dict load,             advanced one pass small out,        40683
 github,                             level 7 row 1,                      advanced one pass small out,        134584
-github,                             level 7 row 1 with dict dms,        advanced one pass small out,        38765
-github,                             level 7 row 1 with dict dds,        advanced one pass small out,        38749
-github,                             level 7 row 1 with dict copy,       advanced one pass small out,        38759
-github,                             level 7 row 1 with dict load,       advanced one pass small out,        43227
+github,                             level 7 row 1 with dict dms,        advanced one pass small out,        38543
+github,                             level 7 row 1 with dict dds,        advanced one pass small out,        38523
+github,                             level 7 row 1 with dict copy,       advanced one pass small out,        38538
+github,                             level 7 row 1 with dict load,       advanced one pass small out,        42578
 github,                             level 7 row 2,                      advanced one pass small out,        135122
-github,                             level 7 row 2 with dict dms,        advanced one pass small out,        38860
-github,                             level 7 row 2 with dict dds,        advanced one pass small out,        38766
-github,                             level 7 row 2 with dict copy,       advanced one pass small out,        38834
-github,                             level 7 row 2 with dict load,       advanced one pass small out,        41153
+github,                             level 7 row 2 with dict dms,        advanced one pass small out,        38637
+github,                             level 7 row 2 with dict dds,        advanced one pass small out,        38543
+github,                             level 7 row 2 with dict copy,       advanced one pass small out,        38610
+github,                             level 7 row 2 with dict load,       advanced one pass small out,        40683
 github,                             level 7,                            advanced one pass small out,        135122
-github,                             level 7 with dict,                  advanced one pass small out,        38765
-github,                             level 7 with dict dms,              advanced one pass small out,        38765
-github,                             level 7 with dict dds,              advanced one pass small out,        38749
-github,                             level 7 with dict copy,             advanced one pass small out,        38759
-github,                             level 7 with dict load,             advanced one pass small out,        41153
+github,                             level 7 with dict,                  advanced one pass small out,        38543
+github,                             level 7 with dict dms,              advanced one pass small out,        38543
+github,                             level 7 with dict dds,              advanced one pass small out,        38523
+github,                             level 7 with dict copy,             advanced one pass small out,        38538
+github,                             level 7 with dict load,             advanced one pass small out,        40683
 github,                             level 9,                            advanced one pass small out,        135122
-github,                             level 9 with dict,                  advanced one pass small out,        39439
-github,                             level 9 with dict dms,              advanced one pass small out,        39439
-github,                             level 9 with dict dds,              advanced one pass small out,        39393
-github,                             level 9 with dict copy,             advanced one pass small out,        39362
-github,                             level 9 with dict load,             advanced one pass small out,        42148
+github,                             level 9 with dict,                  advanced one pass small out,        39215
+github,                             level 9 with dict dms,              advanced one pass small out,        39215
+github,                             level 9 with dict dds,              advanced one pass small out,        39191
+github,                             level 9 with dict copy,             advanced one pass small out,        39154
+github,                             level 9 with dict load,             advanced one pass small out,        41661
 github,                             level 11 row 1,                     advanced one pass small out,        135367
-github,                             level 11 row 1 with dict dms,       advanced one pass small out,        39671
-github,                             level 11 row 1 with dict dds,       advanced one pass small out,        39671
-github,                             level 11 row 1 with dict copy,      advanced one pass small out,        39651
-github,                             level 11 row 1 with dict load,      advanced one pass small out,        41744
+github,                             level 11 row 1 with dict dms,       advanced one pass small out,        39481
+github,                             level 11 row 1 with dict dds,       advanced one pass small out,        39481
+github,                             level 11 row 1 with dict copy,      advanced one pass small out,        39461
+github,                             level 11 row 1 with dict load,      advanced one pass small out,        41428
 github,                             level 11 row 2,                     advanced one pass small out,        135367
-github,                             level 11 row 2 with dict dms,       advanced one pass small out,        39671
-github,                             level 11 row 2 with dict dds,       advanced one pass small out,        39671
-github,                             level 11 row 2 with dict copy,      advanced one pass small out,        39651
-github,                             level 11 row 2 with dict load,      advanced one pass small out,        41744
+github,                             level 11 row 2 with dict dms,       advanced one pass small out,        39481
+github,                             level 11 row 2 with dict dds,       advanced one pass small out,        39481
+github,                             level 11 row 2 with dict copy,      advanced one pass small out,        39461
+github,                             level 11 row 2 with dict load,      advanced one pass small out,        41428
 github,                             level 12 row 1,                     advanced one pass small out,        134402
-github,                             level 12 row 1 with dict dms,       advanced one pass small out,        39677
-github,                             level 12 row 1 with dict dds,       advanced one pass small out,        39677
-github,                             level 12 row 1 with dict copy,      advanced one pass small out,        39677
-github,                             level 12 row 1 with dict load,      advanced one pass small out,        41553
+github,                             level 12 row 1 with dict dms,       advanced one pass small out,        39509
+github,                             level 12 row 1 with dict dds,       advanced one pass small out,        39509
+github,                             level 12 row 1 with dict copy,      advanced one pass small out,        39509
+github,                             level 12 row 1 with dict load,      advanced one pass small out,        41247
 github,                             level 12 row 2,                     advanced one pass small out,        134402
-github,                             level 12 row 2 with dict dms,       advanced one pass small out,        39677
-github,                             level 12 row 2 with dict dds,       advanced one pass small out,        39677
-github,                             level 12 row 2 with dict copy,      advanced one pass small out,        39677
-github,                             level 12 row 2 with dict load,      advanced one pass small out,        41553
+github,                             level 12 row 2 with dict dms,       advanced one pass small out,        39509
+github,                             level 12 row 2 with dict dds,       advanced one pass small out,        39509
+github,                             level 12 row 2 with dict copy,      advanced one pass small out,        39509
+github,                             level 12 row 2 with dict load,      advanced one pass small out,        41247
 github,                             level 13,                           advanced one pass small out,        132878
-github,                             level 13 with dict,                 advanced one pass small out,        39900
-github,                             level 13 with dict dms,             advanced one pass small out,        39900
-github,                             level 13 with dict dds,             advanced one pass small out,        39900
-github,                             level 13 with dict copy,            advanced one pass small out,        39948
-github,                             level 13 with dict load,            advanced one pass small out,        42643
+github,                             level 13 with dict,                 advanced one pass small out,        39810
+github,                             level 13 with dict dms,             advanced one pass small out,        39810
+github,                             level 13 with dict dds,             advanced one pass small out,        39810
+github,                             level 13 with dict copy,            advanced one pass small out,        39859
+github,                             level 13 with dict load,            advanced one pass small out,        42337
 github,                             level 16,                           advanced one pass small out,        133209
-github,                             level 16 with dict,                 advanced one pass small out,        37902
-github,                             level 16 with dict dms,             advanced one pass small out,        37902
-github,                             level 16 with dict dds,             advanced one pass small out,        37902
-github,                             level 16 with dict copy,            advanced one pass small out,        37892
-github,                             level 16 with dict load,            advanced one pass small out,        42434
+github,                             level 16 with dict,                 advanced one pass small out,        37806
+github,                             level 16 with dict dms,             advanced one pass small out,        37806
+github,                             level 16 with dict dds,             advanced one pass small out,        37806
+github,                             level 16 with dict copy,            advanced one pass small out,        37796
+github,                             level 16 with dict load,            advanced one pass small out,        42132
 github,                             level 19,                           advanced one pass small out,        132879
-github,                             level 19 with dict,                 advanced one pass small out,        37916
-github,                             level 19 with dict dms,             advanced one pass small out,        37916
-github,                             level 19 with dict dds,             advanced one pass small out,        37916
-github,                             level 19 with dict copy,            advanced one pass small out,        37906
-github,                             level 19 with dict load,            advanced one pass small out,        40405
+github,                             level 19 with dict,                 advanced one pass small out,        37820
+github,                             level 19 with dict dms,             advanced one pass small out,        37820
+github,                             level 19 with dict dds,             advanced one pass small out,        37820
+github,                             level 19 with dict copy,            advanced one pass small out,        37810
+github,                             level 19 with dict load,            advanced one pass small out,        40095
 github,                             no source size,                     advanced one pass small out,        136331
 github,                             no source size with dict,           advanced one pass small out,        41118
 github,                             long distance mode,                 advanced one pass small out,        136331
@@ -966,84 +966,84 @@ github,                             level 5 row 1,                      advanced
 github,                             level 5 row 1 with dict dms,        advanced streaming,                 38754
 github,                             level 5 row 1 with dict dds,        advanced streaming,                 38728
 github,                             level 5 row 1 with dict copy,       advanced streaming,                 38755
-github,                             level 5 row 1 with dict load,       advanced streaming,                 41899
+github,                             level 5 row 1 with dict load,       advanced streaming,                 41307
 github,                             level 5 row 2,                      advanced streaming,                 135121
 github,                             level 5 row 2 with dict dms,        advanced streaming,                 38938
 github,                             level 5 row 2 with dict dds,        advanced streaming,                 38732
 github,                             level 5 row 2 with dict copy,       advanced streaming,                 38934
-github,                             level 5 row 2 with dict load,       advanced streaming,                 41248
+github,                             level 5 row 2 with dict load,       advanced streaming,                 40852
 github,                             level 5,                            advanced streaming,                 135121
 github,                             level 5 with dict,                  advanced streaming,                 38754
 github,                             level 5 with dict dms,              advanced streaming,                 38754
 github,                             level 5 with dict dds,              advanced streaming,                 38728
 github,                             level 5 with dict copy,             advanced streaming,                 38755
-github,                             level 5 with dict load,             advanced streaming,                 41248
+github,                             level 5 with dict load,             advanced streaming,                 40852
 github,                             level 6,                            advanced streaming,                 135122
-github,                             level 6 with dict,                  advanced streaming,                 38669
-github,                             level 6 with dict dms,              advanced streaming,                 38669
-github,                             level 6 with dict dds,              advanced streaming,                 38638
-github,                             level 6 with dict copy,             advanced streaming,                 38665
-github,                             level 6 with dict load,             advanced streaming,                 41153
+github,                             level 6 with dict,                  advanced streaming,                 38588
+github,                             level 6 with dict dms,              advanced streaming,                 38588
+github,                             level 6 with dict dds,              advanced streaming,                 38562
+github,                             level 6 with dict copy,             advanced streaming,                 38584
+github,                             level 6 with dict load,             advanced streaming,                 40683
 github,                             level 7 row 1,                      advanced streaming,                 134584
-github,                             level 7 row 1 with dict dms,        advanced streaming,                 38765
-github,                             level 7 row 1 with dict dds,        advanced streaming,                 38749
-github,                             level 7 row 1 with dict copy,       advanced streaming,                 38759
-github,                             level 7 row 1 with dict load,       advanced streaming,                 43227
+github,                             level 7 row 1 with dict dms,        advanced streaming,                 38543
+github,                             level 7 row 1 with dict dds,        advanced streaming,                 38523
+github,                             level 7 row 1 with dict copy,       advanced streaming,                 38538
+github,                             level 7 row 1 with dict load,       advanced streaming,                 42578
 github,                             level 7 row 2,                      advanced streaming,                 135122
-github,                             level 7 row 2 with dict dms,        advanced streaming,                 38860
-github,                             level 7 row 2 with dict dds,        advanced streaming,                 38766
-github,                             level 7 row 2 with dict copy,       advanced streaming,                 38834
-github,                             level 7 row 2 with dict load,       advanced streaming,                 41153
+github,                             level 7 row 2 with dict dms,        advanced streaming,                 38637
+github,                             level 7 row 2 with dict dds,        advanced streaming,                 38543
+github,                             level 7 row 2 with dict copy,       advanced streaming,                 38610
+github,                             level 7 row 2 with dict load,       advanced streaming,                 40683
 github,                             level 7,                            advanced streaming,                 135122
-github,                             level 7 with dict,                  advanced streaming,                 38765
-github,                             level 7 with dict dms,              advanced streaming,                 38765
-github,                             level 7 with dict dds,              advanced streaming,                 38749
-github,                             level 7 with dict copy,             advanced streaming,                 38759
-github,                             level 7 with dict load,             advanced streaming,                 41153
+github,                             level 7 with dict,                  advanced streaming,                 38543
+github,                             level 7 with dict dms,              advanced streaming,                 38543
+github,                             level 7 with dict dds,              advanced streaming,                 38523
+github,                             level 7 with dict copy,             advanced streaming,                 38538
+github,                             level 7 with dict load,             advanced streaming,                 40683
 github,                             level 9,                            advanced streaming,                 135122
-github,                             level 9 with dict,                  advanced streaming,                 39439
-github,                             level 9 with dict dms,              advanced streaming,                 39439
-github,                             level 9 with dict dds,              advanced streaming,                 39393
-github,                             level 9 with dict copy,             advanced streaming,                 39362
-github,                             level 9 with dict load,             advanced streaming,                 42148
+github,                             level 9 with dict,                  advanced streaming,                 39215
+github,                             level 9 with dict dms,              advanced streaming,                 39215
+github,                             level 9 with dict dds,              advanced streaming,                 39191
+github,                             level 9 with dict copy,             advanced streaming,                 39154
+github,                             level 9 with dict load,             advanced streaming,                 41661
 github,                             level 11 row 1,                     advanced streaming,                 135367
-github,                             level 11 row 1 with dict dms,       advanced streaming,                 39671
-github,                             level 11 row 1 with dict dds,       advanced streaming,                 39671
-github,                             level 11 row 1 with dict copy,      advanced streaming,                 39651
-github,                             level 11 row 1 with dict load,      advanced streaming,                 41744
+github,                             level 11 row 1 with dict dms,       advanced streaming,                 39481
+github,                             level 11 row 1 with dict dds,       advanced streaming,                 39481
+github,                             level 11 row 1 with dict copy,      advanced streaming,                 39461
+github,                             level 11 row 1 with dict load,      advanced streaming,                 41428
 github,                             level 11 row 2,                     advanced streaming,                 135367
-github,                             level 11 row 2 with dict dms,       advanced streaming,                 39671
-github,                             level 11 row 2 with dict dds,       advanced streaming,                 39671
-github,                             level 11 row 2 with dict copy,      advanced streaming,                 39651
-github,                             level 11 row 2 with dict load,      advanced streaming,                 41744
+github,                             level 11 row 2 with dict dms,       advanced streaming,                 39481
+github,                             level 11 row 2 with dict dds,       advanced streaming,                 39481
+github,                             level 11 row 2 with dict copy,      advanced streaming,                 39461
+github,                             level 11 row 2 with dict load,      advanced streaming,                 41428
 github,                             level 12 row 1,                     advanced streaming,                 134402
-github,                             level 12 row 1 with dict dms,       advanced streaming,                 39677
-github,                             level 12 row 1 with dict dds,       advanced streaming,                 39677
-github,                             level 12 row 1 with dict copy,      advanced streaming,                 39677
-github,                             level 12 row 1 with dict load,      advanced streaming,                 41553
+github,                             level 12 row 1 with dict dms,       advanced streaming,                 39509
+github,                             level 12 row 1 with dict dds,       advanced streaming,                 39509
+github,                             level 12 row 1 with dict copy,      advanced streaming,                 39509
+github,                             level 12 row 1 with dict load,      advanced streaming,                 41247
 github,                             level 12 row 2,                     advanced streaming,                 134402
-github,                             level 12 row 2 with dict dms,       advanced streaming,                 39677
-github,                             level 12 row 2 with dict dds,       advanced streaming,                 39677
-github,                             level 12 row 2 with dict copy,      advanced streaming,                 39677
-github,                             level 12 row 2 with dict load,      advanced streaming,                 41553
+github,                             level 12 row 2 with dict dms,       advanced streaming,                 39509
+github,                             level 12 row 2 with dict dds,       advanced streaming,                 39509
+github,                             level 12 row 2 with dict copy,      advanced streaming,                 39509
+github,                             level 12 row 2 with dict load,      advanced streaming,                 41247
 github,                             level 13,                           advanced streaming,                 132878
-github,                             level 13 with dict,                 advanced streaming,                 39900
-github,                             level 13 with dict dms,             advanced streaming,                 39900
-github,                             level 13 with dict dds,             advanced streaming,                 39900
-github,                             level 13 with dict copy,            advanced streaming,                 39948
-github,                             level 13 with dict load,            advanced streaming,                 42643
+github,                             level 13 with dict,                 advanced streaming,                 39810
+github,                             level 13 with dict dms,             advanced streaming,                 39810
+github,                             level 13 with dict dds,             advanced streaming,                 39810
+github,                             level 13 with dict copy,            advanced streaming,                 39859
+github,                             level 13 with dict load,            advanced streaming,                 42337
 github,                             level 16,                           advanced streaming,                 133209
-github,                             level 16 with dict,                 advanced streaming,                 37902
-github,                             level 16 with dict dms,             advanced streaming,                 37902
-github,                             level 16 with dict dds,             advanced streaming,                 37902
-github,                             level 16 with dict copy,            advanced streaming,                 37892
-github,                             level 16 with dict load,            advanced streaming,                 42434
+github,                             level 16 with dict,                 advanced streaming,                 37806
+github,                             level 16 with dict dms,             advanced streaming,                 37806
+github,                             level 16 with dict dds,             advanced streaming,                 37806
+github,                             level 16 with dict copy,            advanced streaming,                 37796
+github,                             level 16 with dict load,            advanced streaming,                 42132
 github,                             level 19,                           advanced streaming,                 132879
-github,                             level 19 with dict,                 advanced streaming,                 37916
-github,                             level 19 with dict dms,             advanced streaming,                 37916
-github,                             level 19 with dict dds,             advanced streaming,                 37916
-github,                             level 19 with dict copy,            advanced streaming,                 37906
-github,                             level 19 with dict load,            advanced streaming,                 40405
+github,                             level 19 with dict,                 advanced streaming,                 37820
+github,                             level 19 with dict dms,             advanced streaming,                 37820
+github,                             level 19 with dict dds,             advanced streaming,                 37820
+github,                             level 19 with dict copy,            advanced streaming,                 37810
+github,                             level 19 with dict load,            advanced streaming,                 40095
 github,                             no source size,                     advanced streaming,                 136331
 github,                             no source size with dict,           advanced streaming,                 41118
 github,                             long distance mode,                 advanced streaming,                 136331
@@ -1235,17 +1235,17 @@ github,                             level 4 with dict,                  old stre
 github,                             level 5,                            old streaming,                      135121
 github,                             level 5 with dict,                  old streaming,                      38754
 github,                             level 6,                            old streaming,                      135122
-github,                             level 6 with dict,                  old streaming,                      38669
+github,                             level 6 with dict,                  old streaming,                      38588
 github,                             level 7,                            old streaming,                      135122
-github,                             level 7 with dict,                  old streaming,                      38765
+github,                             level 7 with dict,                  old streaming,                      38543
 github,                             level 9,                            old streaming,                      135122
-github,                             level 9 with dict,                  old streaming,                      39439
+github,                             level 9 with dict,                  old streaming,                      39215
 github,                             level 13,                           old streaming,                      132878
-github,                             level 13 with dict,                 old streaming,                      39900
+github,                             level 13 with dict,                 old streaming,                      39810
 github,                             level 16,                           old streaming,                      133209
-github,                             level 16 with dict,                 old streaming,                      37902
+github,                             level 16 with dict,                 old streaming,                      37806
 github,                             level 19,                           old streaming,                      132879
-github,                             level 19 with dict,                 old streaming,                      37916
+github,                             level 19 with dict,                 old streaming,                      37820
 github,                             no source size,                     old streaming,                      140599
 github,                             no source size with dict,           old streaming,                      40652
 github,                             uncompressed literals,              old streaming,                      136331
@@ -1353,17 +1353,17 @@ github,                             level 4 with dict,                  old stre
 github,                             level 5,                            old streaming advanced,             139402
 github,                             level 5 with dict,                  old streaming advanced,             38723
 github,                             level 6,                            old streaming advanced,             138676
-github,                             level 6 with dict,                  old streaming advanced,             38744
+github,                             level 6 with dict,                  old streaming advanced,             38552
 github,                             level 7,                            old streaming advanced,             138676
-github,                             level 7 with dict,                  old streaming advanced,             38875
+github,                             level 7 with dict,                  old streaming advanced,             38706
 github,                             level 9,                            old streaming advanced,             138676
-github,                             level 9 with dict,                  old streaming advanced,             38941
+github,                             level 9 with dict,                  old streaming advanced,             38658
 github,                             level 13,                           old streaming advanced,             138676
-github,                             level 13 with dict,                 old streaming advanced,             39725
+github,                             level 13 with dict,                 old streaming advanced,             39498
 github,                             level 16,                           old streaming advanced,             138575
-github,                             level 16 with dict,                 old streaming advanced,             40804
+github,                             level 16 with dict,                 old streaming advanced,             40721
 github,                             level 19,                           old streaming advanced,             132879
-github,                             level 19 with dict,                 old streaming advanced,             37916
+github,                             level 19 with dict,                 old streaming advanced,             37820
 github,                             no source size,                     old streaming advanced,             140599
 github,                             no source size with dict,           old streaming advanced,             40608
 github,                             long distance mode,                 old streaming advanced,             141101
@@ -1426,12 +1426,12 @@ github,                             level 1 with dict,                  old stre
 github,                             level 3 with dict,                  old streaming cdict,                41118
 github,                             level 4 with dict,                  old streaming cdict,                41229
 github,                             level 5 with dict,                  old streaming cdict,                38754
-github,                             level 6 with dict,                  old streaming cdict,                38669
-github,                             level 7 with dict,                  old streaming cdict,                38765
-github,                             level 9 with dict,                  old streaming cdict,                39439
-github,                             level 13 with dict,                 old streaming cdict,                39900
-github,                             level 16 with dict,                 old streaming cdict,                37902
-github,                             level 19 with dict,                 old streaming cdict,                37916
+github,                             level 6 with dict,                  old streaming cdict,                38588
+github,                             level 7 with dict,                  old streaming cdict,                38543
+github,                             level 9 with dict,                  old streaming cdict,                39215
+github,                             level 13 with dict,                 old streaming cdict,                39810
+github,                             level 16 with dict,                 old streaming cdict,                37806
+github,                             level 19 with dict,                 old streaming cdict,                37820
 github,                             no source size with dict,           old streaming cdict,                40652
 github.tar,                         level -5 with dict,                 old streaming cdict,                51407
 github.tar,                         level -3 with dict,                 old streaming cdict,                45254
@@ -1456,12 +1456,12 @@ github,                             level 1 with dict,                  old stre
 github,                             level 3 with dict,                  old streaming advanced cdict,       41074
 github,                             level 4 with dict,                  old streaming advanced cdict,       41046
 github,                             level 5 with dict,                  old streaming advanced cdict,       38723
-github,                             level 6 with dict,                  old streaming advanced cdict,       38744
-github,                             level 7 with dict,                  old streaming advanced cdict,       38875
-github,                             level 9 with dict,                  old streaming advanced cdict,       38941
-github,                             level 13 with dict,                 old streaming advanced cdict,       39725
-github,                             level 16 with dict,                 old streaming advanced cdict,       40804
-github,                             level 19 with dict,                 old streaming advanced cdict,       37916
+github,                             level 6 with dict,                  old streaming advanced cdict,       38552
+github,                             level 7 with dict,                  old streaming advanced cdict,       38706
+github,                             level 9 with dict,                  old streaming advanced cdict,       38658
+github,                             level 13 with dict,                 old streaming advanced cdict,       39498
+github,                             level 16 with dict,                 old streaming advanced cdict,       40721
+github,                             level 19 with dict,                 old streaming advanced cdict,       37820
 github,                             no source size with dict,           old streaming advanced cdict,       40608
 github.tar,                         level -5 with dict,                 old streaming advanced cdict,       50907
 github.tar,                         level -3 with dict,                 old streaming advanced cdict,       45032
