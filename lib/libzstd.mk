@@ -153,11 +153,16 @@ ZSTD_LEGACY_FILES :=
 
 ZSTD_DECOMPRESS_AMD64_ASM_FILES := $(sort $(wildcard $(LIB_SRCDIR)/decompress/*_amd64.S))
 
+# The assembly sources only have an x86_64 implementation, so only build
+# them when the compiler targets x86_64. Ask the compiler instead of using
+# uname so that cross-compiling and -m32 builds do the right thing.
+ZSTD_ASM_X86_64 := $(shell echo | $(CC) $(CPPFLAGS) $(CFLAGS) -dM -E - 2>$(VOID) | $(GREP) -c '__x86_64__')
+
 ifneq ($(ZSTD_NO_ASM), 0)
   CPPFLAGS += -DZSTD_DISABLE_ASM
+else ifeq ($(ZSTD_ASM_X86_64), 0)
+  CPPFLAGS += -DZSTD_DISABLE_ASM
 else
-  # Unconditionally add the ASM files they are disabled by
-  # macros in the .S file.
   ZSTD_DECOMPRESS_FILES += $(ZSTD_DECOMPRESS_AMD64_ASM_FILES)
   # Build the APX version of the x86-64 assembly (selected at runtime)
   # when the assembler supports APX (EGPR and NDD).

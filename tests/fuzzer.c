@@ -1532,6 +1532,185 @@ static void test_decompressZeroByteHistory(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+/* Bufferless decoding, one requested item at a time. Metadata gets no
+ * output room, and raw blocks arrive in pieces, so continuity checks
+ * run between blocks and in the middle of one. */
+static size_t FUZ_decompressContinue(ZSTD_DCtx* dctx, BYTE* dst, size_t capacity,
+                                     const BYTE* src, size_t size)
+{
+    size_t inPos = 0, outPos = 0, n;
+    while ((n = ZSTD_nextSrcSizeToDecompress(dctx)) != 0) {
+        ZSTD_nextInputType_e const type = ZSTD_nextInputType(dctx);
+        int const block = type == ZSTDnit_block || type == ZSTDnit_lastBlock;
+        size_t r;
+        if (block && dctx->bType == bt_raw) n = MIN(n, 257);
+        CHECK(inPos <= size && n <= size - inPos && outPos <= capacity);
+        r = ZSTD_decompressContinue(dctx, block && dst != NULL ? dst + outPos : NULL,
+                                    block ? capacity - outPos : 0, src + inPos, n);
+        if (ZSTD_isError(r)) return r;
+        inPos += n;
+        outPos += r;
+    }
+    CHECK_EQ(inPos, size);
+    return outPos;
+}
+
+/* One clipped-history frame: raw blocks of the given sizes, then a
+ * compressed block with one match. The window is 1 KiB and the
+ * dictionary, when used, is 64 bytes. One-shot, buffered, stable,
+ * and bufferless decoding must agree, whether the offset reaches
+ * exactly the retained history or one byte past it. */
+#define FUZ_CLIP_DICT_SIZE 64
+#define FUZ_CLIP_MATCH 512
+static void FUZ_clipCheck(const size_t* blocks, size_t nbBlocks,
+                          unsigned litLength, unsigned offset,
+                          const BYTE* dictionary, const BYTE* src, int valid)
+{
+    BYTE frame[8192];
+    BYTE expected[FUZ_CLIP_DICT_SIZE + 8192];
+    BYTE output[8192];
+    ZSTD_Sequence sequences[16] = { { 0, 0, 0, 0 } };
+    size_t decoded = 0;
+    size_t total, cSize, i;
+    int mode;
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    ZSTD_DDict* const ddict = dictionary == NULL ? NULL
+        : ZSTD_createDDict_advanced(dictionary, FUZ_CLIP_DICT_SIZE, ZSTD_dlm_byRef,
+                                    ZSTD_dct_rawContent, ZSTD_defaultCMem);
+    ZSTD_FrameHeader zfh;
+    CHECK(cctx != NULL && (dictionary == NULL || ddict != NULL));
+    for (i = 0; i < nbBlocks; ++i) {
+        sequences[i].litLength = (unsigned)blocks[i];
+        decoded += blocks[i];
+    }
+    sequences[nbBlocks].offset = offset;
+    sequences[nbBlocks].litLength = litLength;
+    sequences[nbBlocks].matchLength = FUZ_CLIP_MATCH;
+    total = decoded + litLength + FUZ_CLIP_MATCH;
+
+    /* Sequence validation would reject the corrupt offsets we want to
+     * put on the wire. Unknown content size keeps streaming off the
+     * one-shot shortcut. */
+    CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_windowLog, 10));
+    CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_explicitBlockDelimiters));
+    CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, 0));
+    CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_contentSizeFlag, 0));
+    if (dictionary != NULL)
+        CHECK_Z(ZSTD_CCtx_loadDictionary_advanced(cctx, dictionary, FUZ_CLIP_DICT_SIZE,
+                                                  ZSTD_dlm_byRef, ZSTD_dct_rawContent));
+    CHECK_VAR(cSize, ZSTD_compressSequences(cctx, frame, sizeof(frame),
+                                            sequences, nbBlocks + 2, src, total));
+    ZSTD_freeCCtx(cctx);
+    CHECK_Z(ZSTD_getFrameHeader(&zfh, frame, cSize));
+    CHECK_EQ(zfh.windowSize, 1024);
+    CHECK_EQ((frame[zfh.headerSize] >> 1) & 3, bt_raw);   /* the split below is real */
+
+    memcpy(expected, dictionary != NULL ? dictionary : src, FUZ_CLIP_DICT_SIZE);
+    memcpy(expected + FUZ_CLIP_DICT_SIZE, src, decoded + litLength);
+    if (valid) {
+        BYTE* op = expected + FUZ_CLIP_DICT_SIZE + decoded + litLength;
+        for (i = 0; i < FUZ_CLIP_MATCH; ++i, ++op) *op = *(op - offset);
+    }
+
+    for (mode = 0; mode < 4; ++mode) {   /* one-shot, buffered, stable, bufferless */
+        ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+        size_t result;
+        CHECK(dctx != NULL);
+        if (mode == 3) {
+            CHECK_Z(ZSTD_decompressBegin_usingDDict(dctx, ddict));
+            result = FUZ_decompressContinue(dctx, output, sizeof(output), frame, cSize);
+        } else {
+            if (ddict != NULL) CHECK_Z(ZSTD_DCtx_refDDict(dctx, ddict));
+            if (mode == 0) {
+                result = ZSTD_decompressDCtx(dctx, output, sizeof(output), frame, cSize);
+            } else {
+                ZSTD_inBuffer in = { frame, cSize, 0 };
+                ZSTD_outBuffer out = { output, sizeof(output), 0 };
+                if (mode == 2) CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_stableOutBuffer, 1));
+                do { result = ZSTD_decompressStream(dctx, &out, &in); }
+                while (!ZSTD_isError(result) && result != 0);
+                if (!ZSTD_isError(result)) result = out.pos;
+            }
+        }
+        if (valid) {
+            CHECK_EQ(result, total);
+            CHECK(memcmp(output, expected + FUZ_CLIP_DICT_SIZE, total) == 0);
+        } else {
+            CHECK_EQ(ZSTD_getErrorCode(result), ZSTD_error_corruption_detected);
+        }
+        ZSTD_freeDCtx(dctx);
+    }
+    ZSTD_freeDDict(ddict);
+}
+
+static void test_decompressClipHistory(unsigned tnb)
+{
+    static const size_t oneWindow[] = { 1024 };
+    static const size_t justBelow[] = { 1023 };
+    static const size_t crossing[] = { 1000 };
+    /* The buffered ring wraps after three full blocks, so its match
+     * block starts with a short prefix in front of older ring bytes.
+     * The other modes keep one long prefix for the same frame. */
+    static const size_t wrapped[] = { 1024, 1024, 1024, 256 };
+    BYTE dictionary[FUZ_CLIP_DICT_SIZE];
+    BYTE src[8192];
+    BYTE prefix[512];
+    BYTE ext[512];
+    U32 seed = 0xC119;
+    size_t i;
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    CHECK(dctx != NULL);
+    DISPLAYLEVEL(3, "test%3u : history is clipped to the window : ", tnb);
+    for (i = 0; i < sizeof(src); ++i) src[i] = (BYTE)FUZ_rand(&seed);
+    for (i = 0; i < sizeof(dictionary); ++i) dictionary[i] = (BYTE)FUZ_rand(&seed);
+
+    /* Past a window, the block can reach the last window of output
+     * plus its own literals, and nothing older. */
+    FUZ_clipCheck(wrapped, 4, 0, 1024, NULL, src, 1);
+    FUZ_clipCheck(wrapped, 4, 0, 1025, NULL, src, 0);
+    FUZ_clipCheck(wrapped, 4, 4, 1028, NULL, src, 1);
+    FUZ_clipCheck(wrapped, 4, 4, 1029, NULL, src, 0);
+
+    /* A block that starts at the window has lost the dictionary.
+     * One that starts below it keeps the whole dictionary for the
+     * block, even when its literals cross the window. */
+    FUZ_clipCheck(oneWindow, 1, 0, 1024, dictionary, src, 1);
+    FUZ_clipCheck(oneWindow, 1, 0, 1025, dictionary, src, 0);
+    FUZ_clipCheck(justBelow, 1, 0, 1023 + FUZ_CLIP_DICT_SIZE, dictionary, src, 1);
+    FUZ_clipCheck(crossing, 1, 32, 1000 + 32 + FUZ_CLIP_DICT_SIZE, dictionary, src, 1);
+
+    /* The clip itself, for the states a frame doesn't pin exactly:
+     * segments sharing the window, a zero window, a window too
+     * large for size_t, and the deprecated block API. */
+    CHECK_Z(ZSTD_decompressBegin(dctx));
+    dctx->prefixStart = prefix;
+    dctx->dictEnd = ext + sizeof(ext);
+    dctx->extDictSize = 200;
+    dctx->fParams.windowSize = 100;
+    ZSTD_clipHistory(dctx, prefix + 30, 1000);
+    CHECK(dctx->prefixStart == prefix && dctx->extDictSize == 70);
+
+    dctx->fParams.windowSize = 0;
+    ZSTD_clipHistory(dctx, prefix + 30, 0);        /* nothing decoded yet */
+    CHECK(dctx->prefixStart == prefix && dctx->extDictSize == 70);
+    ZSTD_clipHistory(dctx, prefix + 30, 30);
+    CHECK(dctx->prefixStart == prefix + 30 && dctx->extDictSize == 0);
+
+    dctx->fParams.windowSize = (U64)1 << 40;
+    dctx->prefixStart = prefix;
+    dctx->extDictSize = 200;
+    ZSTD_clipHistory(dctx, prefix + 30, (U64)1 << 40);
+    CHECK(dctx->prefixStart == prefix && dctx->extDictSize == 200);
+
+    dctx->fParams.windowSize = 100;
+    dctx->isFrameDecompression = 0;
+    ZSTD_clipHistory(dctx, prefix + 200, 200);
+    CHECK(dctx->prefixStart == prefix && dctx->extDictSize == 200);
+
+    ZSTD_freeDCtx(dctx);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 /* Decodes src with ZSTD_decompressStream() using a single input buffer, whose
  * size is first limited to `split` bytes and then extended to srcSize, so the
  * second call continues at in.pos == split. Returns the last streaming result.
@@ -2875,27 +3054,6 @@ static size_t FUZ_mdict_decompressStream(ZSTD_DCtx* dctx, void* dst, size_t capa
     return out.pos;
 }
 
-/* The bufferless API requires exactly the input size requested by the decoder. */
-static size_t FUZ_mdict_decompressContinue(ZSTD_DCtx* dctx, BYTE* dst, size_t capacity,
-                                          const BYTE* src, size_t size)
-{
-    size_t inPos = 0, outPos = 0;
-    for (;;) {
-        size_t const n = ZSTD_nextSrcSizeToDecompress(dctx);
-        size_t r;
-        if (n == 0) break;
-        CHECK(inPos <= size && n <= size - inPos);
-        CHECK(outPos <= capacity);
-        r = ZSTD_decompressContinue(dctx, outPos != 0 ? dst + outPos : dst, capacity - outPos,
-                                    src + inPos, n);
-        if (ZSTD_isError(r)) return r;
-        inPos += n;
-        outPos += r;
-    }
-    CHECK_EQ(inPos, size);
-    return outPos;
-}
-
 static void FUZ_mdict_checkOutput(size_t r, const void* out, const char* expected)
 {
     CHECK_Z(r);
@@ -3317,10 +3475,10 @@ static void FUZ_mdict_testExplicitDictionary(void)
 
         /* Header validation must likewise honor the bufferless API's DDict. */
         CHECK_Z(ZSTD_decompressBegin_usingDDict(dctx, b));
-        r = FUZ_mdict_decompressContinue(dctx, out, sizeof(out), frame, n);
+        r = FUZ_decompressContinue(dctx, out, sizeof(out), frame, n);
         CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_dictionary_wrong);
         CHECK_Z(ZSTD_decompressBegin_usingDDict(dctx, a));
-        r = FUZ_mdict_decompressContinue(dctx, out, sizeof(out), frame, n);
+        r = FUZ_decompressContinue(dctx, out, sizeof(out), frame, n);
         FUZ_mdict_checkOutput(r, out, "AAAAAAAA");
 
         /* Explicit dictionaries must not replace the configured set or the
@@ -4207,7 +4365,7 @@ static void FUZ_mdict_testEmptyDDict(void)
         r = ZSTD_decompress_usingDDict(dctx, out, sizeof(out), plain, plainSize, empty[i]);
         FUZ_mdict_checkOutput(r, out, "no dictionary");
         CHECK_Z(ZSTD_decompressBegin_usingDDict(dctx, empty[i]));
-        r = FUZ_mdict_decompressContinue(dctx, out, sizeof(out), plain, plainSize);
+        r = FUZ_decompressContinue(dctx, out, sizeof(out), plain, plainSize);
         FUZ_mdict_checkOutput(r, out, "no dictionary");
 
         /* Empty frames also permit a NULL, zero-capacity output buffer. */
@@ -4216,7 +4374,7 @@ static void FUZ_mdict_testEmptyDDict(void)
         CHECK_EQ(FUZ_mdict_decompressStream(dctx, NULL, 0, emptyFrame, emptySize, emptySize), 0);
         CHECK_EQ(ZSTD_decompress_usingDDict(dctx, NULL, 0, emptyFrame, emptySize, empty[i]), 0);
         CHECK_Z(ZSTD_decompressBegin_usingDDict(dctx, empty[i]));
-        CHECK_EQ(FUZ_mdict_decompressContinue(dctx, NULL, 0, emptyFrame, emptySize), 0);
+        CHECK_EQ(FUZ_decompressContinue(dctx, NULL, 0, emptyFrame, emptySize), 0);
 
         CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_refMultipleDDicts, 0));
         CHECK_Z(ZSTD_DCtx_refDDict(dctx, empty[i]));
@@ -4305,6 +4463,93 @@ static void FUZ_mdict_testGrowth(void)
     for (i = 0; i < COUNTOF(ddicts); ++i) CHECK_Z(ZSTD_freeDDict(ddicts[i]));
 }
 
+typedef struct {
+    unsigned allocations;
+    size_t lastSize;
+    int fail;
+} FUZ_mdict_allocState;
+
+static void* FUZ_mdict_recordingAlloc(void* opaque, size_t size)
+{
+    FUZ_mdict_allocState* const state = (FUZ_mdict_allocState*)opaque;
+    ++state->allocations;
+    state->lastSize = size;
+    return state->fail ? NULL : malloc(size);
+}
+
+/* No allocator can grow a real set far enough for its byte count to wrap, so
+ * this test replaces the size and count of a real one-entry set; the fuzzer
+ * already includes the decompression internals. The custom allocator refuses
+ * every allocation once it's armed and records what the expansion asked for.
+ * That refusal is also why the set at the limit is safe to present even
+ * though the limit itself isn't a power of two: expansion stops at the
+ * allocation, before anything probes or rehashes the table. */
+static void FUZ_mdict_testGrowthOverflow(void)
+{
+    /* The largest table whose doubled byte count still fits in size_t. */
+    size_t const limit = (size_t)-1 / (2 * sizeof(ZSTD_DDict*));
+    FUZ_mdict_allocState state = {0, 0, 0};
+    ZSTD_customMem const mem = {FUZ_mdict_recordingAlloc, FUZ_mdict_free, &state};
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx_advanced(mem);
+    ZSTD_DDict* const a = FUZ_mdict_createDict(1111, 'A');
+    ZSTD_DDict* const b = FUZ_mdict_createDict(2222, 'B');
+    const ZSTD_DDict** table;
+    size_t realSize;
+    BYTE frame[32], out[32];
+    size_t n, r;
+    CHECK(dctx != NULL);
+    CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_refMultipleDDicts, 1));
+    CHECK_Z(ZSTD_DCtx_refDDict(dctx, a));
+    CHECK(dctx->ddictSet != NULL && dctx->ddictSet->ddictPtrCount == 1);
+    table = dctx->ddictSet->ddictPtrTable;
+    realSize = dctx->ddictSet->ddictPtrTableSize;
+    state.fail = 1;
+
+    /* At the limit, expansion still tries to allocate, and the size it asks
+     * for is the real doubled byte count rather than a wrapped one. The
+     * load-factor products don't wrap either, since count and size are both
+     * the limit here. */
+    dctx->ddictSet->ddictPtrTableSize = limit;
+    dctx->ddictSet->ddictPtrCount = limit;
+    state.allocations = 0;
+    r = ZSTD_DCtx_refDDict(dctx, b);
+    CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_memory_allocation);
+    CHECK_EQ(state.allocations, 1);
+    CHECK_EQ(state.lastSize, limit * 2 * sizeof(ZSTD_DDict*));
+    CHECK(dctx->ddictSet->ddictPtrTable == table);
+    CHECK_EQ(dctx->ddictSet->ddictPtrTableSize, limit);
+    CHECK_EQ(dctx->ddictSet->ddictPtrCount, limit);
+
+    /* One entry past the limit, the doubled byte count wraps -- to zero on
+     * 32-bit and 64-bit builds alike -- so expansion must refuse before it
+     * asks the allocator for anything at all, and it must leave the set as
+     * it found it. */
+    dctx->ddictSet->ddictPtrTableSize = limit + 1;
+    dctx->ddictSet->ddictPtrCount = limit + 1;
+    state.allocations = 0;
+    r = ZSTD_DCtx_refDDict(dctx, b);
+    CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_memory_allocation);
+    CHECK_EQ(state.allocations, 0);
+    CHECK(dctx->ddictSet->ddictPtrTable == table);
+    CHECK_EQ(dctx->ddictSet->ddictPtrTableSize, limit + 1);
+    CHECK_EQ(dctx->ddictSet->ddictPtrCount, limit + 1);
+
+    /* With the real size and count back, the same set still holds its entry,
+     * accepts another, and selects either one. */
+    dctx->ddictSet->ddictPtrTableSize = realSize;
+    dctx->ddictSet->ddictPtrCount = 1;
+    state.fail = 0;
+    CHECK_Z(ZSTD_DCtx_refDDict(dctx, b));
+    n = FUZ_mdict_makeFrame(frame, 1111, 0);
+    r = ZSTD_decompressDCtx(dctx, out, sizeof(out), frame, n);
+    FUZ_mdict_checkOutput(r, out, "AAAAAAAA");
+    n = FUZ_mdict_makeFrame(frame, 2222, 0);
+    r = ZSTD_decompressDCtx(dctx, out, sizeof(out), frame, n);
+    FUZ_mdict_checkOutput(r, out, "BBBBBBBB");
+    CHECK_Z(ZSTD_freeDCtx(dctx));
+    CHECK_Z(ZSTD_freeDDict(a)); CHECK_Z(ZSTD_freeDDict(b));
+}
+
 static unsigned test_multipleDDicts(unsigned testNb)
 {
     static const struct { const char* name; void (*run)(void); } tests[] = {
@@ -4320,6 +4565,7 @@ static unsigned test_multipleDDicts(unsigned testNb)
         {"empty dictionaries", FUZ_mdict_testEmptyDDict},
         {"dictionary-free frames", FUZ_mdict_testNoDictionary},
         {"hash-table growth", FUZ_mdict_testGrowth},
+        {"hash-table growth overflow", FUZ_mdict_testGrowthOverflow},
     };
     size_t i;
     for (i = 0; i < COUNTOF(tests); ++i) {
@@ -4888,6 +5134,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_decompressContinueWithoutBegin(testNb++);
 
     test_decompressZeroByteHistory(testNb++);
+
+    test_decompressClipHistory(testNb++);
 
     test_decompressStreamSplitHeader(testNb++);
 
