@@ -6690,13 +6690,16 @@ ZSTD_validateSequence(U32 rawOffset, U32 matchLength, U32 minMatch,
                       size_t posInSrc, U32 windowLog, size_t dictSize, int useSequenceProducer)
 {
     U32 const windowSize = 1u << windowLog;
-    /* posInSrc represents the amount of data the decoder would decode up to this point.
+    /* posInSrc represents the amount of data decoded after this sequence, match included.
+     * The offset applies at the start of the match, so the history it can reach is bounded
+     * by the output decoded up to the start of the match, not to the end of the sequence.
      * As long as the amount of data decoded is less than or equal to window size, offsets may be
      * larger than the total length of output decoded in order to reference the dict, even larger than
      * window size. After output surpasses windowSize, we're limited to windowSize offsets again.
      */
+    size_t const matchStartPos = posInSrc - matchLength;
     size_t const maxValidOffset = (U32)(-1) - ZSTD_REP_NUM;
-    size_t const offsetBound = posInSrc > windowSize ? (size_t)windowSize : MIN(posInSrc + (size_t)dictSize, maxValidOffset);
+    size_t const offsetBound = matchStartPos > windowSize ? (size_t)windowSize : MIN(matchStartPos + (size_t)dictSize, maxValidOffset);
     size_t const matchLenLowerBound = (minMatch == 3 || useSequenceProducer) ? 3 : 4;
     RETURN_ERROR_IF(rawOffset == 0 || rawOffset > offsetBound, externalSequences_invalid, "Invalid offset!");
     /* Validate maxNbSeq is large enough for the given matchLength and minMatch */
