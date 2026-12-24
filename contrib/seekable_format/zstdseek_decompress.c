@@ -521,6 +521,11 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
     U32 targetFrame = ZSTD_seekable_offsetToFrameIndex(zs, offset);
     U32 noOutputProgressCount = 0;
     size_t srcBytesRead = 0;
+    /* Set when the frame's declared content has all been produced but the
+     * decoder has not reached the end of the frame yet (e.g. the frame ends
+     * in an empty last block). The rest of the frame must still be decoded so
+     * that its checksum and boundary are verified. */
+    int frameTailPending = 0;
     do {
         /* check if we can continue from a previous decompress job */
         if (targetFrame != zs->curFrame || offset < zs->decompressedOffset) {
@@ -542,13 +547,17 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
             zs->curFrame = targetFrame;
         }
 
-        while (zs->decompressedOffset < offset + len) {
+        while (zs->decompressedOffset < offset + len || frameTailPending) {
             size_t toRead;
             ZSTD_outBuffer outTmp;
             size_t prevOutPos;
             size_t prevInPos;
             size_t forwardProgress;
-            if (zs->decompressedOffset < offset) {
+            if (frameTailPending) {
+                /* finish the frame into scratch space: it must not produce
+                 * any more output, and dst must not be written past len */
+                outTmp = (ZSTD_outBuffer){zs->outBuff, SEEKABLE_BUFF_SIZE, 0};
+            } else if (zs->decompressedOffset < offset) {
                 /* dummy decompressions until we get to the target offset */
                 outTmp = (ZSTD_outBuffer){zs->outBuff, (size_t) (MIN(SEEKABLE_BUFF_SIZE, offset - zs->decompressedOffset)), 0};
             } else {
@@ -560,6 +569,10 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
             toRead = ZSTD_decompressStream(zs->dstream, &outTmp, &zs->in);
             if (ZSTD_isError(toRead)) {
                 return toRead;
+            }
+            if (frameTailPending && outTmp.pos != 0) {
+                /* the frame holds more data than the seek table declares */
+                return ERROR(corruption_detected);
             }
 
             if (zs->seekTable.checksumFlag) {
@@ -579,6 +592,7 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
 
             if (toRead == 0) {
                 /* frame complete */
+                frameTailPending = 0;
 
                 /* A completed frame must end at its declared boundary;
                  * otherwise the table could re-select this frame and loop. */
@@ -603,6 +617,11 @@ static size_t ZSTD_seekable_decompress_internal(ZSTD_seekable* zs, void* dst, si
                 }
                 break;
             }
+
+            /* All of this frame's declared content is out, but the frame is
+             * not finished: keep decoding it so the checksum gets checked. */
+            assert(targetFrame < zs->seekTable.tableLen);
+            frameTailPending = zs->decompressedOffset == zs->seekTable.entries[targetFrame + 1].dOffset;
 
             /* read in more data if we're done with this buffer */
             if (zs->in.pos == zs->in.size) {

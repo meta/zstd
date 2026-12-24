@@ -420,6 +420,79 @@ cleanup:
     return failed;
 }
 
+/* Compresses dataSize pseudo-random bytes into checksummed frames of at most
+ * maxFrameSize bytes (0 = one frame), flips one byte of block content in the
+ * first frame, and checks that every way of reading it reports corruption.
+ * When a frame's size is a multiple of the block size, the frame ends in an
+ * empty last block (issue #5239). Returns 1 on success. */
+static int testChecksumAtFrameEnd(size_t dataSize, unsigned maxFrameSize, unsigned numFrames)
+{
+    size_t const archiveCapacity = ZSTD_compressBound(dataSize) + 1024;
+    unsigned char* const data = (unsigned char*)malloc(dataSize);
+    unsigned char* const archive = (unsigned char*)malloc(archiveCapacity);
+    unsigned char* const out = (unsigned char*)malloc(dataSize);
+    ZSTD_seekable_CStream* const zscs = ZSTD_seekable_createCStream();
+    ZSTD_seekable* const stream = ZSTD_seekable_create();
+    size_t archiveSize = 0;
+    int success = 0;
+    if (data == NULL || archive == NULL || out == NULL || zscs == NULL || stream == NULL) goto _cleanup;
+
+    {   /* incompressible data, so the frame holds raw blocks */
+        unsigned seed = 0x5239;
+        size_t i;
+        for (i = 0; i < dataSize; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            data[i] = (unsigned char)(seed >> 24);
+        }
+    }
+    {   ZSTD_outBuffer outb = { archive, archiveCapacity, 0 };
+        ZSTD_inBuffer inb = { data, dataSize, 0 };
+        if (ZSTD_isError(ZSTD_seekable_initCStream(zscs, 1, 1 /* checksumFlag */, maxFrameSize))) goto _cleanup;
+        while (inb.pos < inb.size) {  /* each call stops at a frame boundary */
+            if (ZSTD_isError(ZSTD_seekable_compressStream(zscs, &outb, &inb))) goto _cleanup;
+        }
+        if (ZSTD_seekable_endStream(zscs, &outb) != 0) goto _cleanup;
+        archiveSize = outb.pos;
+    }
+
+    /* the intact archive must round trip */
+    if (ZSTD_isError(ZSTD_seekable_initBuff(stream, archive, archiveSize))
+        || ZSTD_seekable_getNumFrames(stream) != numFrames) goto _cleanup;
+    if (ZSTD_seekable_decompress(stream, out, dataSize, 0) != dataSize
+        || memcmp(out, data, dataSize) != 0) goto _cleanup;
+
+    /* flip one content byte, well past the frame and block headers */
+    archive[1000] ^= 0x01;
+
+    {   unsigned mode;
+        for (mode = 0; mode < 3; ++mode) {
+            size_t status;
+            if (ZSTD_isError(ZSTD_seekable_initBuff(stream, archive, archiveSize))) goto _cleanup;
+            if (mode == 0) {
+                status = ZSTD_seekable_decompressFrame(stream, out, dataSize, 0);
+            } else if (mode == 1) {
+                status = ZSTD_seekable_decompress(stream, out, dataSize, 0);
+            } else {
+                /* two sequential calls, split inside the first frame */
+                size_t const half = (maxFrameSize ? maxFrameSize : dataSize) / 2;
+                status = ZSTD_seekable_decompress(stream, out, half, 0);
+                if (status != half) goto _cleanup;
+                status = ZSTD_seekable_decompress(stream, out + half, dataSize - half, half);
+            }
+            if (ZSTD_getErrorCode(status) != ZSTD_error_corruption_detected) goto _cleanup;
+        }
+    }
+    success = 1;
+
+_cleanup:
+    ZSTD_seekable_free(stream);
+    ZSTD_seekable_freeCStream(zscs);
+    free(out);
+    free(archive);
+    free(data);
+    return success;
+}
+
 /* Basic unit tests for zstd seekable format */
 int main(int argc, const char** argv)
 {
@@ -967,6 +1040,18 @@ int main(int argc, const char** argv)
 
     printf("Test %u - failed initialization and recovery: ", testNb++);
     if (!testFailedInit()) goto _test_error;
+    printf("Success!\n");
+
+    printf("Test %u - detect corruption when a frame ends in an empty block: ", testNb++);
+    {   size_t const blockSizeMax = (size_t)128 << 10;  /* ZSTD_BLOCKSIZE_MAX */
+        size_t const sizes[] = { blockSizeMax - 1, blockSizeMax, blockSizeMax + 1, 2 * blockSizeMax };
+        size_t idx;
+        for (idx = 0; idx < sizeof(sizes) / sizeof(sizes[0]); ++idx) {
+            if (!testChecksumAtFrameEnd(sizes[idx], 0, 1)) goto _test_error;
+        }
+        /* several frames that each end in an empty block, read as one range */
+        if (!testChecksumAtFrameEnd(3 * blockSizeMax + 1, (unsigned)blockSizeMax, 4)) goto _test_error;
+    }
     printf("Success!\n");
 
     /* TODO: Add more tests */
