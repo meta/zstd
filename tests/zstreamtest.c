@@ -2965,6 +2965,43 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
 
             free(sequences);
         }
+
+        ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters);
+
+        /* Offset validation must use the history available at the start of the match,
+         * not at the end of the sequence. */
+        {   size_t const srcSize = 200;
+            void* const src = CNBuffer;
+            size_t const dstSize = ZSTD_compressBound(srcSize);
+            void* const dst = compressedBuffer;
+            ZSTD_Sequence* const sequences = malloc(sizeof(ZSTD_Sequence));
+            void* const checkBuf = malloc(srcSize);
+
+            memset(src, 'x', srcSize);
+
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, 1));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, 4));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_windowLog, 10));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, 1));
+
+            /* offset 100 at the start of the frame has no history to reference, even though
+             * the sequence ends at position 100 */
+            sequences[0] = (ZSTD_Sequence) {100, 0, 100, 0};
+            cSize = ZSTD_compressSequences(cctx, dst, dstSize, sequences, 1, src, srcSize);
+            CHECK(!ZSTD_isError(cSize), "Should throw an error");
+            CHECK(ZSTD_getErrorCode(cSize) != ZSTD_error_externalSequences_invalid, "Wrong error code: %s", ZSTD_getErrorName(cSize));
+
+            /* the same offset is valid when the match starts at position 100 */
+            sequences[0] = (ZSTD_Sequence) {100, 100, 100, 0};
+            cSize = ZSTD_compressSequences(cctx, dst, dstSize, sequences, 1, src, srcSize);
+            CHECK_Z(cSize);
+            CHECK_Z(ZSTD_decompress(checkBuf, srcSize, dst, cSize));
+            CHECK(memcmp(src, checkBuf, srcSize) != 0, "Corruption!");
+
+            free(sequences);
+            free(checkBuf);
+        }
         ZSTD_freeCCtx(cctx);
     }
     DISPLAYLEVEL(3, "OK \n");
