@@ -6927,6 +6927,20 @@ static int basicUnitTests(U32 const seed, double compressibility)
         }
         ZSTD_freeCDict(cdictExtreme);
         ZSTD_freeCDict(cdictClamped);
+        /* Zero fields still select the defaults, they are not clamped to the minimum. */
+        {   ZSTD_compressionParameters zero;
+            ZSTD_CDict* cdictZero;
+            ZSTD_CDict* cdictDefault;
+            memset(&zero, 0, sizeof(zero));
+            cdictZero = ZSTD_createCDict_advanced(CNBuffer, 64 KB,
+                    ZSTD_dlm_byCopy, ZSTD_dct_auto, zero, ZSTD_defaultCMem);
+            cdictDefault = ZSTD_createCDict(CNBuffer, 64 KB, ZSTD_CLEVEL_DEFAULT);
+            CHECK(cdictZero != NULL);
+            CHECK(cdictDefault != NULL);
+            CHECK_EQ(ZSTD_sizeof_CDict(cdictZero), ZSTD_sizeof_CDict(cdictDefault));
+            ZSTD_freeCDict(cdictZero);
+            ZSTD_freeCDict(cdictDefault);
+        }
         {   size_t const workspaceSize = ZSTD_estimateCDictSize_advanced(sizeof(dict), wrapped, ZSTD_dlm_byCopy);
             void* workspace;
             const ZSTD_CDict* cdict;

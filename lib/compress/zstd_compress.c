@@ -5697,7 +5697,11 @@ ZSTD_CDict* ZSTD_createCDict_advanced(const void* dictBuffer, size_t dictSize,
     ZSTD_memset(&cctxParams, 0, sizeof(cctxParams));
     DEBUGLOG(3, "ZSTD_createCDict_advanced, dictSize=%u, mode=%u", (unsigned)dictSize, (unsigned)dictContentType);
     ZSTD_CCtxParams_init(&cctxParams, 0);
-    cctxParams.cParams = ZSTD_clampCParams(cParams);
+    /* A zero field selects the default, so fill in defaults before clamping. */
+    cctxParams.cParams = ZSTD_getCParams_internal(
+        cctxParams.compressionLevel, ZSTD_CONTENTSIZE_UNKNOWN, dictSize, ZSTD_cpm_createCDict);
+    ZSTD_overrideCParams(&cctxParams.cParams, &cParams);
+    cctxParams.cParams = ZSTD_clampCParams(cctxParams.cParams);
     cctxParams.customMem = customMem;
     return ZSTD_createCDict_advanced2(
         dictBuffer, dictSize,
