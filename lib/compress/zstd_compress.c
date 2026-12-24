@@ -6856,7 +6856,9 @@ ZSTD_transferSequences_noDelim(ZSTD_CCtx* cctx,
         dictSize = 0;
     }
     DEBUGLOG(5, "ZSTD_transferSequences_noDelim: idx: %u PIS: %llu blockSize: %zu", idx, (unsigned long long)startPosInSequence, blockSize);
-    DEBUGLOG(5, "Start seq: idx: %u (of: %u ml: %u ll: %u)", idx, inSeqs[idx].offset, inSeqs[idx].matchLength, inSeqs[idx].litLength);
+    if (idx < inSeqsSize) {
+        DEBUGLOG(5, "Start seq: idx: %u (of: %u ml: %u ll: %u)", idx, inSeqs[idx].offset, inSeqs[idx].matchLength, inSeqs[idx].litLength);
+    }
     ZSTD_memcpy(updatedRepcodes.rep, cctx->blockState.prevCBlock->rep, sizeof(Repcodes_t));
     while (endPosInSequence && idx < inSeqsSize && !finalMatchSplit) {
         const ZSTD_Sequence currSeq = inSeqs[idx];
@@ -6884,27 +6886,37 @@ ZSTD_transferSequences_noDelim(ZSTD_CCtx* cctx,
             DEBUGLOG(6, "Require a split: diff: %llu, idx: %u PIS: %llu",
                      (unsigned long long)(sequenceLength - endPosInSequence), idx, (unsigned long long)endPosInSequence);
             if (endPosInSequence > litLength) {
+                U32 const minMatch = cctx->appliedParams.cParams.minMatch;
                 U32 firstHalfMatchLength;
+                U32 secondHalfMatchLength;
+                U32 secondHalfAdjustment;
                 litLength = startPosInSequence >= litLength ? 0 : litLength - (U32)startPosInSequence;
                 firstHalfMatchLength = (U32)(endPosInSequence - startPosInSequence) - litLength;
-                if (matchLength > blockSize && firstHalfMatchLength >= cctx->appliedParams.cParams.minMatch) {
-                    /* Only ever split the match if it is larger than the block size */
-                    U32 secondHalfMatchLength = (U32)(sequenceLength - endPosInSequence);
-                    if (secondHalfMatchLength < cctx->appliedParams.cParams.minMatch) {
-                        /* Move the endPosInSequence backward so that it creates match of minMatch length */
-                        endPosInSequence -= cctx->appliedParams.cParams.minMatch - secondHalfMatchLength;
-                        bytesAdjustment = cctx->appliedParams.cParams.minMatch - secondHalfMatchLength;
-                        firstHalfMatchLength -= bytesAdjustment;
-                    }
+                assert(sequenceLength - endPosInSequence < currSeq.matchLength);
+                secondHalfMatchLength = (U32)(sequenceLength - endPosInSequence);
+                secondHalfAdjustment = (secondHalfMatchLength < minMatch) ? (minMatch - secondHalfMatchLength) : 0;
+                if (matchLength > blockSize
+                    && firstHalfMatchLength >= minMatch
+                    && firstHalfMatchLength - minMatch >= secondHalfAdjustment) {
+                    /* Only ever split the match if it is larger than the block size
+                     * and both resulting halves are at least minMatch bytes long. */
+                    endPosInSequence -= secondHalfAdjustment;
+                    bytesAdjustment = secondHalfAdjustment;
+                    firstHalfMatchLength -= bytesAdjustment;
                     matchLength = firstHalfMatchLength;
                     /* Flag that we split the last match - after storing the sequence, exit the loop,
                        but keep the value of endPosInSequence */
                     finalMatchSplit = 1;
                 } else {
+                    /* If a prior block already split this sequence's match, rolling back to
+                     * currSeq.litLength would move past startPosInSequence and underflow iend. */
+                    RETURN_ERROR_IF(startPosInSequence > currSeq.litLength,
+                                    externalSequences_invalid,
+                                    "Cannot finish split match within remaining source");
                     /* Move the position in sequence backwards so that we don't split match, and break to store
                      * the last literals. We use the original currSeq.litLength as a marker for where endPosInSequence
                      * should go. We prefer to do this whenever it is not necessary to split the match, or if doing so
-                     * would cause the first half of the match to be too small
+                     * would cause either half of the match to be too small.
                      */
                     bytesAdjustment = (U32)(endPosInSequence - currSeq.litLength);
                     endPosInSequence = currSeq.litLength;
@@ -6936,13 +6948,19 @@ ZSTD_transferSequences_noDelim(ZSTD_CCtx* cctx,
         if (!finalMatchSplit)
             idx++; /* Next Sequence */
     }
-    DEBUGLOG(5, "Ending seq: idx: %u (of: %u ml: %u ll: %u)", idx, inSeqs[idx].offset, inSeqs[idx].matchLength, inSeqs[idx].litLength);
+    if (idx < inSeqsSize) {
+        DEBUGLOG(5, "Ending seq: idx: %u (of: %u ml: %u ll: %u)", idx, inSeqs[idx].offset, inSeqs[idx].matchLength, inSeqs[idx].litLength);
+    }
     assert(idx == inSeqsSize || endPosInSequence <= (U64)inSeqs[idx].litLength + inSeqs[idx].matchLength);
+    assert(bytesAdjustment <= (size_t)(iend - ip));
+    iend -= bytesAdjustment;
+    RETURN_ERROR_IF(iend == istart, externalSequences_invalid,
+                    "Sequence cannot fit within remaining source");
+
     seqPos->idx = idx;
     seqPos->posInSequence = endPosInSequence;
     ZSTD_memcpy(cctx->blockState.nextCBlock->rep, updatedRepcodes.rep, sizeof(Repcodes_t));
 
-    iend -= bytesAdjustment;
     if (ip != iend) {
         /* Store any last literals */
         U32 const lastLLSize = (U32)(iend - ip);
@@ -7059,10 +7077,10 @@ ZSTD_compressSequences_internal(ZSTD_CCtx* cctx,
     while (remaining) {
         size_t compressedSeqsSize;
         size_t cBlockSize;
+        U32 lastBlock;
         size_t blockSize = determine_blockSize(cctx->appliedParams.blockDelimiters,
                                         cctx->blockSizeMax, remaining,
                                         inSeqs, inSeqsSize, seqPos);
-        U32 const lastBlock = (blockSize == remaining);
         FORWARD_IF_ERROR(blockSize, "Error while trying to determine block size");
         assert(blockSize <= remaining);
         ZSTD_resetSeqStore(&cctx->seqStore);
@@ -7072,6 +7090,8 @@ ZSTD_compressSequences_internal(ZSTD_CCtx* cctx,
                                    ip, blockSize,
                                    cctx->appliedParams.searchForExternalRepcodes);
         FORWARD_IF_ERROR(blockSize, "Bad sequence copy");
+        assert(blockSize <= remaining);
+        lastBlock = (blockSize == remaining);
 
         /* If blocks are too small, emit as a nocompress block */
         /* TODO: See 3090. We reduced MIN_CBLOCK_SIZE from 3 to 2 so to compensate we are adding

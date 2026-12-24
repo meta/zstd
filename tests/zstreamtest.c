@@ -3003,6 +3003,136 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
     }
     DISPLAYLEVEL(3, "OK \n");
 
+    DISPLAYLEVEL(3, "test%3i : ZSTD_compressSequences no-delimiter match splitting and framing : ", testNb++);
+    {
+        ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+        size_t const maxSrcSize = 2050;
+        BYTE* const srcBuf = (BYTE*)malloc(maxSrcSize);
+        ZSTD_Sequence* const oneSeq = (ZSTD_Sequence*)malloc(sizeof(ZSTD_Sequence));
+        int validate;
+        CHECK(cctx == NULL || srcBuf == NULL || oneSeq == NULL, "Allocation failed");
+        memset(srcBuf, 'a', maxSrcSize);
+
+        for (validate = 0; validate <= 1; ++validate) {
+            /* 1. Already-split match cannot roll back on a short final block (previously underflowed iend) */
+            {
+                ZSTD_Sequence const seqs[1] = { { 1, 1020, 1032, 0 } };
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_maxBlockSize, 1024));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, 4));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, validate));
+                cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                               seqs, 1, srcBuf, 2050);
+                CHECK(ZSTD_getErrorCode(cSize) != ZSTD_error_externalSequences_invalid,
+                      "Expected externalSequences_invalid for unfinishable split match, got: %s",
+                      ZSTD_getErrorName(cSize));
+            }
+            /* 2. Valid 3-block split with secondHalf adjustment must round-trip cleanly */
+            {
+                ZSTD_Sequence const seqs[1] = { { 1, 1020, 1030, 0 } };
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_maxBlockSize, 1024));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, 4));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, validate));
+                CHECK_Z(cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                                       seqs, 1, srcBuf, 2050));
+                CHECK(ZSTD_decompress(decodedBuffer, 2050, compressedBuffer, cSize) != 2050,
+                      "Wrong decompressed size for valid 3-block split");
+                CHECK(memcmp(srcBuf, decodedBuffer, 2050) != 0, "Corruption on valid 3-block split!");
+            }
+            /* 3. Split match whose secondHalf adjustment would underflow firstHalf below minMatch / MINMATCH */
+            {
+                ZSTD_Sequence const seqs[1] = { { 1, 0, 8, 0 } };
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, 7));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, validate));
+                cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                               seqs, 1, srcBuf, 7);
+                CHECK(ZSTD_getErrorCode(cSize) != ZSTD_error_externalSequences_invalid,
+                      "Expected externalSequences_invalid for undersized split half, got: %s",
+                      ZSTD_getErrorName(cSize));
+            }
+            /* 4. Unsplittable tail after initial literal rollback must reject cleanly */
+            {
+                ZSTD_Sequence const seqs[1] = { { 1, 10, 5, 0 } };
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, 4));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, validate));
+                cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                               seqs, 1, srcBuf, 14);
+                CHECK(ZSTD_getErrorCode(cSize) != ZSTD_error_externalSequences_invalid,
+                      "Expected externalSequences_invalid for unsplittable tail, got: %s",
+                      ZSTD_getErrorName(cSize));
+            }
+            /* 5. Shortened block must not be marked lastBlock (both normal and small-block paths) */
+            {
+                ZSTD_Sequence const seqsLarge[1] = { { 1, 10, 15, 0 } };
+                ZSTD_Sequence const seqsSmall[1] = { { 1, 5, 10, 0 } };
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, 4));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, validate));
+                CHECK_Z(cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                                       seqsLarge, 1, srcBuf, 20));
+                CHECK(ZSTD_decompress(decodedBuffer, 20, compressedBuffer, cSize) != 20,
+                      "Wrong decompressed size for shortened block");
+                CHECK(memcmp(srcBuf, decodedBuffer, 20) != 0, "Corruption on shortened block!");
+
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only));
+                CHECK_Z(cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                                       seqsSmall, 1, srcBuf, 10));
+                CHECK(ZSTD_decompress(decodedBuffer, 10, compressedBuffer, cSize) != 10,
+                      "Wrong decompressed size for shortened small block");
+                CHECK(memcmp(srcBuf, decodedBuffer, 10) != 0, "Corruption on shortened small block!");
+            }
+            /* 6. Zero-progress rollback (blockSize == 0) must fail with externalSequences_invalid, not loop */
+            {
+                ZSTD_Sequence const seqs[1] = { { 1, 0, 4, 0 } };
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_minMatch, 4));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, validate));
+                cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                               seqs, 1, srcBuf, 3);
+                CHECK(ZSTD_getErrorCode(cSize) != ZSTD_error_externalSequences_invalid,
+                      "Expected externalSequences_invalid for zero-progress rollback, got: %s",
+                      ZSTD_getErrorName(cSize));
+            }
+            /* 7. Empty sequence array (NULL, 0) and exact-size heap sequence array across blocks (guards DEBUGLOG OOB) */
+            {
+                oneSeq[0].offset = 1;
+                oneSeq[0].litLength = 10;
+                oneSeq[0].matchLength = 10;
+                oneSeq[0].rep = 0;
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_maxBlockSize, 1024));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_blockDelimiters, ZSTD_sf_noBlockDelimiters));
+                CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_validateSequences, validate));
+                CHECK_Z(cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                                       NULL, 0, srcBuf, 64));
+                CHECK(ZSTD_decompress(decodedBuffer, 64, compressedBuffer, cSize) != 64,
+                      "Wrong decompressed size for empty sequence array");
+                CHECK(memcmp(srcBuf, decodedBuffer, 64) != 0, "Corruption on empty sequence array!");
+
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only));
+                CHECK_Z(cSize = ZSTD_compressSequences(cctx, compressedBuffer, compressedBufferSize,
+                                                       oneSeq, 1, srcBuf, 2050));
+                CHECK(ZSTD_decompress(decodedBuffer, 2050, compressedBuffer, cSize) != 2050,
+                      "Wrong decompressed size for multi-block trailing literals");
+                CHECK(memcmp(srcBuf, decodedBuffer, 2050) != 0, "Corruption on multi-block trailing literals!");
+            }
+        }
+
+        free(oneSeq);
+        free(srcBuf);
+        ZSTD_freeCCtx(cctx);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     DISPLAYLEVEL(3, "test%3i : Testing large offset with small window size: ", testNb++);
     {
         ZSTD_CCtx* cctx = ZSTD_createCCtx();
