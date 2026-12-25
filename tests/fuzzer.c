@@ -5392,6 +5392,19 @@ static int basicUnitTests(U32 const seed, double compressibility)
         r = ZSTD_decompressDCtx(dctx, decodedBuffer, CNBuffSize, compressedBuffer, cSize);
         if (ZSTD_isError(r)) goto _output_error;
 
+        /* Truncated checksum (1..4 missing bytes) must report srcSize_wrong in both modes. */
+        ((char*)compressedBuffer)[cSize-1] -= 1;
+        {   size_t trunc;
+            for (trunc = 1; trunc <= 4; trunc++) {
+                CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_forceIgnoreChecksum, ZSTD_d_validateChecksum));
+                r = ZSTD_decompressDCtx(dctx, decodedBuffer, CNBuffSize, compressedBuffer, cSize - trunc);
+                CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_srcSize_wrong);
+                CHECK_Z(ZSTD_DCtx_setParameter(dctx, ZSTD_d_forceIgnoreChecksum, ZSTD_d_ignoreChecksum));
+                r = ZSTD_decompressDCtx(dctx, decodedBuffer, CNBuffSize, compressedBuffer, cSize - trunc);
+                CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_srcSize_wrong);
+            }
+        }
+
         ZSTD_freeDCtx(dctx);
     }
     DISPLAYLEVEL(3, "OK \n");
