@@ -118,34 +118,58 @@ POOL_ctx* POOL_create_advanced(size_t numThreads, size_t queueSize,
     POOL_ctx* ctx;
     /* Check parameters */
     if (!numThreads) { return NULL; }
+    if (queueSize == (size_t)-1 || queueSize + 1 > (size_t)-1 / sizeof(POOL_job)) {
+        return NULL;
+    }
+    if (numThreads > (size_t)-1 / sizeof(ZSTD_pthread_t)) {
+        return NULL;
+    }
     /* Allocate the context and zero initialize */
     ctx = (POOL_ctx*)ZSTD_customCalloc(sizeof(POOL_ctx), customMem);
     if (!ctx) { return NULL; }
+    ctx->customMem = customMem;
     /* Initialize the job queue.
      * It needs one extra space since one space is wasted to differentiate
      * empty and full queues.
      */
     ctx->queueSize = queueSize + 1;
     ctx->queue = (POOL_job*)ZSTD_customCalloc(ctx->queueSize * sizeof(POOL_job), customMem);
+    /* Allocate space for the thread handles */
+    ctx->threads = (ZSTD_pthread_t*)ZSTD_customCalloc(numThreads * sizeof(ZSTD_pthread_t), customMem);
+    if (!ctx->threads || !ctx->queue) {
+        ZSTD_customFree(ctx->queue, customMem);
+        ZSTD_customFree(ctx->threads, customMem);
+        ZSTD_customFree(ctx, customMem);
+        return NULL;
+    }
     ctx->queueHead = 0;
     ctx->queueTail = 0;
     ctx->numThreadsBusy = 0;
     ctx->queueEmpty = 1;
-    {
-        int error = 0;
-        error |= ZSTD_pthread_mutex_init(&ctx->queueMutex, NULL);
-        error |= ZSTD_pthread_cond_init(&ctx->queuePushCond, NULL);
-        error |= ZSTD_pthread_cond_init(&ctx->queuePopCond, NULL);
-        if (error) { POOL_free(ctx); return NULL; }
-    }
     ctx->shutdown = 0;
-    /* Allocate space for the thread handles */
-    ctx->threads = (ZSTD_pthread_t*)ZSTD_customCalloc(numThreads * sizeof(ZSTD_pthread_t), customMem);
     ctx->threadCapacity = 0;
     ctx->threadLimit = numThreads;
-    ctx->customMem = customMem;
-    /* Check for errors */
-    if (!ctx->threads || !ctx->queue) { POOL_free(ctx); return NULL; }
+    if (ZSTD_pthread_mutex_init(&ctx->queueMutex, NULL)) {
+        ZSTD_customFree(ctx->queue, customMem);
+        ZSTD_customFree(ctx->threads, customMem);
+        ZSTD_customFree(ctx, customMem);
+        return NULL;
+    }
+    if (ZSTD_pthread_cond_init(&ctx->queuePushCond, NULL)) {
+        ZSTD_pthread_mutex_destroy(&ctx->queueMutex);
+        ZSTD_customFree(ctx->queue, customMem);
+        ZSTD_customFree(ctx->threads, customMem);
+        ZSTD_customFree(ctx, customMem);
+        return NULL;
+    }
+    if (ZSTD_pthread_cond_init(&ctx->queuePopCond, NULL)) {
+        ZSTD_pthread_cond_destroy(&ctx->queuePushCond);
+        ZSTD_pthread_mutex_destroy(&ctx->queueMutex);
+        ZSTD_customFree(ctx->queue, customMem);
+        ZSTD_customFree(ctx->threads, customMem);
+        ZSTD_customFree(ctx, customMem);
+        return NULL;
+    }
     /* Initialize the threads */
     while (ctx->threadCapacity < numThreads) {
         if (ZSTD_pthread_create(&ctx->threads[ctx->threadCapacity++], NULL, &POOL_thread, ctx)) {
@@ -218,7 +242,7 @@ static int POOL_resize_internal(POOL_ctx* ctx, size_t numThreads)
         return 0;
     }
     /* numThreads > threadCapacity */
-    ctx->threadLimit = numThreads;
+    if (numThreads > (size_t)-1 / sizeof(ZSTD_pthread_t)) return 1;
     {   ZSTD_pthread_t* const threadPool = (ZSTD_pthread_t*)ZSTD_customCalloc(numThreads * sizeof(ZSTD_pthread_t), ctx->customMem);
         if (!threadPool) return 1;
         /* extend existing thread pool */
@@ -229,11 +253,13 @@ static int POOL_resize_internal(POOL_ctx* ctx, size_t numThreads)
         while (ctx->threadCapacity < numThreads) {
             if (ZSTD_pthread_create(&threadPool[ctx->threadCapacity++], NULL, &POOL_thread, ctx)) {
                 --ctx->threadCapacity;
+                ctx->threadLimit = ctx->threadCapacity;
                 return 1;
             }
         }
     }
     /* successfully expanded */
+    ctx->threadLimit = numThreads;
     return 0;
 }
 
