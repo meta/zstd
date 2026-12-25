@@ -529,6 +529,26 @@ _output_error:
     return 1;
 }
 
+#ifdef ZSTD_MULTITHREAD
+typedef struct {
+    int remaining; /* < 0 means unlimited */
+} FUZ_failAfterAlloc_t;
+
+static void* FUZ_failAfterAlloc(void* opaque, size_t size)
+{
+    FUZ_failAfterAlloc_t* const st = (FUZ_failAfterAlloc_t*)opaque;
+    if (st->remaining == 0) return NULL;
+    if (st->remaining > 0) st->remaining--;
+    return malloc(size);
+}
+
+static void FUZ_failAfterFree(void* opaque, void* address)
+{
+    (void)opaque;
+    free(address);
+}
+#endif
+
 /* NULL with size zero is how a caller says it has nothing this time, on
  * either side, so the streaming driver must take a frame to completion
  * through such calls. A stable output
@@ -3256,6 +3276,68 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
             ZSTD_freeCCtx(cctx);   /* scenarios 0 to 2 free it with a job in progress */
             ZSTD_freeThreadPool(pool);
         }
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
+    DISPLAYLEVEL(3, "test%3i : ZSTDMT_resize OOM leaves CCtx valid for sizeof and reuse : ", testNb++);
+    {   size_t const srcSize = 600 KB;
+        int failAt;
+        int oomHits = 0;
+        for (failAt = 0; failAt < 32; failAt++) {
+            FUZ_failAfterAlloc_t allocState;
+            ZSTD_customMem customMem;
+            ZSTD_CCtx* cctx;
+            size_t r;
+            allocState.remaining = -1;
+            customMem.customAlloc = FUZ_failAfterAlloc;
+            customMem.customFree = FUZ_failAfterFree;
+            customMem.opaque = &allocState;
+
+            cctx = ZSTD_createCCtx_advanced(customMem);
+            CHECK(cctx == NULL, "ZSTD_createCCtx_advanced failed");
+            CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 1) );
+            CHECK_Z( ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize) );
+
+            /* Scale up to 4 workers and fail the failAt-th allocation inside ZSTDMT_resize() */
+            CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 4) );
+            allocState.remaining = failAt;
+            r = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize);
+            allocState.remaining = -1;
+
+            if (!ZSTD_isError(r)) {
+                ZSTD_freeCCtx(cctx);
+                break;
+            }
+            CHECK(ZSTD_getErrorCode(r) != ZSTD_error_memory_allocation,
+                  "expected memory_allocation on resize OOM, got: %s", ZSTD_getErrorName(r));
+            oomHits++;
+
+            /* Must not dereference NULL pools/jobs in sizeof or on reuse */
+            CHECK(ZSTD_sizeof_CCtx(cctx) == 0, "ZSTD_sizeof_CCtx returned 0");
+
+            /* Reuse at the previous nbWorkers (skips ZSTDMT_resize) */
+            CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 1) );
+            r = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize);
+            CHECK_Z(r);
+            {   size_t const dSize = ZSTD_decompress(decodedBuffer, CNBufferSize, compressedBuffer, r);
+                CHECK_Z(dSize);
+                CHECK(dSize != srcSize || memcmp(decodedBuffer, CNBuffer, srcSize) != 0,
+                      "round-trip mismatch after resize OOM (nbWorkers=1)");
+            }
+
+            /* Retry scaling to 4 workers once memory is available again */
+            CHECK_Z( ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, 4) );
+            r = ZSTD_compress2(cctx, compressedBuffer, compressedBufferSize, CNBuffer, srcSize);
+            CHECK_Z(r);
+            {   size_t const dSize = ZSTD_decompress(decodedBuffer, CNBufferSize, compressedBuffer, r);
+                CHECK_Z(dSize);
+                CHECK(dSize != srcSize || memcmp(decodedBuffer, CNBuffer, srcSize) != 0,
+                      "round-trip mismatch after resize OOM (nbWorkers=4)");
+            }
+
+            ZSTD_freeCCtx(cctx);
+        }
+        CHECK(oomHits < 4, "expected at least 4 OOM points in ZSTDMT_resize, hit %d", oomHits);
     }
     DISPLAYLEVEL(3, "OK \n");
 #endif
