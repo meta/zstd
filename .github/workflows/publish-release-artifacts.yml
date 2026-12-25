@@ -22,6 +22,8 @@ jobs:
   publish-release-artifacts:
     permissions:
       contents: write # to fetch code and upload artifacts
+      id-token: write # to sign provenance attestations
+      attestations: write # to store provenance attestations
 
     runs-on: ubuntu-latest
 
@@ -91,3 +93,12 @@ jobs:
           CLOBBER: ${{ inputs.clobber && '--clobber' || '' }}
         run: |
           gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" $CLOBBER
+
+      # After Publish, so only the archives that were actually uploaded get attested.
+      # Verify with: gh attestation verify zstd-X.Y.Z.tar.zst --repo meta/zstd
+      - name: Attest source archive provenance
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # tag=v3
+        with:
+          subject-path: |
+            artifacts/*.tar.zst
+            artifacts/*.tar.gz

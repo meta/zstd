@@ -69,6 +69,23 @@ static void invalid_sequence_bits(unsigned length)
     decode_input(frame, sizeof(frame) - 1 + length);
 }
 
+static void reserved_content_size(unsigned which)
+{
+    /* An 8-byte Frame_Content_Size of 2^64-1 or 2^64-2, then a last raw block of 3 bytes */
+    const unsigned single_segment = which & 1;
+    u8 frame[] = {
+        0x28,0xb5,0x2f,0xfd,0xc0,0,
+        0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+        0x19,0,0,'A','B','C'
+    };
+    if (which & 2) frame[6] = 0xfe;
+    if (single_segment) {
+        memmove(frame + 5, frame + 6, sizeof(frame) - 6);
+        frame[4] = 0xe0;
+    }
+    decode_input(frame, sizeof(frame) - (single_segment ? 1 : 0));
+}
+
 static void invalid_entropy_bits(unsigned which)
 {
     static const u8 zero = 0;
@@ -232,6 +249,10 @@ static const struct {
     {"offset32", oversized_offset, 32, CORRUPTION_MESSAGE},
     {"offset35", oversized_offset, 35, CORRUPTION_MESSAGE},
     {"offset255", oversized_offset, 255, CORRUPTION_MESSAGE},
+    {"reserved-content-size", reserved_content_size, 0, CORRUPTION_MESSAGE},
+    {"reserved-content-size-single-segment", reserved_content_size, 1, CORRUPTION_MESSAGE},
+    {"error-content-size", reserved_content_size, 2, CORRUPTION_MESSAGE},
+    {"error-content-size-single-segment", reserved_content_size, 3, CORRUPTION_MESSAGE},
     {"empty-sequence-bits", invalid_sequence_bits, 0, CORRUPTION_MESSAGE},
     {"zero-sequence-stop-bit", invalid_sequence_bits, 1, CORRUPTION_MESSAGE},
     {"empty-huffman-bits", invalid_entropy_bits, 0, CORRUPTION_MESSAGE},

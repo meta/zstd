@@ -113,7 +113,11 @@ typedef enum {
      * If unset: Limit codes to HUF_TABLELOG_MAX bits, as the format requires.
      * Used to read dictionaries, since the zstd v0.7 dictionary trainer made some with 12 bit codes.
      */
-    HUF_flags_allowLongCodes = (1 << 6)
+    HUF_flags_allowLongCodes = (1 << 6),
+    /**
+     * If set: Use APX optimized loops if applicable
+     */
+    HUF_flags_apxf = (1 << 7)
 } HUF_flags_e;
 
 
@@ -184,7 +188,7 @@ size_t HUF_readStats(BYTE* huffWeight, size_t hwSize,
  * 4-byte aligned and its size must be >= HUF_READ_STATS_WORKSPACE_SIZE.
  * If the CPU has BMI2 support, pass bmi2=1, otherwise pass bmi2=0.
  */
-#define HUF_READ_STATS_WORKSPACE_SIZE_U32 FSE_DECOMPRESS_WKSP_SIZE_U32(6, HUF_TABLELOG_ABSOLUTEMAX-1)
+#define HUF_READ_STATS_WORKSPACE_SIZE_U32 FSE_DECOMPRESS_WKSP_SIZE_U32(6, HUF_TABLELOG_ABSOLUTEMAX)
 #define HUF_READ_STATS_WORKSPACE_SIZE (HUF_READ_STATS_WORKSPACE_SIZE_U32 * sizeof(unsigned))
 size_t HUF_readStats_wksp(BYTE* huffWeight, size_t hwSize,
                           U32* rankStats, U32* nbSymbolsPtr, U32* tableLogPtr,
@@ -236,9 +240,11 @@ U32 HUF_selectDecoder (size_t dstSize, size_t cSrcSize);
  *  HUF_TABLELOG_ABSOLUTEMAX=12 to ~1850 bytes when HUF_TABLELOG_ABSOLUTEMAX=15.
  *  Buffer overflow errors may potentially occur if code modifications result in
  *  a required workspace size greater than that specified in the following
- *  macro.
+ *  macro. Both readers enforce this bound with a compile-time assertion
+ *  against their workspace structs, so drift fails the build instead of
+ *  failing table reads at runtime.
  */
-#define HUF_DECOMPRESS_WORKSPACE_SIZE ((2 << 10) + (1 << 9))
+#define HUF_DECOMPRESS_WORKSPACE_SIZE (3 << 10)
 #define HUF_DECOMPRESS_WORKSPACE_SIZE_U32 (HUF_DECOMPRESS_WORKSPACE_SIZE / sizeof(U32))
 
 

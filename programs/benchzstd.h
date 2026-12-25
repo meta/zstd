@@ -19,6 +19,7 @@
 
 /* ===  Dependencies  === */
 #include <stddef.h>   /* size_t */
+#include "benchfn.h"  /* BMK_perfCounters_t */
 #define ZSTD_STATIC_LINKING_ONLY   /* ZSTD_compressionParameters */
 #include "../lib/zstd.h"     /* ZSTD_compressionParameters */
 
@@ -47,6 +48,8 @@ typedef struct {
     unsigned long long cSpeed;   /* bytes / sec */
     unsigned long long dSpeed;
     size_t cMem;                 /* memory usage during compression */
+    BMK_perfCounters_t cCounters;
+    BMK_perfCounters_t dCounters;
 } BMK_benchResult_t;
 
 VARIANT_ERROR_RESULT(BMK_benchResult_t, BMK_benchOutcome_t);
@@ -106,6 +109,7 @@ typedef struct {
     int ldmHashRateLog;
     ZSTD_ParamSwitch_e literalCompressionMode;
     int useRowMatchFinder;  /* use row-based matchfinder if possible */
+    int perfCounters;       /* collect hardware perf counters if supported */
 } BMK_advancedParams_t;
 
 /* returns default parameters used by nonAdvanced functions */

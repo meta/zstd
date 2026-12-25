@@ -482,6 +482,11 @@ int ZEXPORT gzungetc(int c, gzFile file) {
         return -1;
     state.file = file;
 
+    /* in case this was just opened, set up the input buffer */
+    if (state.state->mode == GZ_READ && state.state->how == LOOK &&
+        state.state->x.have == 0)
+        (void)gz_look(state);
+
     /* check that we're reading and that there's no (serious) error */
     if (state.state->mode != GZ_READ ||
         (state.state->err != Z_OK && state.state->err != Z_BUF_ERROR))

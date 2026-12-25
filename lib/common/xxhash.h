@@ -3598,7 +3598,7 @@ XXH64_update (XXH_NOESCAPE XXH64_state_t* state, XXH_NOESCAPE const void* input,
             state->memsize = 0;
         }
 
-        if (p+32 <= bEnd) {
+        if ((size_t)(bEnd - p) >= 32) {
             const xxh_u8* const limit = bEnd - 32;
 
             do {
@@ -5760,7 +5760,7 @@ XXH3_initCustomSecret_scalar(void* XXH_RESTRICT customSecret, xxh_u64 seed64)
      *  SUB     STR
      *          STR
      *
-     * See XXH3_NEON_LANES for details on the pipsline.
+     * See XXH3_NEON_LANES for details on the pipeline.
      *
      * XXH3_64bits_withSeed, len == 256, Snapdragon 835
      *   without hack: 2654.4 MB/s

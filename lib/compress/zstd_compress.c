@@ -1253,6 +1253,9 @@ size_t ZSTD_CCtx_setPledgedSrcSize(ZSTD_CCtx* cctx, unsigned long long pledgedSr
     DEBUGLOG(4, "ZSTD_CCtx_setPledgedSrcSize to %llu bytes", pledgedSrcSize);
     RETURN_ERROR_IF(cctx->streamStage != zcss_init, stage_wrong,
                     "Can't set pledgedSrcSize when not in init stage.");
+    /* ZSTD_CONTENTSIZE_ERROR is not a size: it is not a valid Frame_Content_Size */
+    RETURN_ERROR_IF(pledgedSrcSize == ZSTD_CONTENTSIZE_ERROR, parameter_outOfBound,
+                    "pledgedSrcSize of 2^64-2 is not allowed");
     cctx->pledgedSrcSizePlusOne = pledgedSrcSize+1;
     return 0;
 }
@@ -1403,6 +1406,7 @@ size_t ZSTD_CCtx_refPrefix_advanced(
  *  Also dumps dictionary */
 size_t ZSTD_CCtx_reset(ZSTD_CCtx* cctx, ZSTD_ResetDirective reset)
 {
+    assert(cctx != NULL);
     RETURN_ERROR_IF((U32)reset < (U32)ZSTD_reset_session_only
                  || (U32)reset > (U32)ZSTD_reset_session_and_parameters,
                     parameter_outOfBound, "invalid resetDirective");
@@ -2161,6 +2165,8 @@ static size_t ZSTD_resetCCtx_internal(ZSTD_CCtx* zc,
     DEBUGLOG(4, "ZSTD_resetCCtx_internal: pledgedSrcSize=%u, wlog=%u, useRowMatchFinder=%d useBlockSplitter=%d",
                 (U32)pledgedSrcSize, params->cParams.windowLog, (int)params->useRowMatchFinder, (int)params->postBlockSplitter);
     assert(!ZSTD_isError(ZSTD_checkCParams(params->cParams)));
+    RETURN_ERROR_IF(pledgedSrcSize == ZSTD_CONTENTSIZE_ERROR, parameter_outOfBound,
+                    "pledgedSrcSize of 2^64-2 is not allowed");
 
     zc->isFirstBlock = 1;
 
@@ -3500,6 +3506,7 @@ size_t ZSTD_generateSequences(ZSTD_CCtx* zc, ZSTD_Sequence* outSeqs,
     const size_t dstCapacity = ZSTD_compressBound(srcSize);
     void* dst; /* Make C90 happy. */
     SeqCollector seqCollector;
+    size_t nbSeqs;
     {
         int targetCBlockSize;
         FORWARD_IF_ERROR(ZSTD_CCtx_getParameter(zc, ZSTD_c_targetCBlockSize, &targetCBlockSize), "");
@@ -3522,11 +3529,15 @@ size_t ZSTD_generateSequences(ZSTD_CCtx* zc, ZSTD_Sequence* outSeqs,
 
     {
         const size_t ret = ZSTD_compress2(zc, dst, dstCapacity, src, srcSize);
+        nbSeqs = zc->seqCollector.seqIndex;
         ZSTD_customFree(dst, ZSTD_defaultCMem);
+        /* Stop collecting: later compressions with @zc must neither skip
+         * entropy coding nor write into @outSeqs. */
+        ZSTD_memset(&zc->seqCollector, 0, sizeof(zc->seqCollector));
         FORWARD_IF_ERROR(ret, "ZSTD_compress2 failed");
     }
-    assert(zc->seqCollector.seqIndex <= ZSTD_sequenceBound(srcSize));
-    return zc->seqCollector.seqIndex;
+    assert(nbSeqs <= ZSTD_sequenceBound(srcSize));
+    return nbSeqs;
 }
 
 size_t ZSTD_mergeBlockDelimiters(ZSTD_Sequence* sequences, size_t seqsSize) {
@@ -5466,11 +5477,18 @@ size_t ZSTD_compress_advanced_internal(
         const void* dict,size_t dictSize,
         const ZSTD_CCtx_params* params)
 {
+    size_t cSize;
     DEBUGLOG(4, "ZSTD_compress_advanced_internal (srcSize:%u)", (unsigned)srcSize);
-    FORWARD_IF_ERROR( ZSTD_compressBegin_internal(cctx,
+    assert(cctx != NULL);
+    ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
+    cSize = ZSTD_compressBegin_internal(cctx,
                          dict, dictSize, ZSTD_dct_auto, ZSTD_dtlm_fast, NULL,
-                         params, srcSize, ZSTDb_not_buffered) , "");
-    return ZSTD_compressEnd_public(cctx, dst, dstCapacity, src, srcSize);
+                         params, srcSize, ZSTDb_not_buffered);
+    if (!ZSTD_isError(cSize)) {
+        cSize = ZSTD_compressEnd_public(cctx, dst, dstCapacity, src, srcSize);
+    }
+    cctx->pledgedSrcSizePlusOne = 0;
+    return cSize;
 }
 
 size_t ZSTD_compress_usingDict(ZSTD_CCtx* cctx,
@@ -5933,8 +5951,15 @@ static size_t ZSTD_compress_usingCDict_internal(ZSTD_CCtx* cctx,
                                 const void* src, size_t srcSize,
                                 const ZSTD_CDict* cdict, ZSTD_frameParameters fParams)
 {
-    FORWARD_IF_ERROR(ZSTD_compressBegin_usingCDict_internal(cctx, cdict, fParams, srcSize), ""); /* will check if cdict != NULL */
-    return ZSTD_compressEnd_public(cctx, dst, dstCapacity, src, srcSize);
+    size_t cSize;
+    assert(cctx != NULL);
+    ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
+    cSize = ZSTD_compressBegin_usingCDict_internal(cctx, cdict, fParams, srcSize); /* will check if cdict != NULL */
+    if (!ZSTD_isError(cSize)) {
+        cSize = ZSTD_compressEnd_public(cctx, dst, dstCapacity, src, srcSize);
+    }
+    cctx->pledgedSrcSizePlusOne = 0;
+    return cSize;
 }
 
 /*! ZSTD_compress_usingCDict_advanced():
@@ -6660,11 +6685,11 @@ size_t ZSTD_compress2(ZSTD_CCtx* cctx,
 }
 
 /* ZSTD_validateSequence() :
- * @offBase : must use the format required by ZSTD_storeSeq()
+ * @rawOffset : the offset as provided in ZSTD_Sequence, before conversion to offBase
  * @returns a ZSTD error code if sequence is not valid
  */
 static size_t
-ZSTD_validateSequence(U32 offBase, U32 matchLength, U32 minMatch,
+ZSTD_validateSequence(U32 rawOffset, U32 matchLength, U32 minMatch,
                       size_t posInSrc, U32 windowLog, size_t dictSize, int useSequenceProducer)
 {
     U32 const windowSize = 1u << windowLog;
@@ -6673,9 +6698,10 @@ ZSTD_validateSequence(U32 offBase, U32 matchLength, U32 minMatch,
      * larger than the total length of output decoded in order to reference the dict, even larger than
      * window size. After output surpasses windowSize, we're limited to windowSize offsets again.
      */
-    size_t const offsetBound = posInSrc > windowSize ? (size_t)windowSize : posInSrc + (size_t)dictSize;
+    size_t const maxValidOffset = (U32)(-1) - ZSTD_REP_NUM;
+    size_t const offsetBound = posInSrc > windowSize ? (size_t)windowSize : MIN(posInSrc + (size_t)dictSize, maxValidOffset);
     size_t const matchLenLowerBound = (minMatch == 3 || useSequenceProducer) ? 3 : 4;
-    RETURN_ERROR_IF(offBase > OFFSET_TO_OFFBASE(offsetBound), externalSequences_invalid, "Offset too large!");
+    RETURN_ERROR_IF(rawOffset == 0 || rawOffset > offsetBound, externalSequences_invalid, "Invalid offset!");
     /* Validate maxNbSeq is large enough for the given matchLength and minMatch */
     RETURN_ERROR_IF(matchLength < matchLenLowerBound, externalSequences_invalid, "Matchlength too small for the minMatch");
     return 0;
@@ -6733,6 +6759,14 @@ ZSTD_transferSequences_wBlockDelim(ZSTD_CCtx* cctx,
         U32 const matchLength = inSeqs[idx].matchLength;
         U32 offBase;
 
+        if (cctx->appliedParams.validateSequences) {
+            seqPos->posInSrc += litLength + matchLength;
+            FORWARD_IF_ERROR(ZSTD_validateSequence(inSeqs[idx].offset, matchLength, cctx->appliedParams.cParams.minMatch,
+                                                seqPos->posInSrc,
+                                                cctx->appliedParams.cParams.windowLog, dictSize,
+                                                ZSTD_hasExtSeqProd(&cctx->appliedParams)),
+                                                "Sequence validation failed");
+        }
         if (externalRepSearch == ZSTD_ps_disable) {
             offBase = OFFSET_TO_OFFBASE(inSeqs[idx].offset);
         } else {
@@ -6742,14 +6776,6 @@ ZSTD_transferSequences_wBlockDelim(ZSTD_CCtx* cctx,
         }
 
         DEBUGLOG(6, "Storing sequence: (of: %u, ml: %u, ll: %u)", offBase, matchLength, litLength);
-        if (cctx->appliedParams.validateSequences) {
-            seqPos->posInSrc += litLength + matchLength;
-            FORWARD_IF_ERROR(ZSTD_validateSequence(offBase, matchLength, cctx->appliedParams.cParams.minMatch,
-                                                seqPos->posInSrc,
-                                                cctx->appliedParams.cParams.windowLog, dictSize,
-                                                ZSTD_hasExtSeqProd(&cctx->appliedParams)),
-                                                "Sequence validation failed");
-        }
         RETURN_ERROR_IF(idx - seqPos->idx >= cctx->seqStore.maxNbSeq, externalSequences_invalid,
                         "Not enough memory allocated. Try adjusting ZSTD_c_minMatch.");
         ZSTD_storeSeq(&cctx->seqStore, litLength, ip, iend, offBase, matchLength);
@@ -6894,17 +6920,16 @@ ZSTD_transferSequences_noDelim(ZSTD_CCtx* cctx,
         }
         /* The sequence now fits in this block, so its lengths can be added in U32. */
         assert((U64)litLength + matchLength <= blockSize);
+        if (cctx->appliedParams.validateSequences) {
+            seqPos->posInSrc += litLength + matchLength;
+            FORWARD_IF_ERROR(ZSTD_validateSequence(rawOffset, matchLength, cctx->appliedParams.cParams.minMatch, seqPos->posInSrc,
+                                                   cctx->appliedParams.cParams.windowLog, dictSize, ZSTD_hasExtSeqProd(&cctx->appliedParams)),
+                                                   "Sequence validation failed");
+        }
         /* Check if this offset can be represented with a repcode */
         {   U32 const ll0 = (litLength == 0);
             offBase = ZSTD_finalizeOffBase(rawOffset, updatedRepcodes.rep, ll0);
             ZSTD_updateRep(updatedRepcodes.rep, offBase, ll0);
-        }
-
-        if (cctx->appliedParams.validateSequences) {
-            seqPos->posInSrc += litLength + matchLength;
-            FORWARD_IF_ERROR(ZSTD_validateSequence(offBase, matchLength, cctx->appliedParams.cParams.minMatch, seqPos->posInSrc,
-                                                   cctx->appliedParams.cParams.windowLog, dictSize, ZSTD_hasExtSeqProd(&cctx->appliedParams)),
-                                                   "Sequence validation failed");
         }
         DEBUGLOG(6, "Storing sequence: (of: %u, ml: %u, ll: %u)", offBase, matchLength, litLength);
         RETURN_ERROR_IF(idx - seqPos->idx >= cctx->seqStore.maxNbSeq, externalSequences_invalid,
@@ -7195,7 +7220,7 @@ size_t ZSTD_compressSequences(ZSTD_CCtx* cctx,
  * we use _mm256_permute4x64_epi64(..., 0xE8) to move lane2 into lane1,
  * then store the lower 16 bytes in one go.
  *
- * @returns 0 on succes, with no long length detected
+ * @returns 0 on success, with no long length detected
  * @returns > 0 if there is one long length (> 65535),
  * indicating the position, and type.
  */
@@ -7355,7 +7380,7 @@ size_t convertSequences_noRepcodes(
  *   - rep is ignored
  * Store only 8 bytes per SeqDef (offBase[4], litLength[2], mlBase[2]).
  *
- * @returns 0 on succes, with no long length detected
+ * @returns 0 on success, with no long length detected
  * @returns > 0 if there is one long length (> 65535),
  * indicating the position, and type.
  */

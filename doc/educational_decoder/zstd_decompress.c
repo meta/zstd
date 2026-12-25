@@ -566,7 +566,13 @@ static void parse_frame_header(frame_header_t *const header,
         const int bytes_array[] = {1, 2, 4, 8};
         const int bytes = bytes_array[frame_content_size_flag];
 
-        header->frame_content_size = IO_read_bits(in, bytes * 8);
+        const u64 content_size = IO_read_bits(in, bytes * 8);
+        if (content_size >= UINT64_MAX - 1) {
+            // "The values 2^64-2 and 2^64-1 are reserved, they are not valid
+            // Frame_Content_Size."
+            CORRUPTION();
+        }
+        header->frame_content_size = content_size;
         if (bytes == 2) {
             // "When Field_Size is 2, the offset of 256 is added."
             header->frame_content_size += 256;

@@ -18,6 +18,95 @@ This document lists a few known cases where invalid data was formerly accepted
 by the decoder, and what has changed since.
 
 
+Huffman weights FSE tables naming symbols beyond the maximum weight
+--------------------------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frames**: `28b5 2ffd 0000 6d00 0042 4002 0610 f0fb 0142 0400 1000` (largest symbol 12) and `28b5 2ffd 0000 6d00 0042 4002 0610 f0fb 5f42 0400 1000` (largest symbol 20)
+
+The symbols of the FSE table that carries Huffman weights are the weights
+themselves, so a frame table may only name symbols from 0 to 11, and a
+dictionary table may name 12 as well (RFC 8878, sections 4.1.1 and 4.2.1:
+a non-zero probability for a symbol outside the valid range is corrupted,
+even if that symbol is not used). Both example frames name a larger symbol
+while their streams only output weights of 1.
+
+The reference decompressor up to v1.6.0 did not apply this bound to the
+table description itself. It only checked the weights that were actually
+decoded, so both example frames were accepted and decoded to four zero
+bytes, even though their tables name symbols that can never be valid
+weights in a frame.
+
+In newer versions, the bound (11 in a frame, 12 in a dictionary) is
+applied to the table description itself. A description naming a larger
+symbol is corrupted, even if the stream never outputs that symbol.
+A dictionary table naming symbol 12 is accepted.
+
+
+FSE table descriptions that run past their input
+------------------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frames**: `28b5 2ffd 0000 2000 0061 6263 6475 0000 0001 9480 4444 4444 4444 4400 152a` and `28b5 2ffd 0000 7d00 0012 c002 0911 3004 3801 27f0 02d6 0300`
+
+An FSE table description (RFC 8878, section 4.1.1) ends when the counts that
+it reads bring the remaining probability to 1, so it has no length of its own.
+Reading it must not use bits past the end of the input that is available for
+it, in a Sequences section or in the FSE stream that carries Huffman weights.
+
+`FSE_readNCount()` reads descriptions through a sliding 4-byte window. When
+the window neared the end of the input, it clamped the window to the last
+4 bytes and masked the bit position with `& 31`. That discarded any overrun
+past the end: the reader re-read the last bytes, the counts it invented from
+them could still bring the remaining probability to 1, and the final check
+for a bit position past the end could no longer see that it had happened.
+
+The first example frame has a Literals_Length table in its Sequences section
+that needs 12 bytes, but only 11 bytes remain in the block from the start of
+the table. The reference decompressor up to v1.6.0 accepts it and decodes
+`abcdabcdabcdabcdabcdabcdabcd` (28 bytes). The second example frame has a
+Huffman tree whose FSE weights stream is 9 bytes, but whose table description
+runs past the end of that stream. It decodes to a single byte `03`.
+
+In newer versions, a table description that runs past its input is reported
+as a corruption error, in a Sequences section and in FSE-compressed Huffman
+weights.
+
+
+Frame_Content_Size of 2^64-2 or 2^64-1
+--------------------------------------
+
+**Last affected version**: v1.6.0
+
+**Produced by the reference compressor**: No
+
+**Example Frames**: `28b5 2ffd c000 ffff ffff ffff ffff 1900 0041 4243` (2^64-1) and `28b5 2ffd c000 feff ffff ffff ffff 1900 0041 4243` (2^64-2)
+
+`Frame_Content_Size` is an 8-byte field in these frames. libzstd uses the two
+largest values of that field as sentinels: `ZSTD_CONTENTSIZE_UNKNOWN` (2^64-1)
+says that a frame has no `Frame_Content_Size`, and `ZSTD_CONTENTSIZE_ERROR`
+(2^64-2) says that the frame could not be read. They cannot be sizes.
+
+The reference decompressor up to v1.6.0 read 2^64-1 as an unknown size. It
+decoded the first example frame to `ABC` without checking its size, and
+`ZSTD_getFrameContentSize()` returned `ZSTD_CONTENTSIZE_UNKNOWN`. It rejected
+2^64-2 when decoding, as the frame does not regenerate that many bytes, but
+`ZSTD_getFrameHeader()` and `ZSTD_findFrameCompressedSize()` accepted the frame
+while `ZSTD_getFrameContentSize()` reported an error for it. A frame with the
+`Single_Segment_flag` was already rejected, as its window size would be too
+large.
+
+In newer versions, a frame header with a `Frame_Content_Size` of 2^64-2 or
+2^64-1 is a corruption error, for all the decompression and frame inspection
+functions.
+
+
 FSE table descriptions with a single symbol
 -------------------------------------------
 

@@ -462,6 +462,7 @@ static paramValues_t emptyParams(void)
 static winnerInfo_t initWinnerInfo(const paramValues_t p)
 {
     winnerInfo_t w1;
+    memset(&w1, 0, sizeof(w1));
     w1.result.cSpeed = 0;
     w1.result.dSpeed = 0;
     w1.result.cMem = (size_t)-1;
@@ -897,8 +898,10 @@ static void
 BMK_printWinnerOpt(FILE* f, const U32 cLevel, const BMK_benchResult_t result, const paramValues_t params, const constraint_t targetConstraints, const size_t srcSize)
 {
     /* global winner used for constraints */
-                                    /* cSize, cSpeed, dSpeed, cMem */
-    static winnerInfo_t g_winner = { { (size_t)-1LL, 0, 0, (size_t)-1LL },
+                                    /* cSize, cSpeed, dSpeed, cMem, cCounters, dCounters */
+    static winnerInfo_t g_winner = { { (size_t)-1LL, 0, 0, (size_t)-1LL,
+                                       { 0, 0.0, 0.0, 0.0, 0.0 },
+                                       { 0, 0.0, 0.0, 0.0, 0.0 } },
                                      { { PARAM_UNSET, PARAM_UNSET, PARAM_UNSET, PARAM_UNSET, PARAM_UNSET, PARAM_UNSET, PARAM_UNSET, PARAM_UNSET } }
                                    };
     if ( DEBUG

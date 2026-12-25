@@ -433,6 +433,8 @@ ZSTDLIB_API size_t     ZSTD_freeCCtx(ZSTD_CCtx* cctx);  /* compatible with NULL 
  *  __ignoring any other advanced parameter__ .
  *  If any advanced parameter was set using the advanced API,
  *  they will all be reset. Only @compressionLevel remains.
+ *  The streaming session of @cctx is reset first, as with
+ *  ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only).
  */
 ZSTDLIB_API size_t ZSTD_compressCCtx(ZSTD_CCtx* cctx,
                                      void* dst, size_t dstCapacity,
@@ -584,7 +586,7 @@ typedef enum {
     ZSTD_c_ldmHashLog=161,   /* Size of the table for long distance matching, as a power of 2.
                               * Larger values increase memory usage and compression ratio,
                               * but decrease compression speed.
-                              * Must be clamped between ZSTD_HASHLOG_MIN and ZSTD_HASHLOG_MAX
+                              * Must be clamped between ZSTD_LDM_HASHLOG_MIN and ZSTD_LDM_HASHLOG_MAX
                               * default: windowlog - 7.
                               * Special: value 0 means "automatically determine hashlog". */
     ZSTD_c_ldmMinMatch=162,  /* Minimum match size for long distance matcher.
@@ -731,6 +733,8 @@ ZSTDLIB_API size_t ZSTD_CCtx_setParameter(ZSTD_CCtx* cctx, ZSTD_cParameter param
  *           for example with ZSTD_compress2(),
  *           or invoking immediately ZSTD_compressStream2(,,,ZSTD_e_end),
  *           this value is automatically overridden by srcSize instead.
+ *  Note 4 : 2^64-2 (ZSTD_CONTENTSIZE_ERROR) is not a size, and is rejected with an error.
+ *           It is reserved in the Frame_Content_Size field, like ZSTD_CONTENTSIZE_UNKNOWN.
  */
 ZSTDLIB_API size_t ZSTD_CCtx_setPledgedSrcSize(ZSTD_CCtx* cctx, unsigned long long pledgedSrcSize);
 
@@ -970,10 +974,13 @@ typedef enum {
  *            Before starting a new compression job, or changing compression parameters,
  *            it is required to fully flush internal buffers.
  *  - note: if an operation ends with an error, it may leave @cctx in an undefined state.
- *          Therefore, it's UB to invoke ZSTD_compressStream2() of ZSTD_compressStream() on such a state.
+ *          Therefore, it's UB to invoke ZSTD_compressStream2() or ZSTD_compressStream() on such a state.
  *          In order to be re-employed after an error, a state must be reset,
- *          which can be done explicitly (ZSTD_CCtx_reset()),
- *          or is sometimes implied by methods starting a new compression job (ZSTD_initCStream(), ZSTD_compressCCtx())
+ *          which can be done explicitly (`ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only)`),
+ *          or is implied by methods starting a new compression job
+ *          (`ZSTD_initCStream()`, `ZSTD_compress2()`, `ZSTD_compressCCtx()`, `ZSTD_compress_usingDict()`, `ZSTD_compress_usingCDict()`).
+ *          The single-shot functions also leave the session clean:
+ *          streaming can start a new frame afterwards without an explicit reset.
  */
 ZSTDLIB_API size_t ZSTD_compressStream2( ZSTD_CCtx* cctx,
                                          ZSTD_outBuffer* output,
@@ -1120,7 +1127,9 @@ ZSTDLIB_API size_t ZSTD_DStreamOutSize(void);   /*!< recommended size for output
  *  or a buffer with specified information (see zdict.h).
  *  Note : This function loads the dictionary, resulting in significant startup delay.
  *         It's intended for a dictionary used only once.
- *  Note 2 : When `dict == NULL || dictSize < 8` no dictionary is used. */
+ *  Note 2 : When `dict == NULL || dictSize < 8` no dictionary is used.
+ *  Note 3 : The streaming session of @ctx is reset first, as with
+ *           ZSTD_CCtx_reset(ctx, ZSTD_reset_session_only). */
 ZSTDLIB_API size_t ZSTD_compress_usingDict(ZSTD_CCtx* ctx,
                                            void* dst, size_t dstCapacity,
                                      const void* src, size_t srcSize,
@@ -1171,7 +1180,9 @@ ZSTDLIB_API size_t      ZSTD_freeCDict(ZSTD_CDict* CDict);
  *  Compression using a digested Dictionary.
  *  Recommended when same dictionary is used multiple times.
  *  Note : compression level is _decided at dictionary creation time_,
- *     and frame parameters are hardcoded (dictID=yes, contentSize=yes, checksum=no) */
+ *     and frame parameters are hardcoded (dictID=yes, contentSize=yes, checksum=no)
+ *  Note 2 : The streaming session of @cctx is reset first, as with
+ *           ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only). */
 ZSTDLIB_API size_t ZSTD_compress_usingCDict(ZSTD_CCtx* cctx,
                                             void* dst, size_t dstCapacity,
                                       const void* src, size_t srcSize,
@@ -1493,7 +1504,9 @@ extern "C" {
 #define ZSTD_WINDOWLOG_MAX_64    31
 #define ZSTD_WINDOWLOG_MAX     ((int)(sizeof(size_t) == 4 ? ZSTD_WINDOWLOG_MAX_32 : ZSTD_WINDOWLOG_MAX_64))
 #define ZSTD_WINDOWLOG_MIN       10
-#define ZSTD_HASHLOG_MAX       ((ZSTD_WINDOWLOG_MAX < 30) ? ZSTD_WINDOWLOG_MAX : 30)
+#define ZSTD_HASHLOG_MAX_32      29   /* (1<<30) * sizeof(U32) does not fit in a 32-bit size_t */
+#define ZSTD_HASHLOG_MAX_64      30
+#define ZSTD_HASHLOG_MAX       ((int)(sizeof(size_t) == 4 ? ZSTD_HASHLOG_MAX_32 : ZSTD_HASHLOG_MAX_64))
 #define ZSTD_HASHLOG_MIN          6
 #define ZSTD_CHAINLOG_MAX_32     29
 #define ZSTD_CHAINLOG_MAX_64     30
@@ -1522,7 +1535,8 @@ extern "C" {
 
 /* LDM parameter bounds */
 #define ZSTD_LDM_HASHLOG_MIN      ZSTD_HASHLOG_MIN
-#define ZSTD_LDM_HASHLOG_MAX      ZSTD_HASHLOG_MAX
+#define ZSTD_LDM_HASHLOG_MAX_32   28   /* (1<<29) * sizeof(ldmEntry_t) does not fit in a 32-bit size_t */
+#define ZSTD_LDM_HASHLOG_MAX      ((int)(sizeof(size_t) == 4 ? ZSTD_LDM_HASHLOG_MAX_32 : ZSTD_HASHLOG_MAX_64))
 #define ZSTD_LDM_MINMATCH_MIN        4
 #define ZSTD_LDM_MINMATCH_MAX     4096
 #define ZSTD_LDM_BUCKETSIZELOG_MIN   1

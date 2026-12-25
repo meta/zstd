@@ -836,6 +836,28 @@ rm -f tmpOutDirDecomp/*
 zstd tmpOutDir -r -d --output-dir-flat=tmpOutDirDecomp
 test -f tmpOutDirDecomp/tmp2
 test -f tmpOutDirDecomp/tmp1
+if [ "$isWindows" = true ] ; then
+    println "test : --output-dir-flat refuses names that differ only in case, or that use / as separator"
+    mkdir tmpFlatIn1 tmpFlatIn2 tmpFlatOut
+    println first > tmpFlatIn1/tmpa
+    println second > tmpFlatIn2/tmpA
+    zstd -f --rm --output-dir-flat tmpFlatOut 'tmpFlatIn1\tmpa' 'tmpFlatIn2\tmpA' && die "should have refused : output names differ only in case"
+    test -f tmpFlatIn1/tmpa
+    test -f tmpFlatIn2/tmpA
+    println first > tmpFlatIn1/tmpb
+    println second > tmpFlatIn2/tmpb
+    zstd -f --rm --output-dir-flat tmpFlatOut tmpFlatIn1/tmpb tmpFlatIn2/tmpb && die "should have refused : same output name after /"
+    test -f tmpFlatIn1/tmpb
+    test -f tmpFlatIn2/tmpb
+    test ! -e tmpFlatOut/tmpa.zst
+    test ! -e tmpFlatOut/tmpb.zst
+    zstd -q tmpFlatIn1/tmpa -o tmpFlatIn1/tmpc.zst
+    zstd -q tmpFlatIn2/tmpA -o tmpFlatIn2/tmpC.zst
+    zstd -d -f --rm --output-dir-flat tmpFlatOut 'tmpFlatIn1\tmpc.zst' 'tmpFlatIn2\tmpC.zst' && die "should have refused : decompressed names differ only in case"
+    test -f tmpFlatIn1/tmpc.zst
+    test -f tmpFlatIn2/tmpC.zst
+    test ! -e tmpFlatOut/tmpc
+fi
 rm -rf tmp*
 
 if [ "$isWindows" = false ] ; then
@@ -1430,6 +1452,10 @@ zstd -rqi0b1e2 tmp1
 println "benchmark decompression only"
 zstd -f tmp1
 zstd -b -d -i0 tmp1.zst
+println "benchmark with --perf-counters"
+zstd -bi0 --perf-counters tmp1
+zstd -bi0 --perf-counters -T2 tmp1
+zstd -b -d -i0 --perf-counters tmp1.zst
 println "benchmark can fail - decompression on invalid data"
 zstd -b -d -i0 tmp1 && die "invalid .zst data => benchmark should have failed"
 println "benchmark decompression of several frames whose content is smaller than the frame"
@@ -1921,6 +1947,20 @@ then
     println "\n===>   rsyncable mode "
     roundTripTest -g10M " --rsyncable"
     roundTripTest -g10M " --rsyncable --split=100K"
+    println "===>   test: --rsyncable output resynchronizes after an edit"
+    datagen -g8M -P50 > tmp
+    dd if=tmp of=tmp2 bs=1000000 count=1 2>/dev/null
+    printf 'zstd' >> tmp2
+    tail -c +1000001 tmp >> tmp2
+    rsyncTail() {  # compress $1 with options $2, keep its last (tmp.zst size / 4) bytes
+        zstd -q -f $2 --no-content-size --no-check "$1" -o "$1.zst"
+        tail -c $(($(wc -c < tmp.zst) / 4)) "$1.zst" > "$1.tail"
+    }
+    rsyncTail tmp "--rsyncable -T2 -B1M"; rsyncTail tmp2 "--rsyncable -T2 -B1M"
+    $DIFF -q tmp.tail tmp2.tail || die "--rsyncable output should resynchronize after an edit"
+    rsyncTail tmp "-T2 -B1M"; rsyncTail tmp2 "-T2 -B1M"
+    $DIFF -q tmp.tail tmp2.tail > $INTOVOID && die "without --rsyncable, the output should not resynchronize"
+    rm -f tmp2 tmp2.zst tmp.tail tmp2.tail
     println "===>   test: --rsyncable must fail with --single-thread"
     zstd -f -vv --rsyncable --single-thread tmp && die "--rsyncable must fail with --single-thread"
 fi
