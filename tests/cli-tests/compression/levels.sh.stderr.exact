@@ -42,9 +42,9 @@ cmp file-19.zst file-99.zst || die "Level 99 is clamped to 19"
 zstd --fast=200000 file -c | zstd -t
 /*stdin*\           : 65537 bytes 
 
-zstd -5000000000 -f file       && die "Level too large, must fail" ||:
+if zstd -5000000000 -f file; then die "Level too large, must fail"; fi
 error: numeric value overflows 32-bit unsigned int 
-zstd --fast=5000000000 -f file && die "Level too large, must fail" ||:
+if zstd --fast=5000000000 -f file; then die "Level too large, must fail"; fi
 error: numeric value overflows 32-bit unsigned int 
 
 # Test setting a level through the environment variable

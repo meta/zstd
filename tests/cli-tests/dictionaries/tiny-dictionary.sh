@@ -13,4 +13,4 @@ printf 'cccccc' > tiny-expected
 set -v
 zstd -d -D tiny-dict tiny.zst -c > tiny-out
 cmp tiny-out tiny-expected
-zstd -t tiny.zst && die "Must fail" ||:
+if zstd -t tiny.zst; then die "Must fail"; fi
