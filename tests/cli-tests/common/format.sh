@@ -4,7 +4,7 @@
 
 zstd_supports_format()
 {
-	zstd -h | grep > $INTOVOID -- "--format=$1"
+	zstd -H | grep > $INTOVOID -- "--format=$1"
 }
 
 format_extension()

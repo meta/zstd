@@ -54,4 +54,4 @@ zstd --no-pass-through -dcf file && die "should fail"
 zstd --no-pass-through -dcf file file.zst && die "should fail"
 zstd --no-pass-through -df < file && die "should fail"
 zstd --no-pass-through -dcf < file file.zst - && die "should fail"
-zstd --no-pass-through -dcf < file.zst file - && die "should fail" ||:
+if zstd --no-pass-through -dcf < file.zst file -; then die "should fail"; fi

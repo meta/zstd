@@ -13,7 +13,7 @@ printf '\050\265\057\375\000\000\031\000\000ABC' > unknown-size.zst
 
 set -v
 zstd -t unknown-size.zst
-zstd -t reserved-size.zst && die "Must fail" ||:
-zstd -d reserved-size.zst -c && die "Must fail" ||:
-zstd -t error-size.zst && die "Must fail" ||:
-zstd -d error-size.zst -c && die "Must fail" ||:
+if zstd -t reserved-size.zst; then die "Must fail"; fi
+if zstd -d reserved-size.zst -c; then die "Must fail"; fi
+if zstd -t error-size.zst; then die "Must fail"; fi
+if zstd -d error-size.zst -c; then die "Must fail"; fi

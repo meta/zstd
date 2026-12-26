@@ -59,8 +59,8 @@ zstd -99 file -o file-99.zst -q
 cmp file-19.zst file-99.zst || die "Level 99 is clamped to 19"
 zstd --fast=200000 file -c | zstd -t
 
-zstd -5000000000 -f file       && die "Level too large, must fail" ||:
-zstd --fast=5000000000 -f file && die "Level too large, must fail" ||:
+if zstd -5000000000 -f file; then die "Level too large, must fail"; fi
+if zstd --fast=5000000000 -f file; then die "Level too large, must fail"; fi
 
 # Test setting a level through the environment variable
 ZSTD_CLEVEL=-10 zstd file -o file-f10-env.zst -q
