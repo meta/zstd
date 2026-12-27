@@ -5014,6 +5014,234 @@ static void test_huffmanWeightsMaxSymbol(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+static void checkValidFseDTable(const FSE_DTable* dt, unsigned expectedLog, unsigned expectedFastMode, unsigned maxSymbolValue)
+{
+    FSE_DTableHeader header;
+    U32 const tableSize = 1U << expectedLog;
+    U32 u;
+    memcpy(&header, dt, sizeof(header));
+    CHECK_EQ(header.tableLog, expectedLog);
+    CHECK_EQ(header.fastMode, expectedFastMode);
+    for (u = 0; u < tableSize; ++u) {
+        FSE_decode_t entry;
+        memcpy(&entry, dt + 1 + u, sizeof(entry));
+        CHECK(entry.symbol <= maxSymbolValue);
+        CHECK(entry.nbBits <= expectedLog);
+        CHECK(entry.newState < tableSize);
+    }
+}
+
+static void test_fseDecompressHardening(unsigned tnb)
+{
+    static const BYTE header11[] = { 0x06, 0x11, 0xe0, 0xef, 0x05, 0x82, 0x10 };
+    const BYTE* const fseStream6 = header11 + 1;
+    size_t const fseStream6Size = sizeof(header11) - 1;
+    /* Valid 2-byte FSE stream built dynamically from {1, 2} using FSE_compress APIs */
+    BYTE fseStream2[64];
+    size_t fseStream2Size = 0;
+
+    DISPLAYLEVEL(3, "test%3u : FSE_buildDTable_wksp and FSE_decompress_wksp_bmi2 hardening : ", tnb);
+
+    /* Build a known-good 2-byte FSE stream for exact capacity=2 positive decode coverage */
+    {   unsigned count[3] = { 0, 1, 1 };
+        short norm[3];
+        unsigned const tableLog = FSE_MIN_TABLELOG;
+        FSE_CTable ct[FSE_CTABLE_SIZE_U32(FSE_MIN_TABLELOG, 2)];
+        U32 cwksp[FSE_BUILD_CTABLE_WORKSPACE_SIZE_U32(2, FSE_MIN_TABLELOG)];
+        BIT_CStream_t bitC;
+        FSE_CState_t state1, state2;
+        size_t hdrSize, bodySize;
+        CHECK(!FSE_isError(FSE_normalizeCount(norm, tableLog, count, 2, 2, 0)));
+        hdrSize = FSE_writeNCount(fseStream2, sizeof(fseStream2), norm, 2, tableLog);
+        CHECK(!FSE_isError(hdrSize));
+        CHECK(!FSE_isError(FSE_buildCTable_wksp(ct, norm, 2, tableLog, cwksp, sizeof(cwksp))));
+        CHECK(!FSE_isError(BIT_initCStream(&bitC, fseStream2 + hdrSize, sizeof(fseStream2) - hdrSize)));
+        FSE_initCState2(&state1, ct, 1);
+        FSE_initCState2(&state2, ct, 2);
+        FSE_flushCState(&bitC, &state2);
+        FSE_flushCState(&bitC, &state1);
+        bodySize = BIT_closeCStream(&bitC);
+        CHECK(bodySize > 0);
+        fseStream2Size = hdrSize + bodySize;
+    }
+
+    /* Invalid parameter and NULL pointer guards for FSE_buildDTable_wksp */
+    {   FSE_DTable dt[FSE_DTABLE_SIZE_U32(FSE_MAX_TABLELOG)];
+        U32 wksp[FSE_BUILD_DTABLE_WKSP_SIZE_U32(FSE_MAX_TABLELOG, FSE_MAX_SYMBOL_VALUE)];
+        short const validNorm[4] = { 16, 16, 0, 0 };
+        /* Below-minimum tableLog tests use matching power-of-two sums so they test tableLog validation directly */
+        short const normLog0[1] = { 1 };
+        short const normLog1[2] = { 1, 1 };
+        short const normLog3[2] = { 4, 4 };
+        short const normLog4[2] = { 8, 8 };
+
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, validNorm, 3, FSE_MAX_TABLELOG + 1, wksp, sizeof(wksp))),
+                 ZSTD_error_tableLog_tooLarge);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, validNorm, 3, 33, wksp, sizeof(wksp))),
+                 ZSTD_error_tableLog_tooLarge);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, validNorm, 3, 64, wksp, sizeof(wksp))),
+                 ZSTD_error_tableLog_tooLarge);
+
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, normLog0, 0, 0, wksp, sizeof(wksp))), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, normLog1, 1, 1, wksp, sizeof(wksp))), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, normLog3, 1, 3, wksp, sizeof(wksp))), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, normLog4, 1, FSE_MIN_TABLELOG - 1, wksp, sizeof(wksp))), ZSTD_error_GENERIC);
+
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, validNorm, FSE_MAX_SYMBOL_VALUE + 1, 5, wksp, sizeof(wksp))),
+                 ZSTD_error_maxSymbolValue_tooLarge);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, validNorm, UINT_MAX, 5, wksp, sizeof(wksp))),
+                 ZSTD_error_maxSymbolValue_tooLarge);
+
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, validNorm, 3, 5, wksp, 0)),
+                 ZSTD_error_maxSymbolValue_tooLarge);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, validNorm, 3, 5, wksp, FSE_BUILD_DTABLE_WKSP_SIZE(5, 3) - 1)),
+                 ZSTD_error_maxSymbolValue_tooLarge);
+
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(NULL, validNorm, 3, 5, wksp, sizeof(wksp))), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, NULL, 3, 5, wksp, sizeof(wksp))), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, validNorm, 3, 5, NULL, sizeof(wksp))), ZSTD_error_GENERIC);
+
+        /* Valid positive control at FSE_MAX_TABLELOG with exact workspace size */
+        {   short const maxNorm[2] = {
+                (short)(1U << (FSE_MAX_TABLELOG - 1)),
+                (short)(1U << (FSE_MAX_TABLELOG - 1))
+            };
+            size_t const maxWkspSize = FSE_BUILD_DTABLE_WKSP_SIZE(FSE_MAX_TABLELOG, 1);
+            void* const maxWksp = malloc(maxWkspSize);
+            CHECK(maxWksp != NULL);
+            CHECK_EQ(FSE_buildDTable_wksp(dt, maxNorm, 1, FSE_MAX_TABLELOG, maxWksp, maxWkspSize), 0);
+            checkValidFseDTable(dt, FSE_MAX_TABLELOG, 0, 1);
+            free(maxWksp);
+        }
+    }
+
+    /* Malformed normalizedCounter arrays must be rejected without heap OOB or UB */
+    {   size_t const dtSize = FSE_DTABLE_SIZE(5);
+        size_t const wkspSmallSize = FSE_BUILD_DTABLE_WKSP_SIZE(5, 3);
+        size_t const wkspLargeSize = FSE_BUILD_DTABLE_WKSP_SIZE(5, 39);
+        FSE_DTable* const dt = (FSE_DTable*)malloc(dtSize);
+        void* const wkspSmall = malloc(wkspSmallSize);
+        void* const wkspLarge = malloc(wkspLargeSize);
+        short const sumTooLarge[4] = { 32, 32, 32, 32 };
+        short const sumTooSmall[4] = { 8, 8, 0, 0 };
+        short const allZero[4] = { 0, 0, 0, 0 };
+        short const negCount[4] = { -2, 34, 0, 0 };
+        short const shrtMinCount[4] = { SHRT_MIN, 16, 16, 0 };
+        short const lowProbSumWrap[4] = { -1, 31, 32, 0 };
+        short const lowProbSumSmall[4] = { -1, 15, 0, 0 };
+        short tooManyLowProb[40];
+        short allLowProb[32];
+        short const validFast[4] = { 8, 8, 8, 8 };
+        short const validThreshold[2] = { 16, 16 };
+        short const validLowProb[2] = { 31, -1 };
+        unsigned i;
+
+        CHECK(dt != NULL && wkspSmall != NULL && wkspLarge != NULL);
+        for (i = 0; i < 40; ++i) tooManyLowProb[i] = -1;
+        for (i = 0; i < 32; ++i) allLowProb[i] = -1;
+
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, sumTooLarge, 3, 5, wkspSmall, wkspSmallSize)), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, sumTooSmall, 3, 5, wkspSmall, wkspSmallSize)), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, allZero, 3, 5, wkspSmall, wkspSmallSize)), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, negCount, 3, 5, wkspSmall, wkspSmallSize)), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, shrtMinCount, 3, 5, wkspSmall, wkspSmallSize)), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, lowProbSumWrap, 3, 5, wkspSmall, wkspSmallSize)), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, lowProbSumSmall, 3, 5, wkspSmall, wkspSmallSize)), ZSTD_error_GENERIC);
+        CHECK_EQ(ZSTD_getErrorCode(FSE_buildDTable_wksp(dt, tooManyLowProb, 39, 5, wkspLarge, wkspLargeSize)), ZSTD_error_GENERIC);
+
+        /* Valid positive controls: fast mode, fast-mode threshold, mixed lowprob, all-32 lowprob */
+        CHECK_EQ(FSE_buildDTable_wksp(dt, validFast, 3, 5, wkspSmall, wkspSmallSize), 0);
+        checkValidFseDTable(dt, 5, 1, 3);
+        CHECK_EQ(FSE_buildDTable_wksp(dt, validThreshold, 1, 5, wkspSmall, wkspSmallSize), 0);
+        checkValidFseDTable(dt, 5, 0, 1);
+        CHECK_EQ(FSE_buildDTable_wksp(dt, validLowProb, 1, 5, wkspSmall, wkspSmallSize), 0);
+        checkValidFseDTable(dt, 5, 0, 1);
+        CHECK_EQ(FSE_buildDTable_wksp(dt, allLowProb, 31, 5, wkspLarge, wkspLargeSize), 0);
+        checkValidFseDTable(dt, 5, 1, 31);
+
+        free(wkspLarge);
+        free(wkspSmall);
+        free(dt);
+    }
+
+    /* Small destination capacities, empty source, NULL pointer checks, and positive controls */
+    {   U32 wksp[FSE_DECOMPRESS_WKSP_SIZE_U32(6, 12)];
+        int const hasBmi2 = ZSTD_cpuSupportsBmi2() ? 1 : 0;
+        int bmi2;
+        for (bmi2 = 0; bmi2 <= hasBmi2; ++bmi2) {
+            BYTE dst7[7];
+            size_t cap;
+
+            CHECK_EQ(ZSTD_getErrorCode(FSE_decompress_wksp_bmi2(dst7, sizeof(dst7), fseStream6, fseStream6Size, 6, 12, NULL, 0, bmi2)),
+                     ZSTD_error_GENERIC);
+            CHECK_EQ(ZSTD_getErrorCode(FSE_decompress_wksp_bmi2(dst7, sizeof(dst7), fseStream6, fseStream6Size, 6, 12, NULL, sizeof(wksp), bmi2)),
+                     ZSTD_error_GENERIC);
+            CHECK_EQ(ZSTD_getErrorCode(FSE_decompress_wksp_bmi2(NULL, 0, fseStream6, fseStream6Size, 6, 12, wksp, sizeof(wksp), bmi2)),
+                     ZSTD_error_dstSize_tooSmall);
+            CHECK_EQ(ZSTD_getErrorCode(FSE_decompress_wksp_bmi2(NULL, 8, fseStream6, fseStream6Size, 6, 12, wksp, sizeof(wksp), bmi2)),
+                     ZSTD_error_GENERIC);
+
+            /* Empty source must fail cleanly (both NULL and non-NULL pointers) */
+            CHECK_EQ(ZSTD_getErrorCode(FSE_decompress_wksp_bmi2(dst7, sizeof(dst7), NULL, 0, 6, 12, wksp, sizeof(wksp), bmi2)),
+                     ZSTD_error_corruption_detected);
+            CHECK_EQ(ZSTD_getErrorCode(FSE_decompress_wksp_bmi2(dst7, sizeof(dst7), fseStream6, 0, 6, 12, wksp, sizeof(wksp), bmi2)),
+                     ZSTD_error_corruption_detected);
+
+            /* 6-byte fixture across capacities 0..7 with exact-sized heap buffers */
+            for (cap = 0; cap <= 7; ++cap) {
+                BYTE* const dst = (BYTE*)malloc(cap ? cap : 1);
+                size_t r;
+                CHECK(dst != NULL);
+                memset(dst, 0, cap ? cap : 1);
+                r = FSE_decompress_wksp_bmi2(dst, cap, fseStream6, fseStream6Size, 6, 12, wksp, sizeof(wksp), bmi2);
+                if (cap < 6) {
+                    CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_dstSize_tooSmall);
+                } else {
+                    size_t i;
+                    CHECK_EQ(r, 6);
+                    for (i = 0; i < 6; ++i) CHECK_EQ(dst[i], 1);
+                }
+                free(dst);
+            }
+
+            /* 2-byte fixture across capacities 0..3: verifies exact cap=2 positive decode */
+            for (cap = 0; cap <= 3; ++cap) {
+                BYTE* const dst = (BYTE*)malloc(cap ? cap : 1);
+                size_t r;
+                CHECK(dst != NULL);
+                memset(dst, 0, cap ? cap : 1);
+                r = FSE_decompress_wksp_bmi2(dst, cap, fseStream2, fseStream2Size, 6, 2, wksp, sizeof(wksp), bmi2);
+                if (cap < 2) {
+                    CHECK_EQ(ZSTD_getErrorCode(r), ZSTD_error_dstSize_tooSmall);
+                } else {
+                    CHECK_EQ(r, 2);
+                    CHECK_EQ(dst[0], 1);
+                    CHECK_EQ(dst[1], 2);
+                }
+                free(dst);
+            }
+        }
+    }
+
+    /* HUF_readStats_wksp with tiny hwSize (1..3) passes dstCapacity 0..2 into FSE_decompress_wksp_bmi2 */
+    {   size_t hwSize;
+        for (hwSize = 1; hwSize <= 3; ++hwSize) {
+            BYTE* const huffWeight = (BYTE*)malloc(hwSize);
+            U32 rankStats[HUF_TABLELOG_ABSOLUTEMAX + 1];
+            U32 wksp[HUF_READ_STATS_WORKSPACE_SIZE_U32];
+            U32 nbSymbols = 0;
+            U32 tableLog = 0;
+            CHECK(huffWeight != NULL);
+            CHECK_EQ(ZSTD_getErrorCode(HUF_readStats_wksp(huffWeight, hwSize, rankStats, &nbSymbols, &tableLog,
+                                                          header11, sizeof(header11), wksp, sizeof(wksp), 0)),
+                     ZSTD_error_dstSize_tooSmall);
+            free(huffWeight);
+        }
+    }
+
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 static void test_ldmGearReset(unsigned testNb)
 {
     static const size_t lengths[] = { 0, 1, 3, 4, 5, 63, 64, 65 };
@@ -5116,6 +5344,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_huffmanCodeLength(testNb++);
 
     test_huffmanWeightsMaxSymbol(testNb++);
+
+    test_fseDecompressHardening(testNb++);
 
     test_decompressBlockMaximumSize(testNb++);
 
