@@ -1474,6 +1474,11 @@ static size_t ZSTD_decompressLiterals(void* ctx,
     if (litSize > maxDstSize) return ERROR(dstSize_tooSmall);
     errorCode = HUF_decompress(op, litSize, ip+2, srcSize-2);
     if (FSE_isError(errorCode)) return ERROR(GENERIC);
+    /* HUF_decompress() stops once the bitstreams are exhausted, so it reports
+     * how many literals it regenerated, which can be fewer than litSize.
+     * The rest of the literals buffer was never written : such a stream is
+     * corrupted, and must not be handed back as decoded content. */
+    if (errorCode != litSize) return ERROR(corruption_detected);
     return litSize;
 }
 
