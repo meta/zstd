@@ -4746,7 +4746,7 @@ size_t ZSTD_writeSkippableFrame(void* dst, size_t dstCapacity,
 
     MEM_writeLE32(op, (U32)(ZSTD_MAGIC_SKIPPABLE_START + magicVariant));
     MEM_writeLE32(op+4, (U32)srcSize);
-    ZSTD_memcpy(op+8, src, srcSize);
+    if (srcSize > 0) ZSTD_memcpy(op+8, src, srcSize);
     return srcSize + ZSTD_SKIPPABLEHEADERSIZE;
 }
 
@@ -5389,7 +5389,7 @@ static size_t ZSTD_writeEpilogue(ZSTD_CCtx* cctx, void* dst, size_t dstCapacity)
     }
 
     cctx->stage = ZSTDcs_created;  /* return to "created but no init" status */
-    return (size_t)(op-ostart);
+    return ZSTD_segmentSize(op, ostart);
 }
 
 void ZSTD_CCtx_trace(ZSTD_CCtx* cctx, size_t extraCSize)
@@ -5425,7 +5425,7 @@ size_t ZSTD_compressEnd_public(ZSTD_CCtx* cctx,
                                 dst, dstCapacity, src, srcSize,
                                 1 /* frame mode */, 1 /* last chunk */);
     FORWARD_IF_ERROR(cSize, "ZSTD_compressContinue_internal failed");
-    endResult = ZSTD_writeEpilogue(cctx, (char*)dst + cSize, dstCapacity-cSize);
+    endResult = ZSTD_writeEpilogue(cctx, cSize ? (char*)dst + cSize : dst, dstCapacity-cSize);
     FORWARD_IF_ERROR(endResult, "ZSTD_writeEpilogue failed");
     assert(!(cctx->appliedParams.fParams.contentSizeFlag && cctx->pledgedSrcSizePlusOne == 0));
     if (cctx->pledgedSrcSizePlusOne != 0) {  /* control src size */
@@ -6209,30 +6209,33 @@ static size_t ZSTD_compressStream_generic(ZSTD_CStream* zcs,
             RETURN_ERROR(init_missing, "call ZSTD_initCStream() first!");
 
         case zcss_load:
-            if ( (flushMode == ZSTD_e_end)
-              && ( (size_t)(oend-op) >= ZSTD_compressBound((size_t)(iend-ip))     /* Enough output space */
-                || zcs->appliedParams.outBufferMode == ZSTD_bm_stable)  /* OR we are allowed to return dstSizeTooSmall */
-              && (zcs->inBuffPos == 0) ) {
-                /* shortcut to compression pass directly into output buffer */
-                size_t const cSize = ZSTD_compressEnd_public(zcs,
-                                                op, (size_t)(oend-op),
-                                                ip, (size_t)(iend-ip));
-                DEBUGLOG(4, "ZSTD_compressEnd : cSize=%u", (unsigned)cSize);
-                FORWARD_IF_ERROR(cSize, "ZSTD_compressEnd failed");
-                ip = iend;
-                op += cSize;
-                zcs->frameEnded = 1;
-                ZSTD_CCtx_reset(zcs, ZSTD_reset_session_only);
-                someMoreWork = 0; break;
+            {   size_t const remainingOut = ZSTD_segmentSize(oend, op);
+                size_t const remainingIn  = ZSTD_segmentSize(iend, ip);
+                if ( (flushMode == ZSTD_e_end)
+                  && ( remainingOut >= ZSTD_compressBound(remainingIn)     /* Enough output space */
+                    || zcs->appliedParams.outBufferMode == ZSTD_bm_stable)  /* OR we are allowed to return dstSizeTooSmall */
+                  && (zcs->inBuffPos == 0) ) {
+                    /* shortcut to compression pass directly into output buffer */
+                    size_t const cSize = ZSTD_compressEnd_public(zcs,
+                                                    op, remainingOut,
+                                                    ip, remainingIn);
+                    DEBUGLOG(4, "ZSTD_compressEnd : cSize=%u", (unsigned)cSize);
+                    FORWARD_IF_ERROR(cSize, "ZSTD_compressEnd failed");
+                    ip = iend;
+                    if (cSize) op += cSize;
+                    zcs->frameEnded = 1;
+                    ZSTD_CCtx_reset(zcs, ZSTD_reset_session_only);
+                    someMoreWork = 0; break;
+                }
             }
             /* complete loading into inBuffer in buffered mode */
             if (zcs->appliedParams.inBufferMode == ZSTD_bm_buffered) {
                 size_t const toLoad = zcs->inBuffTarget - zcs->inBuffPos;
                 size_t const loaded = ZSTD_limitCopy(
                                         zcs->inBuff + zcs->inBuffPos, toLoad,
-                                        ip, (size_t)(iend-ip));
+                                        ip, ZSTD_segmentSize(iend, ip));
                 zcs->inBuffPos += loaded;
-                if (ip) ip += loaded;
+                if (loaded) ip += loaded;
                 if ( (flushMode == ZSTD_e_continue)
                   && (zcs->inBuffPos < zcs->inBuffTarget) ) {
                     /* not enough input to fill full block : stop here */
@@ -6244,11 +6247,12 @@ static size_t ZSTD_compressStream_generic(ZSTD_CStream* zcs,
                     someMoreWork = 0; break;
                 }
             } else {
+                size_t const remainingIn = ZSTD_segmentSize(iend, ip);
                 assert(zcs->appliedParams.inBufferMode == ZSTD_bm_stable);
                 if ( (flushMode == ZSTD_e_continue)
-                  && ( (size_t)(iend - ip) < zcs->blockSizeMax) ) {
+                  && (remainingIn < zcs->blockSizeMax) ) {
                     /* can't compress a full block : stop here */
-                    zcs->stableIn_notConsumed = (size_t)(iend - ip);
+                    zcs->stableIn_notConsumed = remainingIn;
                     ip = iend;  /* pretend to have consumed input */
                     someMoreWork = 0; break;
                 }
@@ -6263,9 +6267,10 @@ static size_t ZSTD_compressStream_generic(ZSTD_CStream* zcs,
             {   int const inputBuffered = (zcs->appliedParams.inBufferMode == ZSTD_bm_buffered);
                 void* cDst;
                 size_t cSize;
-                size_t oSize = (size_t)(oend-op);
+                size_t oSize = ZSTD_segmentSize(oend, op);
+                size_t const remainingIn = ZSTD_segmentSize(iend, ip);
                 size_t const iSize = inputBuffered ? zcs->inBuffPos - zcs->inToCompress
-                                                   : MIN((size_t)(iend - ip), zcs->blockSizeMax);
+                                                   : MIN(remainingIn, zcs->blockSizeMax);
                 if (oSize >= ZSTD_compressBound(iSize) || zcs->appliedParams.outBufferMode == ZSTD_bm_stable)
                     cDst = op;   /* compress into output buffer, to skip flush stage */
                 else
@@ -6289,18 +6294,18 @@ static size_t ZSTD_compressStream_generic(ZSTD_CStream* zcs,
                         assert(zcs->inBuffTarget <= zcs->inBuffSize);
                     zcs->inToCompress = zcs->inBuffPos;
                 } else { /* !inputBuffered, hence ZSTD_bm_stable */
-                    unsigned const lastBlock = (flushMode == ZSTD_e_end) && (ip + iSize == iend);
+                    unsigned const lastBlock = (flushMode == ZSTD_e_end) && (iSize == remainingIn);
                     cSize = lastBlock ?
                             ZSTD_compressEnd_public(zcs, cDst, oSize, ip, iSize) :
                             ZSTD_compressContinue_public(zcs, cDst, oSize, ip, iSize);
                     /* Consume the input prior to error checking to mirror buffered mode. */
-                    if (ip) ip += iSize;
+                    if (iSize) ip += iSize;
                     FORWARD_IF_ERROR(cSize, "%s", lastBlock ? "ZSTD_compressEnd failed" : "ZSTD_compressContinue failed");
                     zcs->frameEnded = lastBlock;
                     if (lastBlock) assert(ip == iend);
                 }
                 if (cDst == op) {  /* no need to flush */
-                    op += cSize;
+                    if (cSize) op += cSize;
                     if (zcs->frameEnded) {
                         DEBUGLOG(5, "Frame completed directly in outBuffer");
                         someMoreWork = 0;
@@ -6317,10 +6322,11 @@ static size_t ZSTD_compressStream_generic(ZSTD_CStream* zcs,
             DEBUGLOG(5, "flush stage");
             assert(zcs->appliedParams.outBufferMode == ZSTD_bm_buffered);
             {   size_t const toFlush = zcs->outBuffContentSize - zcs->outBuffFlushedSize;
-                size_t const flushed = ZSTD_limitCopy(op, (size_t)(oend-op),
+                size_t const remainingOut = ZSTD_segmentSize(oend, op);
+                size_t const flushed = ZSTD_limitCopy(op, remainingOut,
                             zcs->outBuff + zcs->outBuffFlushedSize, toFlush);
                 DEBUGLOG(5, "toFlush: %u into %u ==> flushed: %u",
-                            (unsigned)toFlush, (unsigned)(oend-op), (unsigned)flushed);
+                            (unsigned)toFlush, (unsigned)remainingOut, (unsigned)flushed);
                 if (flushed)
                     op += flushed;
                 zcs->outBuffFlushedSize += flushed;
@@ -6346,8 +6352,8 @@ static size_t ZSTD_compressStream_generic(ZSTD_CStream* zcs,
         }
     }
 
-    input->pos = (size_t)(ip - istart);
-    output->pos = (size_t)(op - ostart);
+    input->pos = ZSTD_segmentSize(ip, istart);
+    output->pos = ZSTD_segmentSize(op, ostart);
     if (zcs->frameEnded) return 0;
     return ZSTD_nextInputSizeHint(zcs);
 }

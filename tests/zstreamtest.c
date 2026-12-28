@@ -680,6 +680,156 @@ _output_error:
     return result;
 }
 
+/* NULL with size zero is also valid on the compression side, in buffered mode
+ * and with ZSTD_c_stableInBuffer / ZSTD_c_stableOutBuffer, as well as for
+ * empty skippable frames. Exercise all of those transitions so empty NULL
+ * buffers never trigger null-pointer arithmetic or memcpy(dst, NULL, 0) UB. */
+static int FUZ_testEmptyCompressBuffers(U32 seed, int testNb)
+{
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    BYTE data[256];
+    BYTE compressed[1024];
+    BYTE decoded[sizeof(data)];
+    BYTE skippable[32];
+    int result = 1;
+    size_t i;
+    CHECK(cctx == NULL || dctx == NULL, "memory allocation failure");
+    for (i = 0; i < sizeof(data); ++i) {
+        data[i] = (BYTE)((i * 131U + 17U) & 0xFFU);
+    }
+
+    /* 1. Buffered mode: NULL input/output through continue, flush, end, and drain */
+    {   ZSTD_inBuffer emptyIn = { NULL, 0, 0 };
+        ZSTD_outBuffer emptyOut = { NULL, 0, 0 };
+        ZSTD_outBuffer out = { compressed, sizeof(compressed), 0 };
+        size_t r;
+        CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_continue));
+        CHECK_Z(ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_flush));
+        r = ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_end);
+        CHECK_Z(r);
+        CHECK(r == 0, "empty output cannot finish flushing frame");
+        r = ZSTD_compressStream2(cctx, &out, &emptyIn, ZSTD_e_end);
+        CHECK_Z(r);
+        CHECK(r != 0 || out.pos == 0, "empty frame must drain completely");
+        CHECK(ZSTD_decompress(decoded, sizeof(decoded), compressed, out.pos) != 0,
+              "empty frame must decompress to 0 bytes");
+    }
+
+    /* Buffered mode with real data flushed while output is {NULL, 0, 0} */
+    {   ZSTD_inBuffer in = { data, sizeof(data), 0 };
+        ZSTD_inBuffer emptyIn = { NULL, 0, 0 };
+        ZSTD_outBuffer emptyOut = { NULL, 0, 0 };
+        ZSTD_outBuffer out = { compressed, sizeof(compressed), 0 };
+        size_t r;
+        CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_compressStream2(cctx, &emptyOut, &in, ZSTD_e_continue));
+        CHECK_Z(ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_flush));
+        r = ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_end);
+        CHECK_Z(r);
+        CHECK(r == 0, "data frame cannot finish into empty output");
+        r = ZSTD_compressStream2(cctx, &out, &emptyIn, ZSTD_e_end);
+        CHECK_Z(r);
+        CHECK(r != 0, "data frame must finish draining");
+        r = ZSTD_decompress(decoded, sizeof(decoded), compressed, out.pos);
+        CHECK_Z(r);
+        CHECK(r != sizeof(data) || memcmp(decoded, data, sizeof(data)) != 0,
+              "drained data frame must match original");
+    }
+
+    /* 2. ZSTD_c_stableInBuffer with empty NULL input and output buffers */
+    {   int mode;
+        for (mode = 0; mode < 3; ++mode) {
+            ZSTD_inBuffer emptyIn = { NULL, 0, 0 };
+            ZSTD_outBuffer emptyOut = { NULL, 0, 0 };
+            ZSTD_outBuffer out = { compressed, sizeof(compressed), 0 };
+            size_t r;
+            CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_stableInBuffer, 1));
+            if (mode == 0) {
+                CHECK_Z(ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_continue));
+            } else if (mode == 1) {
+                CHECK_Z(ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_flush));
+            }
+            r = ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_end);
+            CHECK_Z(r);
+            CHECK(r == 0, "stableIn mode %d: empty output cannot finish frame", mode);
+            r = ZSTD_compressStream2(cctx, &out, &emptyIn, ZSTD_e_end);
+            CHECK_Z(r);
+            CHECK(r != 0 || out.pos == 0, "stableIn mode %d: frame must drain", mode);
+            CHECK(ZSTD_decompress(decoded, sizeof(decoded), compressed, out.pos) != 0,
+                  "stableIn mode %d: empty frame must decompress to 0 bytes", mode);
+        }
+    }
+
+    /* Both ZSTD_c_stableInBuffer and ZSTD_c_stableOutBuffer with empty NULL input */
+    {   ZSTD_inBuffer emptyIn = { NULL, 0, 0 };
+        ZSTD_outBuffer out = { compressed, sizeof(compressed), 0 };
+        ZSTD_outBuffer emptyOut = { NULL, 0, 0 };
+        size_t r;
+        CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_stableInBuffer, 1));
+        CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_stableOutBuffer, 1));
+        r = ZSTD_compressStream2(cctx, &out, &emptyIn, ZSTD_e_end);
+        CHECK_Z(r);
+        CHECK(r != 0 || out.pos == 0, "stableIn+stableOut empty frame must complete");
+        CHECK(ZSTD_decompress(decoded, sizeof(decoded), compressed, out.pos) != 0,
+              "stableIn+stableOut empty frame must decompress to 0 bytes");
+
+        r = ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_end);
+        CHECK(ZSTD_getErrorCode(r) != ZSTD_error_dstSize_tooSmall,
+              "stableIn+stableOut with empty output must return dstSize_tooSmall");
+    }
+
+    /* 3. ZSTD_c_stableOutBuffer: flush an exact-fit first block, then end with
+     *    {NULL, 0, 0} output so ZSTD_compressEnd_public() enters ZSTD_writeEpilogue()
+     *    with dst == NULL and cSize == 0. */
+    {   size_t exactFlush;
+        {   ZSTD_inBuffer in = { data, sizeof(data), 0 };
+            ZSTD_outBuffer out = { compressed, sizeof(compressed), 0 };
+            CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_compressStream2(cctx, &out, &in, ZSTD_e_flush));
+            exactFlush = out.pos;
+            CHECK(exactFlush < ZSTD_FRAMEHEADERSIZE_MAX, "probe flush too small");
+        }
+        {   ZSTD_inBuffer in = { data, sizeof(data), 0 };
+            ZSTD_outBuffer out = { compressed, exactFlush, 0 };
+            ZSTD_inBuffer emptyIn = { NULL, 0, 0 };
+            ZSTD_outBuffer emptyOut = { NULL, 0, 0 };
+            size_t r;
+            CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+            CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_stableOutBuffer, 1));
+            r = ZSTD_compressStream2(cctx, &out, &in, ZSTD_e_flush);
+            CHECK_Z(r);
+            CHECK(r != 0 || out.pos != exactFlush, "exact-fit stableOut flush failed");
+            r = ZSTD_compressStream2(cctx, &emptyOut, &emptyIn, ZSTD_e_end);
+            CHECK(ZSTD_getErrorCode(r) != ZSTD_error_dstSize_tooSmall,
+                  "stableOut end with NULL empty output must return dstSize_tooSmall, got %s",
+                  ZSTD_getErrorName(r));
+        }
+    }
+
+    /* 4. Empty skippable frame with NULL source pointer */
+    {   size_t const skSize = ZSTD_writeSkippableFrame(skippable, sizeof(skippable), NULL, 0, 0);
+        ZSTD_inBuffer in = { skippable, skSize, 0 };
+        ZSTD_outBuffer out = { NULL, 0, 0 };
+        size_t r;
+        CHECK_Z(skSize);
+        CHECK(skSize != ZSTD_SKIPPABLEHEADERSIZE, "empty skippable frame must be 8 bytes");
+        CHECK_Z(ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters));
+        r = ZSTD_decompressStream(dctx, &out, &in);
+        CHECK_Z(r);
+        CHECK(r != 0 || in.pos != skSize, "empty skippable frame must decode cleanly");
+    }
+
+    result = 0;
+_output_error:
+    ZSTD_freeDCtx(dctx);
+    ZSTD_freeCCtx(cctx);
+    return result;
+}
+
 static int basicUnitTests(U32 seed, double compressibility, int bigTests)
 {
     size_t const CNBufferSize = COMPRESSIBLE_NOISE_LENGTH;
@@ -1291,6 +1441,10 @@ static int basicUnitTests(U32 seed, double compressibility, int bigTests)
 
     DISPLAYLEVEL(3, "test%3i : ZSTD_decompressStream() empty buffers : ", testNb++);
     CHECK(FUZ_testEmptyStreamingBuffers(seed, testNb - 1), "empty streaming buffer tests failed");
+    DISPLAYLEVEL(3, "OK \n");
+
+    DISPLAYLEVEL(3, "test%3i : ZSTD_compressStream2() empty buffers : ", testNb++);
+    CHECK(FUZ_testEmptyCompressBuffers(seed, testNb - 1), "empty compression buffer tests failed");
     DISPLAYLEVEL(3, "OK \n");
 
     /* Compression with ZSTD_c_stable{In,Out}Buffer */

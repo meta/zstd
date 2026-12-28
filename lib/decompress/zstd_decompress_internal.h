@@ -248,14 +248,6 @@ MEM_STATIC int ZSTD_DCtx_get_apxf(const struct ZSTD_DCtx_s *dctx) {
 size_t ZSTD_loadDEntropy(ZSTD_entropyDTables_t* entropy,
                    const void* const dict, size_t const dictSize);
 
-/*! ZSTD_segmentSize() :
- *  @return end - start, for two pointers into the same object.
- *  Also defines NULL - NULL == 0, which the decoder uses for "no history". */
-MEM_STATIC size_t ZSTD_segmentSize(const void* end, const void* start)
-{
-    return end == start ? 0 : (size_t)((const char*)end - (const char*)start);
-}
-
 /*! ZSTD_clipHistory() :
  *  Clip the retained history to the last window of output, once the
  *  frame has decoded a window. `outputEnd` ends the current prefix,
