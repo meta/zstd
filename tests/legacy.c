@@ -793,6 +793,48 @@ static int testLegacyRawLiteralOffsets(void)
     return 0;
 }
 
+/* The v0.1 Huffman decoder is stream driven : it stops once the bitstreams are
+ * exhausted, so it can regenerate fewer literals than the block header declares.
+ * Bit 3 of that header adds 1 << 16 to the declared size while leaving the
+ * compressed literals untouched, which used to hand back a literals buffer
+ * whose tail the decoder never wrote. */
+static int testLegacyShortHuffmanLiterals(void)
+{
+#if (ZSTD_LEGACY_SUPPORT <= 1)
+    size_t const blockSize = strlen(BLOCK);
+    /* the destination must be larger than the inflated literals size, or the
+     * frame is rejected before the literals are decoded */
+    size_t const dstCapacity = 128 * 1024;
+    char* const decoded = (char*)malloc(dstCapacity);
+    char frame[FRAME_V01_SIZE];
+    int result = 1;
+
+    if (decoded == NULL) {
+        DISPLAY("ERROR: Not enough memory!\n");
+        return 1;
+    }
+    memcpy(frame, FRAME_V01, FRAME_V01_SIZE);
+    do {
+        size_t ret = ZSTD_decompress(decoded, dstCapacity, frame, FRAME_V01_SIZE);
+        if (ret != blockSize || memcmp(decoded, BLOCK, blockSize) != 0) {
+            DISPLAY("ERROR: v0.1 frame does not decode\n");
+            break;
+        }
+        frame[7] = (char)0x08;   /* declare 1 << 16 more literals */
+        ret = ZSTD_decompress(decoded, dstCapacity, frame, FRAME_V01_SIZE);
+        if (ZSTD_getErrorCode(ret) != ZSTD_error_corruption_detected) {
+            DISPLAY("ERROR: v0.1 accepted fewer literals than declared\n");
+            break;
+        }
+        result = 0;
+    } while (0);
+    free(decoded);
+    return result;
+#else
+    return 0;
+#endif
+}
+
 #if (ZSTD_LEGACY_SUPPORT <= 5)
 /* Build a v0.4 or v0.5 frame with windowLog 11 (2 KB), and its decoded content :
  * a raw block of prefixSize bytes, then a compressed block whose only sequence
@@ -929,6 +971,7 @@ int main(void)
         if (testLegacyZeroOffsets()) break;
         if (testLegacyBlockBounds()) break;
         if (testLegacyRawLiteralOffsets()) break;
+        if (testLegacyShortHuffmanLiterals()) break;
 #if (ZSTD_LEGACY_SUPPORT <= 5)
         if (testStreamingWrap()) break;
 #endif
