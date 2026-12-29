@@ -5596,7 +5596,10 @@ static size_t ZSTD_initCDict_internal(
                     ZSTD_CCtx_params params)
 {
     DEBUGLOG(3, "ZSTD_initCDict_internal (dictContentType:%u)", (unsigned)dictContentType);
-    assert(!ZSTD_checkCParams(params.cParams));
+    /* Every caller hands in parameters that already passed the bounds checks. Keep
+     * enforcing it in release builds too: out-of-range logs would size the tables
+     * below with undefined shifts. */
+    FORWARD_IF_ERROR(ZSTD_checkCParams(params.cParams), "");
     cdict->matchState.cParams = params.cParams;
     cdict->matchState.dedicatedDictSearch = params.enableDedicatedDictSearch;
     if ((dictLoadMethod == ZSTD_dlm_byRef) || (!dictBuffer) || (!dictSize)) {
@@ -5826,15 +5829,26 @@ const ZSTD_CDict* ZSTD_initStaticCDict(
                                  ZSTD_dictContentType_e dictContentType,
                                  ZSTD_compressionParameters cParams)
 {
-    ZSTD_ParamSwitch_e const useRowMatchFinder = ZSTD_resolveRowMatchFinderMode(ZSTD_ps_auto, &cParams);
-    /* enableDedicatedDictSearch == 1 ensures matchstate is not too small in case this CDict will be used for DDS + row hash */
-    size_t const matchStateSize = ZSTD_sizeof_matchState(&cParams, useRowMatchFinder, /* enableDedicatedDictSearch */ 1, /* forCCtx */ 0);
-    size_t const neededSize = ZSTD_estimateCDictSize_internal(dictSize, matchStateSize, dictLoadMethod);
     ZSTD_CDict* cdict;
     ZSTD_CCtx_params params;
+    ZSTD_ParamSwitch_e useRowMatchFinder;
+    size_t matchStateSize, neededSize;
 
     DEBUGLOG(4, "ZSTD_initStaticCDict (dictSize==%u)", (unsigned)dictSize);
     if ((size_t)workspace & 7) return NULL;  /* 8-aligned */
+    /* @cParams is taken as given, unlike the dynamic constructors which pass it
+     * through ZSTD_adjustCParams_internal(). Apply the same cap to the logs of the
+     * fast strategies, whose tagged dictionary indices need (hashLog + 8) <= 32 and
+     * (chainLog + 8) <= 32 for the 32-bit hashes (see ZSTD_CDictIndicesAreTagged()). */
+    if (ZSTD_CDictIndicesAreTagged(&cParams)) {
+        U32 const maxShortCacheHashLog = 32 - ZSTD_SHORT_CACHE_TAG_BITS;
+        if (cParams.hashLog > maxShortCacheHashLog) cParams.hashLog = maxShortCacheHashLog;
+        if (cParams.chainLog > maxShortCacheHashLog) cParams.chainLog = maxShortCacheHashLog;
+    }
+    /* enableDedicatedDictSearch == 1 ensures matchstate is not too small in case this CDict will be used for DDS + row hash */
+    useRowMatchFinder = ZSTD_resolveRowMatchFinderMode(ZSTD_ps_auto, &cParams);
+    matchStateSize = ZSTD_sizeof_matchState(&cParams, useRowMatchFinder, /* enableDedicatedDictSearch */ 1, /* forCCtx */ 0);
+    neededSize = ZSTD_estimateCDictSize_internal(dictSize, matchStateSize, dictLoadMethod);
     if (ZSTD_isError(neededSize) || workspaceSize < neededSize) return NULL;
 
     {
@@ -7150,7 +7164,7 @@ ZSTD_compressSequences_internal(ZSTD_CCtx* cctx,
     return cSize;
 }
 
-size_t ZSTD_compressSequences(ZSTD_CCtx* cctx,
+static size_t ZSTD_compressSequences_body(ZSTD_CCtx* cctx,
                               void* dst, size_t dstCapacity,
                               const ZSTD_Sequence* inSeqs, size_t inSeqsSize,
                               const void* src, size_t srcSize)
@@ -7197,6 +7211,22 @@ size_t ZSTD_compressSequences(ZSTD_CCtx* cctx,
     }
 
     DEBUGLOG(4, "Final compressed size: %zu", cSize);
+    return cSize;
+}
+
+/* One-shot, like ZSTD_compress2(): it starts by resetting the streaming session,
+ * and leaves the session clean, so a new frame can be streamed afterwards. */
+size_t ZSTD_compressSequences(ZSTD_CCtx* cctx,
+                              void* dst, size_t dstCapacity,
+                              const ZSTD_Sequence* inSeqs, size_t inSeqsSize,
+                              const void* src, size_t srcSize)
+{
+    size_t cSize;
+    FORWARD_IF_ERROR(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), "");
+    cSize = ZSTD_compressSequences_body(cctx, dst, dstCapacity, inSeqs, inSeqsSize, src, srcSize);
+    /* ZSTD_CCtx_init_compressStream2() set up a streaming session (pledged size,
+     * streamStage, buffers). Discard it on success and on error alike. */
+    FORWARD_IF_ERROR(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), "");
     return cSize;
 }
 
@@ -8176,8 +8206,8 @@ ZSTD_compressSequencesAndLiterals_internal(ZSTD_CCtx* cctx,
     return cSize;
 }
 
-size_t
-ZSTD_compressSequencesAndLiterals(ZSTD_CCtx* cctx,
+static size_t
+ZSTD_compressSequencesAndLiterals_body(ZSTD_CCtx* cctx,
                     void* dst, size_t dstCapacity,
                     const ZSTD_Sequence* inSeqs, size_t inSeqsSize,
                     const void* literals, size_t litSize, size_t litCapacity,
@@ -8226,6 +8256,23 @@ ZSTD_compressSequencesAndLiterals(ZSTD_CCtx* cctx,
     }
 
     DEBUGLOG(4, "Final compressed size: %zu", cSize);
+    return cSize;
+}
+
+size_t
+ZSTD_compressSequencesAndLiterals(ZSTD_CCtx* cctx,
+                    void* dst, size_t dstCapacity,
+                    const ZSTD_Sequence* inSeqs, size_t inSeqsSize,
+                    const void* literals, size_t litSize, size_t litCapacity,
+                    size_t decompressedSize)
+{
+    size_t cSize;
+    /* One-shot, like ZSTD_compressSequences(): reset the streaming session first,
+     * and leave it clean for the next frame. */
+    FORWARD_IF_ERROR(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), "");
+    cSize = ZSTD_compressSequencesAndLiterals_body(cctx, dst, dstCapacity, inSeqs, inSeqsSize,
+                                                   literals, litSize, litCapacity, decompressedSize);
+    FORWARD_IF_ERROR(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only), "");
     return cSize;
 }
 
