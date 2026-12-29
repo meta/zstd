@@ -807,7 +807,7 @@ static int init_cLevel(void) {
 
         if ((*ptr>='0') && (*ptr<='9')) {
             unsigned absLevel;
-            if (readU32FromCharChecked(&ptr, &absLevel)) {
+            if (readU32FromCharChecked(&ptr, &absLevel) || absLevel > (unsigned)INT_MAX) {
                 DISPLAYLEVEL(2, "Ignore environment variable setting %s=%s: numeric value too large \n", ENV_CLEVEL, env);
                 return ZSTDCLI_CLEVEL_DEFAULT;
             } else if (*ptr == 0) {
@@ -1243,7 +1243,8 @@ int main(int argCount, const char* argv[])
 #ifndef ZSTD_NOCOMPRESS
                 /* compression Level */
                 if ((*argument>='0') && (*argument<='9')) {
-                    dictCLevel = cLevel = (int)readU32FromChar(&argument);
+                    U32 const level = readU32FromChar(&argument);
+                    dictCLevel = cLevel = (level > (U32)INT_MAX) ? INT_MAX : (int)level;
                     continue;
                 }
 #endif
@@ -1318,7 +1319,10 @@ int main(int argCount, const char* argv[])
                 case 'e':
                     /* compression Level */
                     argument++;
-                    cLevelLast = (int)readU32FromChar(&argument);
+                    {
+                        U32 const level = readU32FromChar(&argument);
+                        cLevelLast = (level > (U32)INT_MAX) ? INT_MAX : (int)level;
+                    }
                     break;
 
                     /* Modify Nb Iterations (benchmark only) */
