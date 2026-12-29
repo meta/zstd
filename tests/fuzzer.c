@@ -7305,6 +7305,62 @@ static int basicUnitTests(U32 const seed, double compressibility)
         }   }
         DISPLAYLEVEL(3, "OK (%u bytes : %.2f%%)\n", (unsigned)cSize, (double)cSize/CNBuffSize*100);
 
+        DISPLAYLEVEL(3, "test%3i : static CDict with the fast strategy caps logs to the tagged-index limit : ", testNb++);
+        {   /* ZSTD_initStaticCDict() takes cParams as given. hashLog and chainLog up to their bounds
+             * are legal values, but the fast strategies tag the dictionary indices with
+             * ZSTD_SHORT_CACHE_TAG_BITS extra hash bits, so (log + 8) must stay within the 32-bit
+             * hashes. Before the fix the dictionary fill shifted by 32 or more: an assert in debug
+             * builds, undefined behaviour otherwise, and the same again in the dictMatchState lookups.
+             * The dynamic constructors already cap the logs in ZSTD_adjustCParams_internal(). */
+            ZSTD_compressionParameters cParams = ZSTD_getCParams(1 /* ZSTD_fast */, ZSTD_CONTENTSIZE_UNKNOWN, dictSize);
+            unsigned const maxHashLog = (unsigned)ZSTD_cParam_getBounds(ZSTD_c_hashLog).upperBound;
+            unsigned const maxChainLog = (unsigned)ZSTD_cParam_getBounds(ZSTD_c_chainLog).upperBound;
+            unsigned const taggedLimit = 32 - 8;   /* ZSTD_SHORT_CACHE_TAG_BITS */
+            cParams.hashLog = maxHashLog < 25 ? maxHashLog : 25;   /* 128 MB table at most */
+            cParams.chainLog = maxChainLog < 25 ? maxChainLog : 25;
+            cParams.strategy = ZSTD_fast;
+            cParams.minMatch = 4;
+            if (cParams.hashLog + 8 > taggedLimit || cParams.chainLog + 8 > taggedLimit) {
+                /* Sized with the uncapped logs, as a caller of ZSTD_estimateCDictSize_advanced() would */
+                size_t const cdictSize = ZSTD_estimateCDictSize_advanced(dictSize, cParams, ZSTD_dlm_byCopy);
+                void* const cdictBuffer = malloc(cdictSize);
+                CHECK(cdictBuffer != NULL);
+                {   const ZSTD_CDict* const cdict = ZSTD_initStaticCDict(cdictBuffer, cdictSize,
+                                                dictBuffer, dictSize, ZSTD_dlm_byCopy, ZSTD_dct_auto, cParams);
+                    CHECK(cdict != NULL);
+                    /* Exercises the dictionary fill (tagged indices) and the dictMatchState lookups */
+                    cSize = ZSTD_compress_usingCDict(cctx, compressedBuffer, compressedBufferSize,
+                                                     CNBuffer, MIN(10 KB, CNBuffSize), cdict);
+                    CHECK_Z(cSize);
+                }
+                /* A workspace sized for the capped logs must be enough too */
+                {   ZSTD_compressionParameters capped = cParams;
+                    size_t cdictSize2;
+                    void* cdictBuffer2;
+                    capped.hashLog = taggedLimit;
+                    capped.chainLog = taggedLimit;
+                    cdictSize2 = ZSTD_estimateCDictSize_advanced(dictSize, capped, ZSTD_dlm_byCopy);
+                    cdictBuffer2 = malloc(cdictSize2);
+                    CHECK(cdictBuffer2 != NULL);
+                    CHECK(ZSTD_initStaticCDict(cdictBuffer2, cdictSize2, dictBuffer, dictSize,
+                                               ZSTD_dlm_byCopy, ZSTD_dct_auto, cParams) != NULL);
+                    free(cdictBuffer2);
+                }
+                free(cdictBuffer);
+            }
+            /* Out-of-range parameters are rejected instead of trusted (searchLog, which the cap above doesn't touch) */
+            {   ZSTD_compressionParameters const bad = { cParams.windowLog, cParams.chainLog, cParams.hashLog,
+                        (unsigned)ZSTD_cParam_getBounds(ZSTD_c_searchLog).upperBound + 1, cParams.minMatch, cParams.targetLength, ZSTD_fast };
+                size_t const cdictSize = ZSTD_estimateCDictSize_advanced(dictSize, cParams, ZSTD_dlm_byCopy);
+                void* const cdictBuffer = malloc(cdictSize);
+                CHECK(cdictBuffer != NULL);
+                CHECK(ZSTD_initStaticCDict(cdictBuffer, cdictSize, dictBuffer, dictSize,
+                                           ZSTD_dlm_byCopy, ZSTD_dct_auto, bad) == NULL);
+                free(cdictBuffer);
+            }
+        }
+        DISPLAYLEVEL(3, "OK \n");
+
         DISPLAYLEVEL(3, "test%3i : ZSTD_compress_usingCDict_advanced, no contentSize, no dictID : ", testNb++);
         {   ZSTD_frameParameters const fParams = { 0 /* frameSize */, 1 /* checksum */, 1 /* noDictID*/ };
             ZSTD_compressionParameters const cParams = ZSTD_getCParams(1, CNBuffSize, dictSize);
