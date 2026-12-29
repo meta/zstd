@@ -57,6 +57,8 @@ cmp file.zst file-0.zst || die "Level 0 is not the default level"
 # Test level clamping
 zstd -99 file -o file-99.zst -q
 cmp file-19.zst file-99.zst || die "Level 99 is clamped to 19"
+zstd -3000000000 file -o file-3g.zst -q
+cmp file-19.zst file-3g.zst || die "Level 3000000000 is clamped to 19"
 zstd --fast=200000 file -c | zstd -t
 
 zstd -5000000000 -f file       && die "Level too large, must fail" ||:
@@ -81,6 +83,10 @@ ZSTD_CLEVEL=a zstd -f file -o file-env.zst -q      ; cmp file.zst file-env.zst
 ZSTD_CLEVEL=-a zstd -f file -o file-env.zst -q     ; cmp file.zst file-env.zst
 ZSTD_CLEVEL=+a zstd -f file -o file-env.zst -q     ; cmp file.zst file-env.zst
 ZSTD_CLEVEL=3a7 zstd -f file -o file-env.zst -q    ; cmp file.zst file-env.zst
+ZSTD_CLEVEL=2147483648 zstd -f file -o file-env.zst -q ; cmp file.zst file-env.zst
+ZSTD_CLEVEL=-2147483648 zstd -f file -o file-env.zst -q ; cmp file.zst file-env.zst
+ZSTD_CLEVEL=3000000000 zstd -f file -o file-env.zst -q ; cmp file.zst file-env.zst
+ZSTD_CLEVEL=-3000000000 zstd -f file -o file-env.zst -q ; cmp file.zst file-env.zst
 ZSTD_CLEVEL=5000000000 zstd -f file -o file-env.zst -q ; cmp file.zst file-env.zst
 
 # Test environment clevel is overridden by command line
