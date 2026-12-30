@@ -25,8 +25,8 @@ reused on it (see "The axiom gate" below).
 
 | Path | Contents |
 | --- | --- |
-| `spec/Zstd/*.lean` | the decoder: Basic, Bits, Fse, Huffman, Literals, Sequences, Execution, Block, Dictionary, Xxhash64, Frame, Decode |
-| `spec/Zstd/Proofs/` | proof implementation detail (Monotonicity, Impossible) |
+| `spec/Zstd/*.lean` | the decoder: Basic, History, Bits, Fse, Huffman, Literals, Sequences, Execution, Block, Dictionary, Xxhash64, Frame, Decode |
+| `spec/Zstd/Proofs/` | proof implementation detail (History, Monotonicity, Impossible) |
 | `spec/Theorems.lean` | the human-reviewed theorem statements — the contract |
 | `spec/Tests/*.lean` | example-based unit tests, one file per spec module (`Fse` ↔ `FseTest`, etc.) |
 | `spec/ZstdDecoder.lean` | file-to-file decoder executable for testing (`ZstdDecoder input.zst output.bin [dict] [--loose]`) |

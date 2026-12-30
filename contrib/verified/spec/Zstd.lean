@@ -1,4 +1,5 @@
 import Zstd.Basic
+import Zstd.History
 import Zstd.Bits
 import Zstd.Fse
 import Zstd.Huffman

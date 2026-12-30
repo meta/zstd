@@ -13,6 +13,7 @@ clarification where it differs from RFC 8878.
 -/
 
 import Zstd.Basic
+import Zstd.History
 import Zstd.Sequences
 
 namespace Zstd.Execution
@@ -66,85 +67,48 @@ def resolveOffset (reps : Reps) (literalLength offsetValue : Nat) :
     let offset := reps.repeatOffset1 - 1
     return (offset, { repeatOffset1 := offset, repeatOffset2 := reps.repeatOffset1, repeatOffset3 := reps.repeatOffset2 })
 
-/-- Check one resolved offset against the external history
-before the prefix. The history is converted to the sized,
-tagged `OffsetContext` here, so the `offsetAllowed` policy
-still only sees sizes.
-
-Offsets into decoded data must not exceed `Window_Size`
-(RFC 8878 §3.1.1.4 says smaller than `Window_Size`; equality
-is upstream v0.4.8 entry 0.4.6). Dictionary content is addressable while
-fewer than `Window_Size` bytes have been decoded in the frame;
-once that point is reached the dictionary is dropped
-(RFC 8878 §5, as clarified by upstream v0.4.8 entry
-0.4.6).
-
-The dictionary rule is the `prefixSize < windowSize` branch
-below: while the dictionary is still active — its last byte
-still within the window, i.e. fewer than `windowSize` bytes of
-prefix — a match into it is allowed by the spec without
-consulting the policy. Once the prefix reaches `windowSize`,
-the spec drops the dictionary; whether matches into it are
-allowed anyway is left to the `offsetAllowed` policy, which
-sees the dictionary still tagged as `dictionary` (along with
-`blockStartSize`, so it can make the decision at block
-granularity, as the optimized decoder does). Round-buffer
-history gets no exemption at any point.
-
-Anything beyond that is not in RFC 8878: it is the
-`offsetAllowed` policy band (a deliberate divergence from
-RFC 8878), decided per offset by the decoder configuration,
-and bounded by the addressable history
-(`prefixSize + external.size`). -/
-def checkOffset (cfg : DecoderConfig) (externalHistory : ExternalHistory)
-    (offset windowSize prefixSize blockStartSize : Nat) :
+/-- Check one resolved offset. `retainedSize` and
+`decodedSize` include what the block has produced up to the
+match, this sequence's literals included. Zero fails first,
+since an offset counts back from the current end. An offset
+past `retainedSize` fails in both modes. Strict mode also rejects
+an offset past `Window_Size` once at least a window of bytes
+precede the match (RFC 8878 §3.1.1.4, §5; upstream v0.4.8
+entry 0.4.6); below a window such an offset can only reach
+the dictionary. Non-strict mode makes no window test, as in
+the C executor. -/
+def checkOffset (cfg : DecoderConfig)
+    (offset windowSize retainedSize decodedSize : Nat) :
     DecodeResult Unit := do
-  let external := externalHistory.externalSize
-  let totalHistory := prefixSize + external.size
-  if offset <= windowSize then
-    -- Within the window: only the history bounds it.
-    if offset > totalHistory then
-      throw .offsetTooLarge
-    return
-  if offset > totalHistory then
+  if offset == 0 then
+    throw .offsetZero
+  if retainedSize < offset then
     throw .offsetTooLarge
-  -- Beyond the window: the dictionary rule, while the
-  -- dictionary is still active. The offset must actually reach
-  -- back into the dictionary (past the prefix).
-  if prefixSize < windowSize && prefixSize < offset &&
-      offset <= prefixSize + external.dictSize then
-    return
-  if !cfg.offsetAllowed
-      { offset, windowSize, prefixSize, blockStartSize, external } then
+  if cfg.strict && windowSize < offset &&
+      windowSize <= decodedSize then
     throw .offsetBeyondWindow
 
-/-- Execute all sequences of one block, then append any literals
-left over after the last sequence.
+/-- One match-byte lookup: `offset` back from the current end,
+which is the block's own output first and the retained history
+before it. An overlapping match therefore repeats bytes it has
+just written. -/
+@[inline] def matchByte? (history : History)
+    (output : Array UInt8) (offset : Nat) : Option UInt8 :=
+  if offset ≤ output.size then
+    output[output.size - offset]?
+  else
+    history.byteFromEnd? (offset - output.size)
 
-* `prefixHistory` is the frame output before this block.
-* `externalHistory` is the history before that `prefixHistory`: dictionary
-  content (addressable only while fewer than `windowSize`
-  bytes have been decoded in this frame, per upstream v0.4.8
-  entry 0.4.6; RFC 8878 §5 says up to `Window_Size`, and
-  past that only as the `offsetAllowed` policy decides), or
-  round-buffer history (older decoded output, at whatever length
-  the caller holds — bounds on it are enforced per offset, not
-  by truncating it here).
-* `blockMax` is the block's `Block_Maximum_Size`: the output is
-  checked against it as it grows (per sequence, before copying
-  literals or a match), so a block cannot grow its output far
-  past the maximum before being rejected.
-* Returns the block's output bytes and the updated repeat history.
--/
-def executeSequences (cfg : DecoderConfig) (windowSize : Nat)
-    (blockMax : Nat)
-    (externalHistory : ExternalHistory) (prefixHistory : ByteArray)
+/-- Execute all sequences of one block against `history`
+(see `History.forBlock`), then append any literals left over
+after the last sequence. `limit` bounds the block's output as
+it grows. Returns the output and the updated repeat offsets. -/
+def executeSequences (cfg : DecoderConfig) (windowSize limit : Nat)
+    (history : History)
     (literals : ByteArray) (seqs : Array Sequences.Sequence)
     (reps : Reps) : DecodeResult (Array UInt8 × Reps) := do
   -- The per-sequence steps are inlined: passing the growing
   -- output through a helper per sequence is prohibitively slow.
-  let externalData := externalHistory.bytes.data
-  let prefixData := prefixHistory.data
   let mut output : Array UInt8 := #[]
   let mut litPos := 0
   let mut reps := reps
@@ -152,7 +116,7 @@ def executeSequences (cfg : DecoderConfig) (windowSize : Nat)
     -- Step 1: copy this sequence's literals.
     if litPos + seq.literalLength > literals.size then
       throw .literalsOverrun
-    if output.size + seq.literalLength > blockMax then
+    if output.size + seq.literalLength > limit then
       throw .decompressedBlockTooLarge
     output := output ++
       (literals.extract litPos (litPos + seq.literalLength)).data
@@ -161,29 +125,23 @@ def executeSequences (cfg : DecoderConfig) (windowSize : Nat)
     let (offset, reps') ←
       resolveOffset reps seq.literalLength seq.offsetValue
     reps := reps'
-    if offset == 0 then
-      throw .offsetZero
-    -- Step 3: check the offset against the history.
-    checkOffset cfg externalHistory offset windowSize
-      (prefixHistory.size + output.size) prefixHistory.size
-    -- Step 4: copy the match byte by byte; each byte
-    -- is `offset` back from the current end, so an overlapping
+    -- Step 3: check the offset. Retained size and decoded size
+    -- both count this block's literals, which are already in
+    -- `output`.
+    checkOffset cfg offset windowSize
+      (history.size + output.size)
+      (history.decodedSize + output.size)
+    -- Step 4: copy the match byte by byte; each byte is
+    -- `offset` back from the current end, so an overlapping
     -- match repeats bytes it has just written.
-    if output.size + seq.matchLength > blockMax then
+    if output.size + seq.matchLength > limit then
       throw .decompressedBlockTooLarge
     for _ in [0:seq.matchLength] do
-      let byteOpt :=
-        if offset <= output.size then
-          output[output.size - offset]?
-        else if offset <= output.size + prefixData.size then
-          prefixData[prefixData.size - (offset - output.size)]?
-        else
-          externalData[externalData.size -
-            (offset - output.size - prefixData.size)]?
+      let byteOpt := matchByte? history output offset
       let some byte := byteOpt | throw .impossible
       output := output.push byte
   -- Any literals after the last sequence are appended (§3.1.1.3.2).
-  if output.size + (literals.size - litPos) > blockMax then
+  if output.size + (literals.size - litPos) > limit then
     throw .decompressedBlockTooLarge
   output := output ++ (literals.extract litPos literals.size).data
   return (output, reps)
