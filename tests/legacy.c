@@ -23,6 +23,7 @@
 #define ZSTD_STATIC_LINKING_ONLY /* ZSTD_decompressBound */
 #include "zstd.h"
 #include "zstd_errors.h"
+#include "xxhash.h"              /* XXH64 */
 
 /* Same normalization as lib/legacy/zstd_legacy.h :
  * no legacy support means only the current format can be decoded */
@@ -793,6 +794,89 @@ static int testLegacyRawLiteralOffsets(void)
     return 0;
 }
 
+#if (ZSTD_LEGACY_SUPPORT <= 7)
+/* v0.7 is the only legacy format carrying a frame content checksum: 22 bits of
+ * the XXH64 of the decoded content, stored in the end-of-frame block header.
+ * Build a frame holding one raw block, with that checksum right or wrong. */
+static size_t buildLegacyChecksumFrame(unsigned char* dst, const char* content,
+                                       size_t contentSize, unsigned corrupt)
+{
+    size_t pos = 0;
+    unsigned check32;
+    dst[pos++] = 0x27; dst[pos++] = 0xB5; dst[pos++] = 0x2F; dst[pos++] = 0xFD;
+    dst[pos++] = 0x04;  /* checksum, no dictID, no content size */
+    dst[pos++] = 0x38;  /* windowLog 17 */
+    dst[pos++] = (unsigned char)(0x40 | ((contentSize >> 16) & 7));  /* raw block */
+    dst[pos++] = (unsigned char)(contentSize >> 8);
+    dst[pos++] = (unsigned char)contentSize;
+    memcpy(dst + pos, content, contentSize);
+    pos += contentSize;
+    check32 = (unsigned)((XXH64(content, contentSize, 0) >> 11) & ((1U << 22) - 1));
+    if (corrupt) check32 ^= 1;
+    dst[pos++] = (unsigned char)(0xC0 | ((check32 >> 16) & 0x3F));  /* end of frame */
+    dst[pos++] = (unsigned char)(check32 >> 8);
+    dst[pos++] = (unsigned char)check32;
+    return pos;
+}
+
+/* Decode one frame with the streaming API, feeding it all of @src.
+ * @return : nb of bytes produced, or an error code, as ZSTD_decompress() does. */
+static size_t decompressStreamFrame(ZSTD_DStream* stream,
+                                    void* dst, size_t dstCapacity,
+                                    const void* src, size_t srcSize)
+{
+    ZSTD_outBuffer output;
+    ZSTD_inBuffer input;
+    size_t ret;
+    output.dst = dst; output.size = dstCapacity; output.pos = 0;
+    input.src = src; input.size = srcSize; input.pos = 0;
+    ret = ZSTD_initDStream(stream);
+    while (!ZSTD_isError(ret) && ret != 0 && input.pos < input.size)
+        ret = ZSTD_decompressStream(stream, &output, &input);
+    if (ZSTD_isError(ret)) return ret;
+    if (ret != 0) return (size_t)-(int)ZSTD_error_srcSize_wrong;  /* frame incomplete */
+    return output.pos;
+}
+
+static int testLegacyV07Checksum(void)
+{
+    static const char content[] = "0123456789abcdef";
+    size_t const contentSize = sizeof(content) - 1;
+    unsigned char frame[64];
+    char decoded[64];
+    ZSTD_DStream* const stream = ZSTD_createDStream();
+    unsigned corrupt;
+    int failed = 1;
+
+    if (stream == NULL) {
+        DISPLAY("ERROR: Could not create dstream\n");
+        return 1;
+    }
+    for (corrupt = 0; corrupt <= 1; ++corrupt) {
+        size_t const frameSize = buildLegacyChecksumFrame(frame, content, contentSize, corrupt);
+        size_t const oneShot = ZSTD_decompress(decoded, sizeof(decoded), frame, frameSize);
+        size_t const streamed = decompressStreamFrame(stream, decoded, sizeof(decoded),
+                                                      frame, frameSize);
+        if (corrupt) {
+            if (ZSTD_getErrorCode(oneShot) != ZSTD_error_checksum_wrong
+             || ZSTD_getErrorCode(streamed) != ZSTD_error_checksum_wrong) {
+                DISPLAY("ERROR: v0.7 wrong frame checksum accepted (one-shot %s, streaming %s)\n",
+                        ZSTD_getErrorName(oneShot), ZSTD_getErrorName(streamed));
+                goto cleanup;
+            }
+        } else if (oneShot != contentSize || streamed != contentSize
+                || memcmp(decoded, content, contentSize) != 0) {
+            DISPLAY("ERROR: v0.7 correct frame checksum rejected\n");
+            goto cleanup;
+        }
+    }
+    failed = 0;
+cleanup:
+    ZSTD_freeDStream(stream);
+    return failed;
+}
+#endif
+
 #if (ZSTD_LEGACY_SUPPORT <= 5)
 /* Build a v0.4 or v0.5 frame with windowLog 11 (2 KB), and its decoded content :
  * a raw block of prefixSize bytes, then a compressed block whose only sequence
@@ -929,6 +1013,9 @@ int main(void)
         if (testLegacyZeroOffsets()) break;
         if (testLegacyBlockBounds()) break;
         if (testLegacyRawLiteralOffsets()) break;
+#if (ZSTD_LEGACY_SUPPORT <= 7)
+        if (testLegacyV07Checksum()) break;
+#endif
 #if (ZSTD_LEGACY_SUPPORT <= 5)
         if (testStreamingWrap()) break;
 #endif
