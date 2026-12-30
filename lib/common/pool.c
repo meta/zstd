@@ -116,11 +116,18 @@ POOL_ctx* POOL_create_advanced(size_t numThreads, size_t queueSize,
                                ZSTD_customMem customMem)
 {
     POOL_ctx* ctx;
-    /* Check parameters */
+    /* Check parameters: reject counts whose byte size would wrap size_t,
+     * otherwise the allocation succeeds undersized and thread creation /
+     * queue access writes past it. */
     if (!numThreads) { return NULL; }
+    if (numThreads > (size_t)-1 / sizeof(ZSTD_pthread_t)) { return NULL; }
+    if (queueSize >= (size_t)-1 / sizeof(POOL_job)) { return NULL; }
     /* Allocate the context and zero initialize */
     ctx = (POOL_ctx*)ZSTD_customCalloc(sizeof(POOL_ctx), customMem);
     if (!ctx) { return NULL; }
+    /* Record the allocator before any error path can call POOL_free(),
+     * so custom-allocated memory is never released with stdlib free(). */
+    ctx->customMem = customMem;
     /* Initialize the job queue.
      * It needs one extra space since one space is wasted to differentiate
      * empty and full queues.
@@ -143,7 +150,6 @@ POOL_ctx* POOL_create_advanced(size_t numThreads, size_t queueSize,
     ctx->threads = (ZSTD_pthread_t*)ZSTD_customCalloc(numThreads * sizeof(ZSTD_pthread_t), customMem);
     ctx->threadCapacity = 0;
     ctx->threadLimit = numThreads;
-    ctx->customMem = customMem;
     /* Check for errors */
     if (!ctx->threads || !ctx->queue) { POOL_free(ctx); return NULL; }
     /* Initialize the threads */
@@ -218,6 +224,7 @@ static int POOL_resize_internal(POOL_ctx* ctx, size_t numThreads)
         return 0;
     }
     /* numThreads > threadCapacity */
+    if (numThreads > (size_t)-1 / sizeof(ZSTD_pthread_t)) return 1;
     ctx->threadLimit = numThreads;
     {   ZSTD_pthread_t* const threadPool = (ZSTD_pthread_t*)ZSTD_customCalloc(numThreads * sizeof(ZSTD_pthread_t), ctx->customMem);
         if (!threadPool) return 1;
