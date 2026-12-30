@@ -3785,6 +3785,13 @@ static size_t ZSTDv07_decompressFrame(ZSTDv07_DCtx* dctx,
         case bt_end :
             /* end of frame */
             if (remainingSize) return ERROR(srcSize_wrong);
+            if (dctx->fParams.checksumFlag) {
+                U64 const h64 = XXH64_digest(&dctx->xxhState);
+                U32 const h32 = (U32)(h64>>11) & ((1<<22)-1);
+                const BYTE* const blockHeader = ip - ZSTDv07_blockHeaderSize;
+                U32 const check32 = blockHeader[2] + (blockHeader[1] << 8) + ((blockHeader[0] & 0x3F) << 16);
+                if (check32 != h32) return ERROR(checksum_wrong);
+            }
             decodedSize = 0;
             break;
         default:
