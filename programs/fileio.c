@@ -2947,7 +2947,9 @@ FIO_decompressZstdFrame(FIO_ctx_t* const fCtx, dRess_t* ress,
         {   size_t const toDecode = MIN(readSizeHint, ZSTD_DStreamInSize());  /* support large skippable frames */
             if (ress->readCtx->srcBufferLoaded < toDecode) {
                 size_t const readSize = AIO_ReadPool_fillBuffer(ress->readCtx, toDecode);
-                if (readSize==0) {
+                /* A full output buffer means the decoder may still hold data :
+                 * flush all of it before reporting that the input is truncated */
+                if (readSize==0 && outBuff.pos < outBuff.size) {
                     DISPLAYLEVEL(1, "%s : Read error (39) : premature end \n",
                                  srcFileName);
                     AIO_WritePool_releaseIoJob(writeJob);
