@@ -608,93 +608,44 @@ theorem Execution.resolveOffset_ne (reps : Execution.Reps)
             · simp only [hc]
               exact pure_ne_impossible _
 
-/-- Dictionary bytes never exceed the total external size. -/
-theorem externalSize_dictSize_le (external : ExternalSize) :
-    external.dictSize <= external.size := by
-  cases external with
-  | dictionary size => exact Nat.le_refl _
-  | window size => exact Nat.zero_le _
-
-/-- The external size of a history never exceeds the number of
-history bytes. -/
-theorem externalSize_size_le (externalHistory : ExternalHistory) :
-    externalHistory.externalSize.size <=
-      externalHistory.bytes.size := by
-  cases externalHistory with
-  | dictionary content =>
-    simp [ExternalHistory.externalSize, ExternalHistory.bytes,
-      ExternalSize.size]
-  | window bytes =>
-    simp [ExternalHistory.externalSize, ExternalHistory.bytes,
-      ExternalSize.size]
-
 theorem Execution.checkOffset_ne (cfg : DecoderConfig)
-    (externalHistory : ExternalHistory)
-    (offset windowSize prefixSize blockStartSize : Nat) :
-    Execution.checkOffset cfg externalHistory offset windowSize
-        prefixSize blockStartSize ≠
-      .error .impossible := by
+    (offset windowSize retainedSize decodedSize : Nat) :
+    Execution.checkOffset cfg offset windowSize
+        retainedSize decodedSize ≠ .error .impossible := by
   unfold Execution.checkOffset
-  by_cases hw : offset <= windowSize
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [hw, hh, ite_true, Bind.bind]
+  by_cases h0 : offset = 0
+  · simp only [h0, Bind.bind]
+    exact error_ne_impossible (by decide)
+  have h0' : (offset == 0) = false := by simp [h0]
+  by_cases h1 : retainedSize < offset
+  · simp [h0', h1, Bind.bind, Except.bind]
+    exact error_ne_impossible (by decide)
+  · by_cases h2 : (cfg.strict && windowSize < offset &&
+        windowSize <= decodedSize) = true
+    · simp [h0', h1, h2, Bind.bind, Except.bind]
       exact error_ne_impossible (by decide)
-    · simp only [hw, hh, ite_true, ite_false]
+    · simp [h0', h1, h2, Bind.bind, Except.bind]
       exact pure_ne_impossible _
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [hw, hh, ite_false, ite_true, Bind.bind]
-      exact error_ne_impossible (by decide)
-    · by_cases hd : prefixSize < windowSize && prefixSize < offset &&
-          offset <= prefixSize + externalHistory.externalSize.dictSize
-      · simp only [hw, hh, hd, ite_false, ite_true]
-        exact pure_ne_impossible _
-      · by_cases ha : (!cfg.offsetAllowed
-            { offset, windowSize, prefixSize, blockStartSize,
-              external := externalHistory.externalSize }) = true
-        · simp only [hw, hh, hd, ha, ite_false, ite_true, Bind.bind]
-          exact error_ne_impossible (by decide)
-        · simp only [hw, hh, hd, ha, ite_false, Bind.bind]
-          exact pure_ne_impossible _
 
-/-- A successful offset check bounds the offset by the prefix
-plus the history bytes (the external size used in the check
-never exceeds that, by `externalSize_size_le`). -/
+/-- A successful offset check bounds the offset by the retained
+history, in both modes. -/
 theorem Execution.checkOffset_ok_le {cfg : DecoderConfig}
-    {externalHistory : ExternalHistory}
-    {offset windowSize prefixSize blockStartSize : Nat}
-    (h : Execution.checkOffset cfg externalHistory offset windowSize
-      prefixSize blockStartSize = .ok ()) :
-    offset <= prefixSize + externalHistory.bytes.size := by
-  have hdle := externalSize_dictSize_le externalHistory.externalSize
-  have hsize := externalSize_size_le externalHistory
-  by_cases hw : offset <= windowSize
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [Execution.checkOffset, hw, hh] at h
-      cases h
-    · omega
-  · by_cases hh : offset >
-        prefixSize + externalHistory.externalSize.size
-    · simp only [Execution.checkOffset, hw, hh] at h
-      cases h
-    · by_cases hd : prefixSize < windowSize && prefixSize < offset &&
-          offset <= prefixSize + externalHistory.externalSize.dictSize
-      · simp only [Bool.and_eq_true, decide_eq_true_eq] at hd
-        omega
-      · omega
+    {offset windowSize retainedSize decodedSize : Nat}
+    (h : Execution.checkOffset cfg offset windowSize
+      retainedSize decodedSize = .ok ()) :
+    offset ≤ retainedSize :=
+  (Execution.checkOffset_ok_iff.mp h).2.1
 
 /-- Literal byte at `litPos + i` is present when the sequence's
 literals fit in the literals section. -/
 theorem Monotonicity.execStep_ne {cfg : DecoderConfig}
-    {windowSize blockMax : Nat} {externalHistory : ExternalHistory}
-    {prefixHistory literals : ByteArray}
+    {windowSize blockMax : Nat} {history : History}
+    {literals : ByteArray}
     {seq : Sequences.Sequence}
     {st : Array UInt8 × Nat × Execution.Reps}
     (hst : st.2.1 ≤ literals.size) :
-    Monotonicity.execStep cfg windowSize blockMax externalHistory
-        prefixHistory literals seq st ≠ .error .impossible := by
+    Monotonicity.execStep cfg windowSize blockMax history
+        literals seq st ≠ .error .impossible := by
   intro h
   obtain ⟨output, litPos, reps⟩ := st
   simp only [Monotonicity.execStep] at h
@@ -710,99 +661,39 @@ theorem Monotonicity.execStep_ne {cfg : DecoderConfig}
     · exact Execution.resolveOffset_ne reps seq.literalLength
         seq.offsetValue hsub
     · obtain ⟨offset, reps'⟩ := p
-      by_cases hoff : offset = 0
-      · subst hoff
-        simp [throw_eq_error, Bind.bind, Except.bind] at h
-      · rw [ite_eq_right (by
-          have hoffb : (offset == 0) = false := by simp [hoff]
-          simp [hoffb] : ¬ ((offset == 0) = true))] at h
-        rcases bind_error_impossible_cases h with hsub |
+      rcases bind_error_impossible_cases h with hsub |
           ⟨u, hcheck, h⟩
-        · exact (Execution.checkOffset_ne _ _ _ _ _ _) hsub
-        · -- The match loop: the checked offset always finds a byte.
-          have hpos : 0 < offset := Nat.pos_of_ne_zero hoff
+      · exact (Execution.checkOffset_ne _ _ _ _ _) hsub
+      · -- The match loop: the checked offset always finds a byte.
+          have hpos : 0 < offset := Nat.pos_of_ne_zero
+            (Execution.checkOffset_ok_iff.mp hcheck).1
           have hle := Execution.checkOffset_ok_le hcheck
-          have hbound : offset ≤ externalHistory.bytes.size +
-              prefixHistory.size + (output ++ (literals.extract litPos (litPos + seq.literalLength)).data).size := by
-            have hsize := externalSize_size_le externalHistory
-            omega
+          have hbound : offset ≤ history.size +
+              (output ++ (literals.extract litPos (litPos + seq.literalLength)).data).size := hle
           have hne : (forIn [:seq.matchLength] (output ++ (literals.extract litPos (litPos + seq.literalLength)).data)
-              (fun _ cur => match
-                (if offset ≤ cur.size then cur[cur.size - offset]?
-                else if offset ≤ cur.size + prefixHistory.size then
-                  prefixHistory.data[prefixHistory.size -
-                    (offset - cur.size)]?
-                else externalHistory.bytes.data[
-                  externalHistory.bytes.size -
-                    (offset - cur.size - prefixHistory.size)]?) with
+              (fun _ cur => match Execution.matchByte? history cur offset with
                 | some byte => pure (ForInStep.yield (cur.push byte))
                 | _ => (throw DecodeError.impossible :
                     DecodeResult (ForInStep (Array UInt8))))) ≠
                 .error .impossible := by
             rw [Std.Legacy.Range.forIn_eq_forIn_range']
             obtain ⟨hne, -⟩ := forIn_preserves_ne
-              (P := fun _ cur => offset ≤
-                externalHistory.bytes.size + prefixHistory.size +
-                  cur.size)
+              (P := fun _ cur => offset ≤ history.size + cur.size)
               (step := fun _ cur => match
-                (if offset ≤ cur.size then cur[cur.size - offset]?
-                else if offset ≤ cur.size + prefixHistory.size then
-                  prefixHistory.data[prefixHistory.size -
-                    (offset - cur.size)]?
-                else externalHistory.bytes.data[
-                  externalHistory.bytes.size -
-                    (offset - cur.size - prefixHistory.size)]?) with
+                Execution.matchByte? history cur offset with
                 | some byte => pure (ForInStep.yield (cur.push byte))
                 | _ => (throw DecodeError.impossible :
                     DecodeResult (ForInStep (Array UInt8))))
               (by
                 intro i as cur hP
                 refine ⟨?_, ?_, ?_⟩
-                · cases hget : (if offset ≤ cur.size then
-                      cur[cur.size - offset]?
-                    else if offset ≤ cur.size +
-                        prefixHistory.size then
-                      prefixHistory.data[prefixHistory.size -
-                        (offset - cur.size)]?
-                    else externalHistory.bytes.data[
-                      externalHistory.bytes.size -
-                        (offset - cur.size -
-                          prefixHistory.size)]?) with
+                · cases hget : Execution.matchByte? history cur offset with
                   | some byte => exact pure_ne_impossible _
                   | none =>
-                    exfalso
-                    by_cases hb1 : offset ≤ cur.size
-                    · rw [if_pos hb1] at hget
-                      have hnone :=
-                        Array.getElem?_eq_none_iff.mp hget
-                      omega
-                    · by_cases hb2 : offset ≤ cur.size +
-                          prefixHistory.size
-                      · rw [if_neg hb1, if_pos hb2] at hget
-                        have hnone :=
-                          Array.getElem?_eq_none_iff.mp hget
-                        have hsz : prefixHistory.data.size =
-                            prefixHistory.size := rfl
-                        omega
-                      · rw [if_neg hb1, if_neg hb2] at hget
-                        have hnone :=
-                          Array.getElem?_eq_none_iff.mp hget
-                        have hsz : externalHistory.bytes.data.size =
-                            externalHistory.bytes.size := rfl
-                        have hsz2 : prefixHistory.data.size =
-                            prefixHistory.size := rfl
-                        omega
+                    exact absurd hget
+                      (Execution.matchByte?_ne_none hpos hP)
                 · intro b' hb'
-                  cases hget : (if offset ≤ cur.size then
-                      cur[cur.size - offset]?
-                    else if offset ≤ cur.size +
-                        prefixHistory.size then
-                      prefixHistory.data[prefixHistory.size -
-                        (offset - cur.size)]?
-                    else externalHistory.bytes.data[
-                      externalHistory.bytes.size -
-                        (offset - cur.size -
-                          prefixHistory.size)]?) with
+                  cases hget : Execution.matchByte? history cur offset with
                   | some byte =>
                     simp only [hget, Except.pure_ok] at hb'
                     injection hb' with hb'
@@ -814,16 +705,7 @@ theorem Monotonicity.execStep_ne {cfg : DecoderConfig}
                     rw [hget] at hb'
                     cases hb'
                 · intro b' hb'
-                  cases hget : (if offset ≤ cur.size then
-                      cur[cur.size - offset]?
-                    else if offset ≤ cur.size +
-                        prefixHistory.size then
-                      prefixHistory.data[prefixHistory.size -
-                        (offset - cur.size)]?
-                    else externalHistory.bytes.data[
-                      externalHistory.bytes.size -
-                        (offset - cur.size -
-                          prefixHistory.size)]?) with
+                  cases hget : Execution.matchByte? history cur offset with
                   | some byte =>
                     simp only [hget, Except.pure_ok] at hb'
                     cases hb'
@@ -845,12 +727,12 @@ theorem Monotonicity.execStep_ne {cfg : DecoderConfig}
 /-- A successful sequence step keeps the consumed literals within
 the literals section. -/
 theorem Monotonicity.execStep_yield_litPos {cfg : DecoderConfig}
-    {windowSize blockMax : Nat} {externalHistory : ExternalHistory}
-    {prefixHistory literals : ByteArray}
+    {windowSize blockMax : Nat} {history : History}
+    {literals : ByteArray}
     {seq : Sequences.Sequence}
     {st st' : Array UInt8 × Nat × Execution.Reps}
-    (h : Monotonicity.execStep cfg windowSize blockMax externalHistory
-      prefixHistory literals seq st = .ok (.yield st')) :
+    (h : Monotonicity.execStep cfg windowSize blockMax history
+      literals seq st = .ok (.yield st')) :
     st'.2.1 ≤ literals.size := by
   obtain ⟨output, litPos, reps⟩ := st
   simp only [Monotonicity.execStep] at h
@@ -865,35 +747,29 @@ theorem Monotonicity.execStep_yield_litPos {cfg : DecoderConfig}
     rw [if_neg hlit2] at h
     obtain ⟨p, -, h⟩ := bind_ok_cases h
     obtain ⟨offset, reps'⟩ := p
-    by_cases hoff : offset = 0
-    · subst hoff
-      simp [throw_eq_error, Bind.bind, Except.bind] at h
-    · rw [ite_eq_right (by
-          have hoffb : (offset == 0) = false := by simp [hoff]
-          simp [hoffb] : ¬ ((offset == 0) = true))] at h
-      obtain ⟨u, -, h⟩ := bind_ok_cases h
-      by_cases hmatch : (output ++ (literals.extract litPos
-            (litPos + seq.literalLength)).data).size +
-          seq.matchLength > blockMax
-      · rw [if_pos hmatch] at h
-        cases h
-      rw [if_neg hmatch] at h
-      obtain ⟨output'', -, h⟩ := bind_ok_cases h
-      obtain ⟨output2, litPos2, reps2⟩ := st'
-      simp only [Except.pure_ok] at h
-      injection h with h
-      obtain ⟨rfl, rfl, rfl⟩ := h
-      exact hfit
+    obtain ⟨u, -, h⟩ := bind_ok_cases h
+    by_cases hmatch : (output ++ (literals.extract litPos
+          (litPos + seq.literalLength)).data).size +
+        seq.matchLength > blockMax
+    · rw [if_pos hmatch] at h
+      cases h
+    rw [if_neg hmatch] at h
+    obtain ⟨output'', -, h⟩ := bind_ok_cases h
+    obtain ⟨output2, litPos2, reps2⟩ := st'
+    simp only [Except.pure_ok] at h
+    injection h with h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    exact hfit
 
 /-- A successful sequence step always yields (never finishes). -/
 theorem Monotonicity.execStep_ok_yield {cfg : DecoderConfig}
-    {windowSize blockMax : Nat} {externalHistory : ExternalHistory}
-    {prefixHistory literals : ByteArray}
+    {windowSize blockMax : Nat} {history : History}
+    {literals : ByteArray}
     {seq : Sequences.Sequence}
     {st : Array UInt8 × Nat × Execution.Reps}
     {out : ForInStep (Array UInt8 × Nat × Execution.Reps)}
-    (h : Monotonicity.execStep cfg windowSize blockMax externalHistory
-      prefixHistory literals seq st = .ok out) :
+    (h : Monotonicity.execStep cfg windowSize blockMax history
+      literals seq st = .ok out) :
     ∃ st', out = .yield st' := by
   obtain ⟨output, litPos, reps⟩ := st
   simp only [Monotonicity.execStep] at h
@@ -907,45 +783,39 @@ theorem Monotonicity.execStep_ok_yield {cfg : DecoderConfig}
     rw [if_neg hlit2] at h
     obtain ⟨p, -, h⟩ := bind_ok_cases h
     obtain ⟨offset, reps'⟩ := p
-    by_cases hoff : offset = 0
-    · subst hoff
-      simp [throw_eq_error, Bind.bind, Except.bind] at h
-    · rw [ite_eq_right (by
-          have hoffb : (offset == 0) = false := by simp [hoff]
-          simp [hoffb] : ¬ ((offset == 0) = true))] at h
-      obtain ⟨u, -, h⟩ := bind_ok_cases h
-      by_cases hmatch : (output ++ (literals.extract litPos
-            (litPos + seq.literalLength)).data).size +
-          seq.matchLength > blockMax
-      · rw [if_pos hmatch] at h
-        cases h
-      rw [if_neg hmatch] at h
-      obtain ⟨output'', -, h⟩ := bind_ok_cases h
-      simp only [Except.pure_ok] at h
+    obtain ⟨u, -, h⟩ := bind_ok_cases h
+    by_cases hmatch : (output ++ (literals.extract litPos
+          (litPos + seq.literalLength)).data).size +
+        seq.matchLength > blockMax
+    · rw [if_pos hmatch] at h
       cases h
-      exact ⟨_, rfl⟩
+    rw [if_neg hmatch] at h
+    obtain ⟨output'', -, h⟩ := bind_ok_cases h
+    simp only [Except.pure_ok] at h
+    cases h
+    exact ⟨_, rfl⟩
 
 theorem Execution.executeSequences_ne {cfg : DecoderConfig}
-    {windowSize blockMax : Nat} {externalHistory : ExternalHistory}
-    {prefixHistory literals : ByteArray}
+    {windowSize blockMax : Nat} {history : History}
+    {literals : ByteArray}
     {seqs : Array Sequences.Sequence} {reps : Execution.Reps} :
-    Execution.executeSequences cfg windowSize blockMax externalHistory
-        prefixHistory literals seqs reps ≠ .error .impossible := by
+    Execution.executeSequences cfg windowSize blockMax history
+        literals seqs reps ≠ .error .impossible := by
   rw [Monotonicity.executeSequences_eq]
   apply bind_ne_impossible_of_ok
   · -- The sequence loop, with the literals-consumed invariant.
     have hmain : (forIn seqs (#[], 0, reps)
         (fun seq st => Monotonicity.execStep cfg windowSize blockMax
-          externalHistory prefixHistory literals seq st)) ≠
+          history literals seq st)) ≠
           .error .impossible ∧
         ∀ final, (forIn seqs (#[], 0, reps)
         (fun seq st => Monotonicity.execStep cfg windowSize blockMax
-          externalHistory prefixHistory literals seq st)) =
+          history literals seq st)) =
           .ok final → final.2.1 ≤ literals.size := by
       have h := forIn_preserves_ne
         (P := fun _ st => st.2.1 ≤ literals.size)
         (step := fun seq st => Monotonicity.execStep cfg windowSize
-          blockMax externalHistory prefixHistory literals seq st)
+          blockMax history literals seq st)
         (xs := seqs.toList)
         (by
           intro seq as st hP
@@ -961,7 +831,7 @@ theorem Execution.executeSequences_ne {cfg : DecoderConfig}
           (#[], 0, reps)) (by simp)
       have h' : (forIn seqs.toList (#[], 0, reps)
           (fun seq st => Monotonicity.execStep cfg windowSize blockMax
-            externalHistory prefixHistory literals seq st)) ≠
+            history literals seq st)) ≠
             .error .impossible ∧ _ := h
       rw [Array.forIn_toList] at h'
       exact h'
@@ -3484,6 +3354,45 @@ theorem Fse.buildTable_ok (freqs : List Int) (accuracyLog : Nat)
               rw [hsize]
               exact hbase⟩
 
+/-- Reading one probability cannot return `.impossible`. The
+read asks for the low part of the field, and it asks for the extra
+bit only when that part needs it. Both reads can only truncate. -/
+theorem Fse.readProbability_ne (r : Bits.ForwardBits)
+    (remaining : Nat) :
+    Fse.readProbability r remaining ≠ .error .impossible := by
+  intro h
+  unfold Fse.readProbability at h
+  dsimp only at h
+  rcases bind_error_impossible_cases h with hsub | ⟨p, _hp, h⟩
+  · exact Bits.ForwardBits.readBits_ne _ _ hsub
+  · split at h
+    · cases h
+    · rcases bind_error_impossible_cases h with hsub | ⟨q, _hq, h⟩
+      · exact Bits.ForwardBits.readBits_ne _ _ hsub
+      · cases h
+
+/-- A successful probability read keeps the same bytes and stays
+within them. This holds for both widths of the field, so the loop
+proofs below do not need a case for each width. -/
+theorem Fse.readProbability_ok_bits {r : Bits.ForwardBits}
+    {remaining : Nat} {proba : Int} {r' : Bits.ForwardBits}
+    (h : Fse.readProbability r remaining = .ok (proba, r')) :
+    r'.totalBits = r.totalBits ∧ r'.bitPos ≤ r'.totalBits := by
+  unfold Fse.readProbability at h
+  dsimp only at h
+  rcases bind_ok_cases h with ⟨p, hp, h⟩
+  obtain ⟨low, r1⟩ := p
+  split at h
+  · cases h
+    exact ⟨(Bits.ForwardBits.readBits_ok_bits hp).2.1,
+      (Bits.ForwardBits.readBits_ok_bits hp).2.2⟩
+  · rcases bind_ok_cases h with ⟨q, hq, h⟩
+    obtain ⟨extra, r2⟩ := q
+    cases h
+    exact ⟨(Bits.ForwardBits.readBits_ok_bits hq).2.1.trans
+        (Bits.ForwardBits.readBits_ok_bits hp).2.1,
+      (Bits.ForwardBits.readBits_ok_bits hq).2.2⟩
+
 /-- One pass of the zero-run flag loop in `Fse.decodeTable`,
 restated as a stand-alone step function so the loop invariant can
 be stated about it. It is definitionally the step that the `for`
@@ -3524,18 +3433,8 @@ def Fse.decodeTableStep (maxSymbol : Nat) :
     if remaining > 0 then
       if symb > maxSymbol then
         throw .symbolOutOfRange
-      let bits := Fse.highestBit (remaining.toNat + 1) + 1
-      let (val, r') ← (r.readBits bits)
+      let (proba, r') ← Fse.readProbability r remaining.toNat
       r := r'
-      let lowerMask := (1 <<< (bits - 1)) - 1
-      let threshold := (1 <<< bits) - 1 - (remaining.toNat + 1)
-      let mut val : Nat := val
-      if val &&& lowerMask < threshold then
-        val := val &&& lowerMask
-        r := { r with bitPos := r.bitPos - 1 }
-      else if val > lowerMask then
-        val := val - threshold
-      let proba : Int := val - 1
       freqs := freqs ++ [proba]
       symb := symb + 1
       remaining := remaining - proba.natAbs
@@ -3564,37 +3463,15 @@ theorem Fse.decodeTableStep_remaining_le (maxSymbol : Nat)
     · cases h
     · rcases bind_ok_cases h with ⟨p, hp, h⟩
       split at h
-      · split at h
-        · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-          split at h
-          · cases h
-          · cases h
-            dsimp only
-            omega
+      · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
+        split at h
+        · cases h
         · cases h
           dsimp only
           omega
-      · split at h
-        · split at h
-          · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-            split at h
-            · cases h
-            · cases h
-              dsimp only
-              omega
-          · cases h
-            dsimp only
-            omega
-        · split at h
-          · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-            split at h
-            · cases h
-            · cases h
-              dsimp only
-              omega
-          · cases h
-            dsimp only
-            omega
+      · cases h
+        dsimp only
+        omega
   · cases h
     dsimp only
     omega
@@ -3720,12 +3597,36 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
         · intro hEq
           rcases bind_error_impossible_cases hEq with
             hsub | ⟨p, hp, hEq⟩
-          · exact Bits.ForwardBits.readBits_ne _ _ hsub
+          · exact Fse.readProbability_ne _ _ hsub
           · split at hEq
-            · split at hEq
-              · rcases bind_error_impossible_cases hEq with
-                  hsubF | ⟨stRep, hsubF, hEq⟩
-                · refine (forIn_preserves_ne
+            · rcases bind_error_impossible_cases hEq with
+                hsubF | ⟨stRep, hsubF, hEq⟩
+              · refine (forIn_preserves_ne
+                  (P := fun (ys : List Nat)
+                      (rst : Bits.ForwardBits × Nat × List Int ×
+                        Nat) =>
+                    (rst.1.bitPos + 2 * ys.length >
+                        rst.1.totalBits ∨
+                        rst.2.2.2 ≠ 3) ∧
+                      rst.1.bitPos ≤ rst.1.totalBits ∧
+                      rst.2.1 ≥ st.snd.snd.fst + 1)
+                  (fun y ys rst =>
+                    hflags y ys rst (st.snd.snd.fst + 1)) ?_).1
+                  hsubF
+                refine ⟨Or.inl ?_, ?_, ?_⟩
+                · show p.2.bitPos +
+                      2 * (List.range (p.2.totalBits + 1)).length >
+                    p.2.totalBits
+                  simp only [List.length_range]
+                  omega
+                · exact (Fse.readProbability_ok_bits hp).2
+                · exact Nat.le_refl _
+              · have hQfin :
+                    (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
+                        stRep.2.2.2 ≠ 3) ∧
+                      stRep.1.bitPos ≤ stRep.1.totalBits ∧
+                      stRep.2.1 ≥ st.snd.snd.fst + 1 := by
+                  refine (forIn_preserves_ne
                     (P := fun (ys : List Nat)
                         (rst : Bits.ForwardBits × Nat × List Int ×
                           Nat) =>
@@ -3735,162 +3636,26 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
                         rst.1.bitPos ≤ rst.1.totalBits ∧
                         rst.2.1 ≥ st.snd.snd.fst + 1)
                     (fun y ys rst =>
-                      hflags y ys rst (st.snd.snd.fst + 1)) ?_).1
-                    hsubF
+                      hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
+                    stRep hsubF
                   refine ⟨Or.inl ?_, ?_, ?_⟩
-                  · show p.2.bitPos - 1 +
+                  · show p.2.bitPos +
                         2 * (List.range (p.2.totalBits + 1)).length >
                       p.2.totalBits
                     simp only [List.length_range]
                     omega
-                  · show p.2.bitPos - 1 ≤ p.2.totalBits
-                    have hv :=
-                      (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                    omega
+                  · exact (Fse.readProbability_ok_bits hp).2
                   · exact Nat.le_refl _
-                · have hQfin :
-                      (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                          stRep.2.2.2 ≠ 3) ∧
-                        stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                        stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                    refine (forIn_preserves_ne
-                      (P := fun (ys : List Nat)
-                          (rst : Bits.ForwardBits × Nat × List Int ×
-                            Nat) =>
-                        (rst.1.bitPos + 2 * ys.length >
-                            rst.1.totalBits ∨
-                            rst.2.2.2 ≠ 3) ∧
-                          rst.1.bitPos ≤ rst.1.totalBits ∧
-                          rst.2.1 ≥ st.snd.snd.fst + 1)
-                      (fun y ys rst =>
-                        hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                      stRep hsubF
-                    refine ⟨Or.inl ?_, ?_, ?_⟩
-                    · show p.2.bitPos - 1 +
-                          2 * (List.range (p.2.totalBits + 1)).length >
-                        p.2.totalBits
-                      simp only [List.length_range]
+                rcases hQfin with ⟨hQ1, hQval, -⟩
+                split at hEq
+                · have hrep3 : stRep.2.2.2 ≠ 3 := by
+                    rcases hQ1 with hl | hr
+                    · exfalso
                       omega
-                    · show p.2.bitPos - 1 ≤ p.2.totalBits
-                      have hv :=
-                        (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                      omega
-                    · exact Nat.le_refl _
-                  rcases hQfin with ⟨hQ1, hQval, -⟩
-                  split at hEq
-                  · have hrep3 : stRep.2.2.2 ≠ 3 := by
-                      rcases hQ1 with hl | hr
-                      · exfalso
-                        omega
-                      · exact hr
-                    exact hrep3 (Nat.eq_of_beq_eq_true (by assumption))
-                  · cases hEq
-              · cases hEq
-            · split at hEq
-              · split at hEq
-                · rcases bind_error_impossible_cases hEq with
-                    hsubF | ⟨stRep, hsubF, hEq⟩
-                  · refine (forIn_preserves_ne
-                      (P := fun (ys : List Nat)
-                          (rst : Bits.ForwardBits × Nat × List Int ×
-                            Nat) =>
-                        (rst.1.bitPos + 2 * ys.length >
-                            rst.1.totalBits ∨
-                            rst.2.2.2 ≠ 3) ∧
-                          rst.1.bitPos ≤ rst.1.totalBits ∧
-                          rst.2.1 ≥ st.snd.snd.fst + 1)
-                      (fun y ys rst =>
-                        hflags y ys rst (st.snd.snd.fst + 1)) ?_).1
-                      hsubF
-                    refine ⟨Or.inl ?_, ?_, ?_⟩
-                    · simp only [List.length_range]
-                      omega
-                    · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                    · exact Nat.le_refl _
-                  · have hQfin :
-                        (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                            stRep.2.2.2 ≠ 3) ∧
-                          stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                          stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                      refine (forIn_preserves_ne
-                        (P := fun (ys : List Nat)
-                            (rst : Bits.ForwardBits × Nat × List Int ×
-                              Nat) =>
-                          (rst.1.bitPos + 2 * ys.length >
-                              rst.1.totalBits ∨
-                              rst.2.2.2 ≠ 3) ∧
-                            rst.1.bitPos ≤ rst.1.totalBits ∧
-                            rst.2.1 ≥ st.snd.snd.fst + 1)
-                        (fun y ys rst =>
-                          hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                        stRep hsubF
-                      refine ⟨Or.inl ?_, ?_, ?_⟩
-                      · simp only [List.length_range]
-                        omega
-                      · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                      · exact Nat.le_refl _
-                    rcases hQfin with ⟨hQ1, hQval, -⟩
-                    split at hEq
-                    · have hrep3 : stRep.2.2.2 ≠ 3 := by
-                        rcases hQ1 with hl | hr
-                        · exfalso
-                          omega
-                        · exact hr
-                      exact hrep3 (Nat.eq_of_beq_eq_true (by assumption))
-                    · cases hEq
+                    · exact hr
+                  exact hrep3 (Nat.eq_of_beq_eq_true (by assumption))
                 · cases hEq
-              · split at hEq
-                · rcases bind_error_impossible_cases hEq with
-                    hsubF | ⟨stRep, hsubF, hEq⟩
-                  · refine (forIn_preserves_ne
-                      (P := fun (ys : List Nat)
-                          (rst : Bits.ForwardBits × Nat × List Int ×
-                            Nat) =>
-                        (rst.1.bitPos + 2 * ys.length >
-                            rst.1.totalBits ∨
-                            rst.2.2.2 ≠ 3) ∧
-                          rst.1.bitPos ≤ rst.1.totalBits ∧
-                          rst.2.1 ≥ st.snd.snd.fst + 1)
-                      (fun y ys rst =>
-                        hflags y ys rst (st.snd.snd.fst + 1)) ?_).1
-                      hsubF
-                    refine ⟨Or.inl ?_, ?_, ?_⟩
-                    · simp only [List.length_range]
-                      omega
-                    · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                    · exact Nat.le_refl _
-                  · have hQfin :
-                        (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                            stRep.2.2.2 ≠ 3) ∧
-                          stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                          stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                      refine (forIn_preserves_ne
-                        (P := fun (ys : List Nat)
-                            (rst : Bits.ForwardBits × Nat × List Int ×
-                              Nat) =>
-                          (rst.1.bitPos + 2 * ys.length >
-                              rst.1.totalBits ∨
-                              rst.2.2.2 ≠ 3) ∧
-                            rst.1.bitPos ≤ rst.1.totalBits ∧
-                            rst.2.1 ≥ st.snd.snd.fst + 1)
-                        (fun y ys rst =>
-                          hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                        stRep hsubF
-                      refine ⟨Or.inl ?_, ?_, ?_⟩
-                      · simp only [List.length_range]
-                        omega
-                      · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                      · exact Nat.le_refl _
-                    rcases hQfin with ⟨hQ1, hQval, -⟩
-                    split at hEq
-                    · have hrep3 : stRep.2.2.2 ≠ 3 := by
-                        rcases hQ1 with hl | hr
-                        · exfalso
-                          omega
-                        · exact hr
-                      exact hrep3 (Nat.eq_of_beq_eq_true (by assumption))
-                    · cases hEq
-                · cases hEq
+            · cases hEq
       · exact pure_ne_impossible _
     · intro b' hb'
       have hbnd : b'.snd.fst ≤ ((2 ^ accuracyLog : Nat) : Int) := by
@@ -3905,51 +3670,34 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
         · cases hb'
         · rcases bind_ok_cases hb' with ⟨p, hp, hb'⟩
           split at hb'
-          · split at hb'
-            · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-              have hQfin :
-                  (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                      stRep.2.2.2 ≠ 3) ∧
-                    stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                    stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                refine (forIn_preserves_ne
-                  (P := fun (ys : List Nat)
-                      (rst : Bits.ForwardBits × Nat × List Int ×
-                        Nat) =>
-                    (rst.1.bitPos + 2 * ys.length > rst.1.totalBits ∨
-                        rst.2.2.2 ≠ 3) ∧
-                      rst.1.bitPos ≤ rst.1.totalBits ∧
-                      rst.2.1 ≥ st.snd.snd.fst + 1)
-                  (fun y ys rst =>
-                    hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                  stRep hsubF
-                refine ⟨Or.inl ?_, ?_, ?_⟩
-                · show p.2.bitPos - 1 +
-                      2 * (List.range (p.2.totalBits + 1)).length >
-                    p.2.totalBits
-                  simp only [List.length_range]
-                  omega
-                · show p.2.bitPos - 1 ≤ p.2.totalBits
-                  have hv :=
-                    (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                  omega
-                · exact Nat.le_refl _
-              rcases hQfin with ⟨hQ1, hQval, hQsymb⟩
-              split at hb'
-              · cases hb'
-              · cases hb'
-                rcases hP with hPle | ⟨-, hge⟩
-                · exfalso
-                  omega
-                · simp only [List.length_cons] at hge
-                  by_cases has : as = []
-                  · exfalso
-                    subst has
-                    simp only [List.length_cons, List.length_nil] at hge
-                    omega
-                  · refine Or.inr ⟨has, ?_⟩
-                    show stRep.2.1 + as.length ≥ maxSymbol + 2
-                    omega
+          · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
+            have hQfin :
+                (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
+                    stRep.2.2.2 ≠ 3) ∧
+                  stRep.1.bitPos ≤ stRep.1.totalBits ∧
+                  stRep.2.1 ≥ st.snd.snd.fst + 1 := by
+              refine (forIn_preserves_ne
+                (P := fun (ys : List Nat)
+                    (rst : Bits.ForwardBits × Nat × List Int ×
+                      Nat) =>
+                  (rst.1.bitPos + 2 * ys.length > rst.1.totalBits ∨
+                      rst.2.2.2 ≠ 3) ∧
+                    rst.1.bitPos ≤ rst.1.totalBits ∧
+                    rst.2.1 ≥ st.snd.snd.fst + 1)
+                (fun y ys rst =>
+                  hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
+                stRep hsubF
+              refine ⟨Or.inl ?_, ?_, ?_⟩
+              · show p.2.bitPos +
+                    2 * (List.range (p.2.totalBits + 1)).length >
+                  p.2.totalBits
+                simp only [List.length_range]
+                omega
+              · exact (Fse.readProbability_ok_bits hp).2
+              · exact Nat.le_refl _
+            rcases hQfin with ⟨hQ1, hQval, hQsymb⟩
+            split at hb'
+            · cases hb'
             · cases hb'
               rcases hP with hPle | ⟨-, hge⟩
               · exfalso
@@ -3961,113 +3709,21 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
                   simp only [List.length_cons, List.length_nil] at hge
                   omega
                 · refine Or.inr ⟨has, ?_⟩
-                  show st.snd.snd.fst + 1 + as.length ≥ maxSymbol + 2
+                  show stRep.2.1 + as.length ≥ maxSymbol + 2
                   omega
-          · split at hb'
-            · split at hb'
-              · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-                have hQfin :
-                    (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                        stRep.2.2.2 ≠ 3) ∧
-                      stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                      stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                  refine (forIn_preserves_ne
-                    (P := fun (ys : List Nat)
-                        (rst : Bits.ForwardBits × Nat × List Int ×
-                          Nat) =>
-                      (rst.1.bitPos + 2 * ys.length > rst.1.totalBits ∨
-                          rst.2.2.2 ≠ 3) ∧
-                        rst.1.bitPos ≤ rst.1.totalBits ∧
-                        rst.2.1 ≥ st.snd.snd.fst + 1)
-                    (fun y ys rst =>
-                      hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                    stRep hsubF
-                  refine ⟨Or.inl ?_, ?_, ?_⟩
-                  · simp only [List.length_range]
-                    omega
-                  · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                  · exact Nat.le_refl _
-                rcases hQfin with ⟨hQ1, hQval, hQsymb⟩
-                split at hb'
-                · cases hb'
-                · cases hb'
-                  rcases hP with hPle | ⟨-, hge⟩
-                  · exfalso
-                    omega
-                  · simp only [List.length_cons] at hge
-                    by_cases has : as = []
-                    · exfalso
-                      subst has
-                      simp only [List.length_cons, List.length_nil] at hge
-                      omega
-                    · refine Or.inr ⟨has, ?_⟩
-                      show stRep.2.1 + as.length ≥ maxSymbol + 2
-                      omega
-              · cases hb'
-                rcases hP with hPle | ⟨-, hge⟩
-                · exfalso
-                  omega
-                · simp only [List.length_cons] at hge
-                  by_cases has : as = []
-                  · exfalso
-                    subst has
-                    simp only [List.length_cons, List.length_nil] at hge
-                    omega
-                  · refine Or.inr ⟨has, ?_⟩
-                    show st.snd.snd.fst + 1 + as.length ≥ maxSymbol + 2
-                    omega
-            · split at hb'
-              · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-                have hQfin :
-                    (stRep.1.bitPos + 2 * 0 > stRep.1.totalBits ∨
-                        stRep.2.2.2 ≠ 3) ∧
-                      stRep.1.bitPos ≤ stRep.1.totalBits ∧
-                      stRep.2.1 ≥ st.snd.snd.fst + 1 := by
-                  refine (forIn_preserves_ne
-                    (P := fun (ys : List Nat)
-                        (rst : Bits.ForwardBits × Nat × List Int ×
-                          Nat) =>
-                      (rst.1.bitPos + 2 * ys.length > rst.1.totalBits ∨
-                          rst.2.2.2 ≠ 3) ∧
-                        rst.1.bitPos ≤ rst.1.totalBits ∧
-                        rst.2.1 ≥ st.snd.snd.fst + 1)
-                    (fun y ys rst =>
-                      hflags y ys rst (st.snd.snd.fst + 1)) ?_).2
-                    stRep hsubF
-                  refine ⟨Or.inl ?_, ?_, ?_⟩
-                  · simp only [List.length_range]
-                    omega
-                  · exact (Bits.ForwardBits.readBits_ok_bits hp).2.2
-                  · exact Nat.le_refl _
-                rcases hQfin with ⟨hQ1, hQval, hQsymb⟩
-                split at hb'
-                · cases hb'
-                · cases hb'
-                  rcases hP with hPle | ⟨-, hge⟩
-                  · exfalso
-                    omega
-                  · simp only [List.length_cons] at hge
-                    by_cases has : as = []
-                    · exfalso
-                      subst has
-                      simp only [List.length_cons, List.length_nil] at hge
-                      omega
-                    · refine Or.inr ⟨has, ?_⟩
-                      show stRep.2.1 + as.length ≥ maxSymbol + 2
-                      omega
-              · cases hb'
-                rcases hP with hPle | ⟨-, hge⟩
-                · exfalso
-                  omega
-                · simp only [List.length_cons] at hge
-                  by_cases has : as = []
-                  · exfalso
-                    subst has
-                    simp only [List.length_cons, List.length_nil] at hge
-                    omega
-                  · refine Or.inr ⟨has, ?_⟩
-                    show st.snd.snd.fst + 1 + as.length ≥ maxSymbol + 2
-                    omega
+          · cases hb'
+            rcases hP with hPle | ⟨-, hge⟩
+            · exfalso
+              omega
+            · simp only [List.length_cons] at hge
+              by_cases has : as = []
+              · exfalso
+                subst has
+                simp only [List.length_cons, List.length_nil] at hge
+                omega
+              · refine Or.inr ⟨has, ?_⟩
+                show st.snd.snd.fst + 1 + as.length ≥ maxSymbol + 2
+                omega
       · cases hb'
         exact Or.inl (by show st.snd.fst ≤ 0; omega)
     · intro b' hb'
@@ -4078,25 +3734,11 @@ theorem Fse.decodeTable_loop_ne (r : Bits.ForwardBits)
         · cases hb'
         · rcases bind_ok_cases hb' with ⟨p, hp, hb'⟩
           split at hb'
-          · split at hb'
-            · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-              split at hb'
-              · cases hb'
-              · cases hb'
+          · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
+            split at hb'
             · cases hb'
-          · split at hb'
-            · split at hb'
-              · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-                split at hb'
-                · cases hb'
-                · cases hb'
-              · cases hb'
-            · split at hb'
-              · rcases bind_ok_cases hb' with ⟨stRep, hsubF, hb'⟩
-                split at hb'
-                · cases hb'
-                · cases hb'
-              · cases hb'
+            · cases hb'
+          · cases hb'
       · cases hb'
   have hinit : (fun (xs : List Nat)
         (st : Bits.ForwardBits × Int × Nat × List Int) =>
@@ -4313,46 +3955,18 @@ theorem Fse.decodeTableStep_ok_freqs (maxSymbol : Nat) (a : Nat)
         intro x i f hi hf
         exact freqs_append_bound hlen hle hb i f hi hf
       split at h
-      · split at h
-        · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-          split at h
-          · cases h
-          · cases h
-            obtain ⟨hfl, hfb⟩ :=
-              Fse.decodeTableFlags_ok_freqs' maxSymbol _ _ _ _ hsubF
-                (by simp [List.length_append, hlen])
-                (hbound _)
-            exact ⟨_, rfl, hfl, hfb⟩
+      · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
+        split at h
         · cases h
-          exact ⟨_, rfl, by simp [List.length_append, hlen],
-              hbound _⟩
-      · split at h
-        · split at h
-          · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-            split at h
-            · cases h
-            · cases h
-              obtain ⟨hfl, hfb⟩ :=
-                Fse.decodeTableFlags_ok_freqs' maxSymbol _ _ _ _ hsubF
-                  (by simp [List.length_append, hlen])
-                  (hbound _)
-              exact ⟨_, rfl, hfl, hfb⟩
-          · cases h
-            exact ⟨_, rfl, by simp [List.length_append, hlen],
-                hbound _⟩
-        · split at h
-          · rcases bind_ok_cases h with ⟨stRep, hsubF, h⟩
-            split at h
-            · cases h
-            · cases h
-              obtain ⟨hfl, hfb⟩ :=
-                Fse.decodeTableFlags_ok_freqs' maxSymbol _ _ _ _ hsubF
-                  (by simp [List.length_append, hlen])
-                  (hbound _)
-              exact ⟨_, rfl, hfl, hfb⟩
-          · cases h
-            exact ⟨_, rfl, by simp [List.length_append, hlen],
-                hbound _⟩
+        · cases h
+          obtain ⟨hfl, hfb⟩ :=
+            Fse.decodeTableFlags_ok_freqs' maxSymbol _ _ _ _ hsubF
+              (by simp [List.length_append, hlen])
+              (hbound _)
+          exact ⟨_, rfl, hfl, hfb⟩
+      · cases h
+        exact ⟨_, rfl, by simp [List.length_append, hlen],
+            hbound _⟩
   · cases h
     exact ⟨_, rfl, hlen, hb⟩
 
@@ -7181,8 +6795,8 @@ theorem Block.decodeCompressedBlock_ne (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (content : ByteArray) :
-    Block.decodeCompressedBlock ctx output content ≠
+    (history : History) (content : ByteArray) :
+    Block.decodeCompressedBlock ctx history content ≠
       .error .impossible := by
   intro h
   simp only [Block.decodeCompressedBlock] at h
@@ -7203,9 +6817,9 @@ theorem Block.decodeCompressedBlock_ok (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (content : ByteArray)
+    (history : History) (content : ByteArray)
     {blockOut : Array UInt8} {ctx' : Block.Ctx}
-    (h : Block.decodeCompressedBlock ctx output content =
+    (h : Block.decodeCompressedBlock ctx history content =
       .ok (blockOut, ctx')) :
     (∀ t, ctx'.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
@@ -7371,9 +6985,9 @@ theorem Block.executeBlock_ne (blockMax : Nat) (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (parsed : Block.Parsed)
+    (history : History) (parsed : Block.Parsed)
     (hrle : parsed.blockType = .rle → ∃ b, parsed.content = ⟨#[b]⟩) :
-    Block.executeBlock blockMax ctx output parsed ≠
+    Block.executeBlock blockMax ctx history parsed ≠
       .error .impossible := by
   intro h
   cases hbt : parsed.blockType with
@@ -7403,8 +7017,8 @@ theorem Block.decodeBlock_ne (blockMax : Nat) (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (cursor : Bits.Cursor) :
-    Block.decodeBlock blockMax ctx output cursor ≠
+    (history : History) (cursor : Bits.Cursor) :
+    Block.decodeBlock blockMax ctx history cursor ≠
       .error .impossible := by
   intro h
   simp only [Block.decodeBlock] at h
@@ -7412,7 +7026,8 @@ theorem Block.decodeBlock_ne (blockMax : Nat) (ctx : Block.Ctx)
   · exact Block.parseBlock_ne blockMax cursor hsub
   · obtain ⟨parsed, cursor1⟩ := pc
     rcases bind_error_impossible_cases h with hsub | ⟨bo, hexec, h⟩
-    · exact Block.executeBlock_ne blockMax ctx hctx hseq output parsed
+    · exact Block.executeBlock_ne blockMax ctx hctx hseq history
+        parsed
         (Block.parseBlock_ok blockMax cursor hparse).2.2.2 hsub
     · cases h
 
@@ -7426,10 +7041,10 @@ theorem Block.decodeBlock_ok (blockMax : Nat) (ctx : Block.Ctx)
         ∃ e, t.entries[i]? = some e ∧ e.numBits ≠ 0)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
-    (output : ByteArray) (cursor : Bits.Cursor)
+    (history : History) (cursor : Bits.Cursor)
     {isLast : Bool} {blockOutput : Array UInt8}
     {cursor' : Bits.Cursor} {ctx' : Block.Ctx}
-    (h : Block.decodeBlock blockMax ctx output cursor =
+    (h : Block.decodeBlock blockMax ctx history cursor =
       .ok (isLast, blockOutput, cursor', ctx')) :
     (∀ t, ctx'.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
@@ -7514,16 +7129,39 @@ theorem Frame.parseHeaderFields_ne (cursor : Bits.Cursor) :
                   simp [hb, throw_eq_error, Except.pure_ok, Bind.bind,
                     Except.bind] at h)
 
-theorem Frame.parseHeader_ne (maxWindowSize : Nat)
+theorem Frame.parseHeader_ne (maxWindowSize : Option Nat)
     (cursor : Bits.Cursor) :
     Frame.parseHeader maxWindowSize cursor ≠ .error .impossible := by
   intro h
   simp only [Frame.parseHeader] at h
   rcases bind_error_impossible_cases h with hsub | ⟨p, hsub, h⟩
   · exact Frame.parseHeaderFields_ne _ hsub
-  · split at h
-    · simp [throw_eq_error, Bind.bind, Except.bind] at h
-    · cases h
+  · cases hlog : p.1.windowLog with
+    | none =>
+      cases hmax : maxWindowSize with
+      | none =>
+        simp [hlog, hmax] at h
+        cases h
+      | some limit =>
+        by_cases hbig : p.1.windowSize > limit
+        · simp [hlog, hmax, hbig, throw_eq_error, Bind.bind,
+            Except.bind] at h
+        · simp [hlog, hmax, hbig] at h
+          cases h
+    | some log =>
+      by_cases hlogbig : log > maxWindowLog
+      · simp [hlog, hlogbig, throw_eq_error, Bind.bind,
+          Except.bind] at h
+      · cases hmax : maxWindowSize with
+        | none =>
+          simp [hlog, hlogbig, hmax] at h
+          cases h
+        | some limit =>
+          by_cases hbig : p.1.windowSize > limit
+          · simp [hlog, hlogbig, hmax, hbig, throw_eq_error,
+              Bind.bind, Except.bind] at h
+          · simp [hlog, hlogbig, hmax, hbig] at h
+            cases h
 
 set_option maxHeartbeats 1600000 in
 /-- A successful header parse keeps the same bytes, advances by at
@@ -7848,7 +7486,7 @@ theorem Frame.parseHeaderFields_ok (cursor : Bits.Cursor)
           omega
 /-- A successful `parseHeader` keeps the same bytes, advances, and
 stays within the input. -/
-theorem Frame.parseHeader_ok (maxWindowSize : Nat)
+theorem Frame.parseHeader_ok (maxWindowSize : Option Nat)
     (cursor : Bits.Cursor)
     {header : Frame.Header} {cursor' : Bits.Cursor}
     (h : Frame.parseHeader maxWindowSize cursor =
@@ -7859,13 +7497,36 @@ theorem Frame.parseHeader_ok (maxWindowSize : Nat)
   simp only [Frame.parseHeader] at h
   rcases bind_ok_cases h with ⟨p, hf, h⟩
   obtain ⟨header1, cursor1⟩ := p
-  by_cases hbig : header1.windowSize > maxWindowSize
-  · rw [if_pos hbig] at h
-    simp only [throw_eq_error] at h
-    cases h
-  · rw [if_neg hbig] at h
-    cases h
-    exact Frame.parseHeaderFields_ok cursor hf
+  cases hlog : header1.windowLog with
+  | none =>
+    cases hmax : maxWindowSize with
+    | none =>
+      simp [hlog, hmax] at h
+      cases h
+      exact Frame.parseHeaderFields_ok cursor hf
+    | some limit =>
+      by_cases hbig : header1.windowSize > limit
+      · simp [hlog, hmax, hbig] at h
+        cases h
+      · simp [hlog, hmax, hbig] at h
+        cases h
+        exact Frame.parseHeaderFields_ok cursor hf
+  | some log =>
+    by_cases hlogbig : log > maxWindowLog
+    · simp [hlog, hlogbig] at h
+      cases h
+    · cases hmax : maxWindowSize with
+      | none =>
+        simp [hlog, hlogbig, hmax] at h
+        cases h
+        exact Frame.parseHeaderFields_ok cursor hf
+      | some limit =>
+        by_cases hbig : header1.windowSize > limit
+        · simp [hlog, hlogbig, hmax, hbig] at h
+          cases h
+        · simp [hlog, hlogbig, hmax, hbig] at h
+          cases h
+          exact Frame.parseHeaderFields_ok cursor hf
 
 
 /-- The block loop never returns `.impossible`, and a successful
@@ -7874,7 +7535,8 @@ advances the cursor by at least one block header, and stays
 within the input. The state invariant counts input bytes against
 blocks decoded: every block consumes at least its 3-byte header,
 so `size + 1` iterations can only end through a `.done`. -/
-theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
+theorem Frame.decodeBlocks_final (blockMax : Nat)
+    (dictContent : ByteArray) (ctx : Block.Ctx)
     (hctx : ∀ t, ctx.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
       ∀ i < t.entries.size,
@@ -7882,11 +7544,11 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
     (output : Array UInt8) (cursor : Bits.Cursor) :
-    Frame.decodeBlocks blockMax ctx output cursor ≠
+    Frame.decodeBlocks blockMax dictContent ctx output cursor ≠
         .error .impossible ∧
       ∀ (produced : Array UInt8) (cursor' : Bits.Cursor)
         (ctx' : Block.Ctx),
-        Frame.decodeBlocks blockMax ctx output cursor =
+        Frame.decodeBlocks blockMax dictContent ctx output cursor =
             .ok (produced, cursor', ctx') →
           (∀ t, ctx'.huffmanTable = some t →
             t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
@@ -7923,7 +7585,7 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
       (∀ out c' x', st.1 = some (out, c', x') →
         x' = st.2.1 ∧ c' = st.2.2.2 ∧ out = st.2.2.1 ∧
         cursor.pos + 3 ≤ c'.pos ∧ c'.pos ≤ cursor.bytes.size))
-    (step := fun _ st => Monotonicity.blockStep blockMax st)
+    (step := fun _ st => Monotonicity.blockStep blockMax dictContent st)
     (by
       intro a as st hP
       obtain ⟨hfact, hseqSt, hbytes, hmono, hcount, hbound, hne0,
@@ -7942,7 +7604,7 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
         rcases bind_error_impossible_cases h with
           hsub | ⟨p, hdec, h⟩
         · exact Block.decodeBlock_ne blockMax st.2.1 hfact hseqSt
-            ⟨st.2.2.1⟩ st.2.2.2 hsub
+            _ st.2.2.2 hsub
         · obtain ⟨isLast, blockOutput, cursor', ctx'⟩ := p
           by_cases hlast : isLast = true
           · rw [ite_eq_left hlast] at h
@@ -7954,7 +7616,7 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
         rcases bind_ok_cases hb with ⟨p, hdec, h⟩
         obtain ⟨isLast, blockOutput, cursor', ctx'⟩ := p
         have hdecOk := Block.decodeBlock_ok blockMax st.2.1 hfact
-          hseqSt ⟨st.2.2.1⟩ st.2.2.2 hdec
+          hseqSt _ st.2.2.2 hdec
         obtain ⟨hfact', hseq', hbytes', hpos3, hposle⟩ := hdecOk
         by_cases hlast : isLast = true
         · rw [ite_eq_left hlast] at h
@@ -7972,7 +7634,7 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
         rcases bind_ok_cases hb with ⟨p, hdec, h⟩
         obtain ⟨isLast, blockOutput, cursor', ctx'⟩ := p
         have hdecOk := Block.decodeBlock_ok blockMax st.2.1 hfact
-          hseqSt ⟨st.2.2.1⟩ st.2.2.2 hdec
+          hseqSt _ st.2.2.2 hdec
         obtain ⟨hfact', hseq', hbytes', hpos3, hposle⟩ := hdecOk
         by_cases hlast : isLast = true
         · rw [ite_eq_left hlast] at h
@@ -8038,7 +7700,8 @@ theorem Frame.decodeBlocks_final (blockMax : Nat) (ctx : Block.Ctx)
       exact ⟨by rw [hx]; exact hfact, by rw [hx]; exact hseqF,
         by rw [hc]; exact hbytes, hge, hle⟩
 
-theorem Frame.decodeBlocks_ne (blockMax : Nat) (ctx : Block.Ctx)
+theorem Frame.decodeBlocks_ne (blockMax : Nat) (dictContent : ByteArray)
+    (ctx : Block.Ctx)
     (hctx : ∀ t, ctx.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
       ∀ i < t.entries.size,
@@ -8046,16 +7709,17 @@ theorem Frame.decodeBlocks_ne (blockMax : Nat) (ctx : Block.Ctx)
     (hseq : ∀ tables, ctx.seqTables = some tables →
       tables.WellFormed)
     (output : Array UInt8) (cursor : Bits.Cursor) :
-    Frame.decodeBlocks blockMax ctx output cursor ≠
+    Frame.decodeBlocks blockMax dictContent ctx output cursor ≠
       .error .impossible :=
-  (Frame.decodeBlocks_final blockMax ctx hctx hseq output
+  (Frame.decodeBlocks_final blockMax dictContent ctx hctx hseq output
     cursor).1
 
 /-- Facts about a successful block loop: the carried context's
 Huffman table stays well-formed, the cursor keeps the same bytes,
 advances by at least one block header, and stays within the
 input. -/
-theorem Frame.decodeBlocks_ok (blockMax : Nat) (ctx : Block.Ctx)
+theorem Frame.decodeBlocks_ok (blockMax : Nat) (dictContent : ByteArray)
+    (ctx : Block.Ctx)
     (hctx : ∀ t, ctx.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
       ∀ i < t.entries.size,
@@ -8065,7 +7729,7 @@ theorem Frame.decodeBlocks_ok (blockMax : Nat) (ctx : Block.Ctx)
     (output : Array UInt8) (cursor : Bits.Cursor)
     {produced : Array UInt8} {cursor' : Bits.Cursor}
     {ctx' : Block.Ctx}
-    (h : Frame.decodeBlocks blockMax ctx output cursor =
+    (h : Frame.decodeBlocks blockMax dictContent ctx output cursor =
       .ok (produced, cursor', ctx')) :
     (∀ t, ctx'.huffmanTable = some t →
       t.maxNumBits ≤ 57 ∧ t.entries.size = 2 ^ t.maxNumBits ∧
@@ -8076,7 +7740,7 @@ theorem Frame.decodeBlocks_ok (blockMax : Nat) (ctx : Block.Ctx)
       cursor'.bytes = cursor.bytes ∧
       cursor.pos + 3 ≤ cursor'.pos ∧
       cursor'.pos ≤ cursor.bytes.size :=
-  (Frame.decodeBlocks_final blockMax ctx hctx hseq output
+  (Frame.decodeBlocks_final blockMax dictContent ctx hctx hseq output
     cursor).2 produced cursor' ctx' h
 
 theorem Frame.decodeFrameAfterMagic_ne (cfg : DecoderConfig)
@@ -8107,7 +7771,7 @@ theorem Frame.decodeFrameAfterMagic_ne (cfg : DecoderConfig)
           (hw.2.2 i hi).1⟩
       rcases bind_error_impossible_cases h with
         hsub | ⟨po, hsub, h⟩
-      · exact Frame.decodeBlocks_ne _ _ hctx0 (dict.wellFormed).2 _ _ hsub
+      · exact Frame.decodeBlocks_ne _ _ _ hctx0 (dict.wellFormed).2 _ _ hsub
       · obtain ⟨out, cursor3, ctx3⟩ := po
         dsimp only at h
         cases hfc : header.frameContentSize with
@@ -8189,7 +7853,7 @@ theorem Frame.decodeFrameAfterMagic_ok (cfg : DecoderConfig)
     rcases bind_ok_cases h with ⟨po, hb, h⟩
     obtain ⟨out, cursor3, ctx3⟩ := po
     obtain ⟨-, -, hby3, hpos3, hle3⟩ := Frame.decodeBlocks_ok
-      (min header.windowSize Block.maxBlockSize)
+      (min header.windowSize Block.maxBlockSize) dict.content
       (Block.initialCtx cfg header.windowSize dict)
       hctx0 (dict.wellFormed).2 #[] cursor2 hb
     have hsize3 : cursor3.bytes.size = cursor.bytes.size :=
@@ -8256,8 +7920,95 @@ theorem Frame.decodeFrameAfterMagic_ok (cfg : DecoderConfig)
           cases h
           exact ⟨hby3.trans hby2, by omega, by omega⟩
 
+/-- One dictionary FSE table read cannot return `.impossible`. -/
+theorem Dictionary.readFse_ne (cursor : Bits.Cursor)
+    (symbolType : Sequences.SymbolType) :
+    Dictionary.readFse cursor symbolType ≠ .error .impossible := by
+  intro h
+  simp only [Dictionary.readFse] at h
+  rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+  · exact Fse.decodeTable_ne _ _ _ hsub
+  · rcases bind_error_impossible_cases h with hsub | ⟨c, -, h⟩
+    · exact Bits.Cursor.skip_ne _ _ hsub
+    · cases h
+
+/-- The dictionary table check cannot return `.impossible`. -/
+theorem Dictionary.checked_ne (id : Nat) (content : ByteArray)
+    (huffmanTable : Option Huffman.Table)
+    (seqTables : Option Sequences.Tables) (reps : Execution.Reps)
+    (isFormatted : Bool) :
+    Dictionary.checked id content huffmanTable seqTables reps
+        isFormatted ≠ .error .impossible := by
+  unfold Dictionary.checked
+  split
+  · simp
+  · simp
+
+/-- A dictionary parse cannot return `.impossible`. -/
+theorem Dictionary.parseDictionary_ne (cfg : DecoderConfig)
+    (bytes : ByteArray) :
+    Dictionary.parseDictionary cfg bytes ≠ .error .impossible := by
+  intro h
+  simp only [Dictionary.parseDictionary] at h
+  by_cases hsize : bytes.size < 8
+  · rw [if_pos hsize] at h
+    cases h
+  · rw [if_neg hsize] at h
+    rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+    · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+    · obtain ⟨magic, cursor⟩ := p
+      by_cases hmagic : (magic != 0xEC30A437) = true
+      · rw [if_pos hmagic] at h
+        cases h
+      · rw [if_neg hmagic] at h
+        rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+        · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+        · obtain ⟨dictId, cursor⟩ := p
+          rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+          · exact Huffman.decodeHeader_ne _ _ hsub
+          · obtain ⟨table, cursor⟩ := p
+            rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+            · exact Dictionary.readFse_ne _ _ hsub
+            · obtain ⟨offsetTable, cursor⟩ := p
+              rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+              · exact Dictionary.readFse_ne _ _ hsub
+              · obtain ⟨matchTable, cursor⟩ := p
+                rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+                · exact Dictionary.readFse_ne _ _ hsub
+                · obtain ⟨litTable, cursor⟩ := p
+                  rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+                  · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+                  · obtain ⟨r1, cursor⟩ := p
+                    rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+                    · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+                    · obtain ⟨r2, cursor⟩ := p
+                      rcases bind_error_impossible_cases h with hsub | ⟨p, -, h⟩
+                      · exact Bits.Cursor.readUIntLE_ne _ _ hsub
+                      · obtain ⟨r3, cursor⟩ := p
+                        by_cases hreps : ([r1, r2, r3].any
+                            (fun r => r == 0 || r > cursor.rest.size)) = true
+                        · rw [if_pos hreps] at h
+                          simp only [throw_eq_error, Bind.bind,
+                            Except.bind] at h
+                          cases h
+                        · rw [if_neg hreps] at h
+                          exact Dictionary.checked_ne _ _ _ _ _ _ h
+
+/-- Resolving a decode dictionary cannot return `.impossible`:
+a parsed dictionary returns itself, and a bytes dictionary
+either parses (never to `.impossible`) or stops with the parse
+error. -/
+theorem DecodeDictionary.resolve_ne (cfg : DecoderConfig)
+    (dict : DecodeDictionary) :
+    dict.resolve cfg ≠ .error .impossible := by
+  cases dict with
+  | parsed d => simp [DecodeDictionary.resolve]
+  | bytes b =>
+    simpa [DecodeDictionary.resolve] using
+      Dictionary.parseDictionary_ne cfg b
+
 theorem decodeNextFrame_ne (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (cursor : Bits.Cursor) :
     decodeNextFrame cfg dict cursor ≠ .error .impossible := by
   intro h
@@ -8274,18 +8025,20 @@ theorem decodeNextFrame_ne (cfg : DecoderConfig)
         · exact Bits.Cursor.skip_ne _ _ hsub
         · cases h
     · rw [ite_eq_right hskip] at h
-      by_cases hmagic : (magic != Frame.zstdMagic) = true
-      · rw [ite_eq_left hmagic] at h
-        exact throw_ne_impossible (by decide) h
-      · rw [ite_eq_right hmagic] at h
-        exact Frame.decodeFrameAfterMagic_ne cfg dict
-          cursor1 h
+      rcases bind_error_impossible_cases h with hsub | ⟨resolved, -, h⟩
+      · exact DecodeDictionary.resolve_ne cfg dict hsub
+      · by_cases hmagic : (magic != Frame.zstdMagic) = true
+        · rw [ite_eq_left hmagic] at h
+          exact throw_ne_impossible (by decide) h
+        · rw [ite_eq_right hmagic] at h
+          exact Frame.decodeFrameAfterMagic_ne cfg resolved
+            cursor1 h
 
 /-- A successful frame step keeps the same input bytes, consumes
 at least the 8 bytes of magic and size, and stays within the
 input. -/
 theorem decodeNextFrame_ok (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (cursor : Bits.Cursor)
     {output : Array UInt8} {cursor' : Bits.Cursor}
     (h : decodeNextFrame cfg dict cursor = .ok (output, cursor')) :
@@ -8327,21 +8080,22 @@ theorem decodeNextFrame_ok (cfg : DecoderConfig)
     have hup2 : cursor2.pos ≤ cursor2.bytes.size := by omega
     exact ⟨hby3.trans (hby2.trans hby1), by omega, by omega⟩
   · rw [ite_eq_right hskip] at h
+    rcases bind_ok_cases h with ⟨resolved, -, h⟩
     by_cases hmagic : (magic != Frame.zstdMagic) = true
     · rw [ite_eq_left hmagic] at h
       simp only [throw_eq_error] at h
       cases h
     · rw [ite_eq_right hmagic] at h
       obtain ⟨hby, hpos, hle⟩ :=
-        Frame.decodeFrameAfterMagic_ok cfg dict cursor1 h
+        Frame.decodeFrameAfterMagic_ok cfg resolved cursor1 h
       exact ⟨hby.trans hby1, by omega, by omega⟩
 
-/-- The multi-frame decoder never returns `.impossible` (for a
-dictionary whose Huffman table, if any, is well-formed). Each
-accepted frame consumes at least 8 bytes, so `input.size + 1`
-passes of the frame loop must reach the end of the input. -/
+/-- The multi-frame decoder never returns `.impossible` for
+any decode dictionary. Each accepted frame consumes at least
+8 bytes, so `input.size + 1` passes of the frame loop must
+reach the end of the input. -/
 theorem decodeFrames_never_impossible (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (input : ByteArray) :
     decodeFrames cfg dict input ≠ .error .impossible := by
   rw [Monotonicity.decodeFrames_forIn]
@@ -8440,10 +8194,10 @@ theorem decodeFrames_never_impossible (cfg : DecoderConfig)
         simp only [List.length_nil] at hcount0 hbound0
         omega
 
-/-- The whole-input decoder never returns `.impossible` (for a
-dictionary whose Huffman table, if any, is well-formed). -/
+/-- The whole-input decoder never returns `.impossible` for
+any decode dictionary. -/
 theorem decode_never_impossible (cfg : DecoderConfig)
-    (dict : Dictionary.Dictionary)
+    (dict : DecodeDictionary)
     (input : ByteArray) :
     decode cfg input dict ≠ .error .impossible :=
   decodeFrames_never_impossible cfg dict input
@@ -8451,6 +8205,7 @@ theorem decode_never_impossible (cfg : DecoderConfig)
 /-- The strict decoder never returns `.impossible`. -/
 theorem decodeStrict_never_impossible (input : ByteArray) :
     decodeStrict input ≠ .error .impossible :=
-  decode_never_impossible strictestConfig Dictionary.empty input
+  decode_never_impossible strictestConfig
+    (.parsed Dictionary.empty) input
 
 end Zstd.Proofs

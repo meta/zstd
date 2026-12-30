@@ -718,6 +718,16 @@ generateSequences(U32* seed, frame_t* frame, SeqStore_t* seqStore,
 
         memcpy(srcPtr, literals, literalLen);
         srcPtr += literalLen;
+        /* The decoder clips history before each block. A block that
+         * starts below the window keeps the dictionary and all the
+         * output before it, while a later block keeps only the last
+         * window. Repeat offsets from a dropped dictionary can fall
+         * past that bound, so reroll them along with zero. */
+        {   size_t const blockStart = (size_t)((BYTE*)frame->src - (BYTE*)frame->srcStart);
+            size_t const retained = blockStart == 0 || blockStart < frame->header.windowSize
+                    ? blockStart + (info.useDict ? info.dictContentSize : 0)
+                    : frame->header.windowSize;
+            size_t const maxOffset = retained + (size_t)(srcPtr - (BYTE*)frame->src);
         do {
             if (RAND(seed) & 7) {
                 /* do a normal offset */
@@ -760,7 +770,8 @@ generateSequences(U32* seed, frame_t* frame, SeqStore_t* seqStore,
                     repIndex = MIN(2, randomRepIndex + 1);
                 }
             }
-        } while (((!info.useDict) && (offset > (size_t)((BYTE*)srcPtr - (BYTE*)frame->srcStart))) || offset == 0);
+        } while (offset == 0 || offset > maxOffset);
+        }
 
         {   BYTE* const dictEnd = ZSTD_maybeNullPtrAdd(info.dictContent, info.dictContentSize);
             size_t j;

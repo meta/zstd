@@ -82,7 +82,7 @@ def raw (content : ByteArray) : Dictionary :=
 
 /-- Read one dictionary FSE table description (§§5, 4.1.1),
 tagged as a dictionary stream for error reporting. -/
-private def readFse (cursor : Cursor)
+def readFse (cursor : Cursor)
     (symbolType : Sequences.SymbolType) :
     DecodeResult (Fse.Table × Cursor) := do
   let fwd : ForwardBits :=

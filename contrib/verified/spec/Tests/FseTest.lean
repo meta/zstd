@@ -28,3 +28,26 @@ example : (Zstd.Fse.Table.rle 65).accuracyLog = 0 := rfl
 example : (Zstd.Fse.Table.rle 65).entry 99
     = .ok { symbol := 65, numBits := 0, baseline := 0 } := rfl
 
+-- A description that ends exactly at a byte boundary (RFC 8878
+-- §4.1.1). The two bytes `00 3e` hold a five-bit table with
+-- probabilities [-1, 30, -1]. The last probability is a small
+-- value, and it ends at bit 16. A read of the full field first
+-- would ask for a seventeenth bit that the format does not use.
+example : (match Zstd.Fse.decodeTable
+    { bytes := ⟨#[0x00, 0x3E]⟩, bitPos := 0, stream := .sequences } 9 35 with
+  | .ok (.normal 5 entries, reader) =>
+    (reader.bitPos, reader.bytesConsumed,
+      (entries.toList.map (·.symbol)).count 0,
+      (entries.toList.map (·.symbol)).count 1,
+      (entries.toList.map (·.symbol)).count 2)
+  | _ => (0, 0, 0, 0, 0))
+  = (16, 2, 1, 30, 1) := by decide +kernel
+
+-- The extra bit is still a real bit when the value needs it.
+-- With one point remaining, the low bit 1 needs the top bit,
+-- and this reader ends before that bit.
+example : (match Zstd.Fse.readProbability
+    { bytes := ⟨#[0x80]⟩, bitPos := 7, stream := .sequences } 1 with
+  | .error (.streamTruncated .sequences) => true
+  | _ => false) = true := by decide +kernel
+

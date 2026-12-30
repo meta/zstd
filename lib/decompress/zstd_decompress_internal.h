@@ -256,11 +256,18 @@ MEM_STATIC size_t ZSTD_segmentSize(const void* end, const void* start)
     return end == start ? 0 : (size_t)((const char*)end - (const char*)start);
 }
 
+/*! ZSTD_clipHistory() :
+ *  Clip the retained history to the last window of output, once the
+ *  frame has decoded a window. `outputEnd` ends the current prefix,
+ *  and `decodedSize` is the output before the coming block or item.
+ *  This function cannot fail. */
+void ZSTD_clipHistory(ZSTD_DCtx* dctx, const void* outputEnd, U64 decodedSize);
+
 /*! ZSTD_checkContinuity() :
  *  check if next `dst` follows previous position, where decompression ended.
  *  If yes, do nothing (continue on current segment).
  *  If not, classify previous segment as "external dictionary", and start a new segment.
- *  A zero dstSize leaves history unchanged. Callers must only advance
+ *  A zero dstSize starts no new segment. Callers must only advance
  *  previousDstEnd when bytes are actually produced or inserted.
  *  This function cannot fail. */
 void ZSTD_checkContinuity(ZSTD_DCtx* dctx, const void* dst, size_t dstSize);

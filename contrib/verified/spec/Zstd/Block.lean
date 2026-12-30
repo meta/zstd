@@ -4,9 +4,9 @@
 A compressed block (RFC 8878 §3.1.1.3) has a literals section
 and a sequences section; executing the sequences against the
 literals and history produces the block output (§3.1.1.4). The
-decoder state a block needs is the history within `Window_Size`,
-the recent offsets, the previous Huffman table for treeless
-literals (§3.1.1.3.1.4), and the previous FSE table set for
+decoder state carried between blocks is the recent offsets,
+the previous Huffman table for treeless literals
+(§3.1.1.3.1.4), and the previous FSE table set for
 `Repeat_Mode` (§3.1.1.3.2.1). That per-frame state is the `Ctx`
 below. Raw and RLE blocks change none of it; only compressed
 blocks do.
@@ -15,6 +15,7 @@ blocks do.
 import Zstd.Basic
 import Zstd.Bits
 import Zstd.Dictionary
+import Zstd.History
 import Zstd.Literals
 import Zstd.Sequences
 import Zstd.Execution
@@ -25,23 +26,18 @@ namespace Zstd.Block
 structure Ctx where
   cfg : DecoderConfig
   windowSize : Nat
-  /-- History before this frame's output, as `Execution` sees it:
-  the dictionary content at frame start. A streaming caller that
-  decodes block by block through `decodeBlock` replaces this with
-  round-buffer history (`.window`) as the buffer slides. -/
-  externalHistory : ExternalHistory := .window ⟨#[]⟩
   huffmanTable : Option Huffman.Table := none
   seqTables : Option Sequences.Tables := none
   reps : Execution.Reps := {}
   deriving Inhabited
 
 /-- Initial block context for a frame: tables and repeat offsets come
-from the dictionary when present (RFC 8878 §§5, 3.1.1.5), and the
-dictionary content is the external history until the window slides
-past it (§5). -/
+from the dictionary when present (RFC 8878 §§5, 3.1.1.5). The
+frame loop holds the dictionary content and builds each
+block's history from it. -/
 def initialCtx (cfg : DecoderConfig) (windowSize : Nat)
     (dict : Dictionary.Dictionary) : Ctx :=
-  { cfg, windowSize, externalHistory := .dictionary dict.content,
+  { cfg, windowSize,
     huffmanTable := dict.huffmanTable, seqTables := dict.seqTables, reps := dict.reps }
 
 /-- The largest `Block_Maximum_Size` can be: 128 KiB, however large
@@ -49,10 +45,10 @@ def initialCtx (cfg : DecoderConfig) (windowSize : Nat)
 def maxBlockSize : Nat := 131072
 
 /-- Decode one compressed block's content (the bytes after its
-3-byte block header). `output` is the frame output before this block.
-Returns this block's output and the updated context. This is the
-block-level entry point a streaming API can build on. -/
-def decodeCompressedBlock (ctx : Ctx) (output : ByteArray)
+3-byte block header), against the retained `history` before
+this block. Returns this block's output and the updated
+context. -/
+def decodeCompressedBlock (ctx : Ctx) (history : History)
     (content : ByteArray) :
     DecodeResult (Array UInt8 × Ctx) := do
   let (literals, huffmanTable', litConsumed) ←
@@ -62,7 +58,7 @@ def decodeCompressedBlock (ctx : Ctx) (output : ByteArray)
     Sequences.decodeSequencesSection ctx.seqTables seqBytes
   let (blockOut, reps') ← Execution.executeSequences ctx.cfg
     ctx.windowSize (min ctx.windowSize maxBlockSize)
-    ctx.externalHistory output ⟨literals⟩ seqs ctx.reps
+    history ⟨literals⟩ seqs ctx.reps
   return (blockOut,
     { ctx with huffmanTable := huffmanTable', seqTables := seqTables', reps := reps' })
 
@@ -127,12 +123,12 @@ def parseBlock (blockMax : Nat) (cursor : Bits.Cursor) :
   | .reserved =>
     throw .reservedBlockType
 
-/-- Execute a parsed block against the frame output so far.
-`output` is the frame output before this block (the prefix
-matches may reach into). Returns this block's output and the
-updated context. A decompressed block is also bounded by
-`Block_Maximum_Size` (RFC 8878 §3.1.1.2.4). -/
-def executeBlock (blockMax : Nat) (ctx : Ctx) (output : ByteArray)
+/-- Execute a parsed block against the retained `history`
+before it. Returns this block's output and the updated
+context. A decompressed block is also bounded by
+`Block_Maximum_Size`
+(RFC 8878 §3.1.1.2.4). -/
+def executeBlock (blockMax : Nat) (ctx : Ctx) (history : History)
     (parsed : Parsed) :
     DecodeResult (Array UInt8 × Ctx) := do
   match parsed.blockType with
@@ -146,7 +142,7 @@ def executeBlock (blockMax : Nat) (ctx : Ctx) (output : ByteArray)
     | none => throw .impossible
   | .compressed =>
     let (blockOutput, ctx') ←
-      decodeCompressedBlock ctx output parsed.content
+      decodeCompressedBlock ctx history parsed.content
     if blockOutput.size > blockMax then
       throw .decompressedBlockTooLarge
     return (blockOutput, ctx')
@@ -154,17 +150,17 @@ def executeBlock (blockMax : Nat) (ctx : Ctx) (output : ByteArray)
     throw .reservedBlockType
 
 /-- Decode one block at the cursor: parse its header and
-content, then execute it. `output` is the frame output before
-this block. Returns whether this was the last block, *this
+content, then execute it against the retained `history`
+before it. Returns whether this was the last block, *this
 block's* output, the cursor after the block, and the updated
-context; `Frame` accumulates the block outputs into the frame
-output itself. This is the composed streaming entry point on
-top of `parseBlock` and `executeBlock`. -/
-def decodeBlock (blockMax : Nat) (ctx : Ctx) (output : ByteArray)
+context; `Frame`
+accumulates the block outputs into the frame output itself. -/
+def decodeBlock (blockMax : Nat) (ctx : Ctx) (history : History)
     (cursor : Bits.Cursor) :
     DecodeResult (Bool × Array UInt8 × Bits.Cursor × Ctx) := do
   let (parsed, cursor') ← parseBlock blockMax cursor
-  let (blockOutput, ctx') ← executeBlock blockMax ctx output parsed
+  let (blockOutput, ctx') ←
+    executeBlock blockMax ctx history parsed
   return (parsed.isLast, blockOutput, cursor', ctx')
 
 end Zstd.Block
