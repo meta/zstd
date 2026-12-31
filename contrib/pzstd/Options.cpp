@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <thread>
@@ -95,6 +97,7 @@ void usage() {
   std::fprintf(stderr, "  -C, --check            : integrity check (default)\n");
   std::fprintf(stderr, "      --no-check         : no integrity check\n");
   std::fprintf(stderr, "  -t, --test             : test compressed file integrity\n");
+  std::fprintf(stderr, "      --stream-size=#    : specify size of streaming input from stdin\n");
   std::fprintf(stderr, "  --                     : all arguments after \"--\" are treated as files\n");
 }
 } // anonymous namespace
@@ -103,7 +106,7 @@ Options::Options()
     : numThreads(defaultNumThreads()), maxWindowLog(23),
       compressionLevel(kDefaultCompressionLevel), decompress(false),
       overwrite(false), keepSource(true), writeMode(WriteMode::Auto),
-      checksum(true), verbosity(2) {}
+      checksum(true), verbosity(2), streamSrcSize(0) {}
 
 Options::Status Options::parse(int argc, const char **argv) {
   bool test = false;
@@ -135,6 +138,32 @@ Options::Status Options::parse(int argc, const char **argv) {
         maxWindowLog = 0;
       } else if (!std::strcmp(arg, "--no-check")) {
         checksum = false;
+      } else if (!std::strncmp(arg, "--stream-size", 13)) {
+        const char *val = nullptr;
+        if (arg[13] == '=') {
+          val = arg + 14;
+        } else if (arg[13] == 0) {
+          ++i;
+          if (i == argc) {
+            std::fprintf(stderr, "Option --stream-size requires an argument\n");
+            return Status::Failure;
+          }
+          val = argv[i];
+        } else {
+          isLongOption = false;
+        }
+        if (val != nullptr) {
+          char *end = nullptr;
+          errno = 0;
+          streamSrcSize = std::strtoull(val, &end, 10);
+          if (*val < '0' || *val > '9' || *end != 0 || errno == ERANGE) {
+            std::fprintf(stderr,
+                         "Option --stream-size expects a number, but '%s' "
+                         "provided\n",
+                         val);
+            return Status::Failure;
+          }
+        }
       } else if (!std::strcmp(arg, "--sparse")) {
         writeMode = WriteMode::Sparse;
         notSupported("Sparse mode");
@@ -362,6 +391,11 @@ Options::Status Options::parse(int argc, const char **argv) {
   if (inputFiles[0] == kStdIn && outputFile.empty()) {
     assert(inputFiles.size() == 1);
     outputFile = "-";
+  }
+
+  // The size of regular files is already known
+  if (inputFiles[0] != kStdIn) {
+    streamSrcSize = 0;
   }
 
   if (inputFiles[0] == kStdIn && IS_CONSOLE(stdin)) {

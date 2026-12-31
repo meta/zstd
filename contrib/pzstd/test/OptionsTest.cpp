@@ -21,7 +21,8 @@ bool operator==(const Options &lhs, const Options &rhs) {
          lhs.decompress == rhs.decompress && lhs.inputFiles == rhs.inputFiles &&
          lhs.outputFile == rhs.outputFile && lhs.overwrite == rhs.overwrite &&
          lhs.keepSource == rhs.keepSource && lhs.writeMode == rhs.writeMode &&
-         lhs.checksum == rhs.checksum && lhs.verbosity == rhs.verbosity;
+         lhs.checksum == rhs.checksum && lhs.verbosity == rhs.verbosity &&
+         lhs.streamSrcSize == rhs.streamSrcSize;
 }
 
 std::ostream &operator<<(std::ostream &out, const Options &opt) {
@@ -60,6 +61,8 @@ std::ostream &operator<<(std::ostream &out, const Options &opt) {
         << "checksum: " << opt.checksum;
     out << ",\n\t"
         << "verbosity: " << opt.verbosity;
+    out << ",\n\t"
+        << "streamSrcSize: " << opt.streamSrcSize;
   }
   out << "\n}";
   return out;
@@ -504,6 +507,36 @@ TEST(Options, InvalidOptions) {
     Options options;
     auto args = makeArray("-0", "x");
     EXPECT_FAILURE(options.parse(args.size(), args.data()));
+  }
+}
+
+TEST(Options, StreamSize) {
+  {
+    Options options;
+    auto args = makeArray("--stream-size=5000000000", "-o", "x");
+    EXPECT_SUCCESS(options.parse(args.size(), args.data()));
+    EXPECT_EQ(5000000000ULL, options.streamSrcSize);
+  }
+  {
+    Options options;
+    auto args = makeArray("--stream-size", "100", "-", "-o", "x");
+    EXPECT_SUCCESS(options.parse(args.size(), args.data()));
+    EXPECT_EQ(100ULL, options.streamSrcSize);
+  }
+  {
+    // Ignored when the input is a file
+    Options options;
+    auto args = makeArray("--stream-size=100", "x");
+    EXPECT_SUCCESS(options.parse(args.size(), args.data()));
+    EXPECT_EQ(0ULL, options.streamSrcSize);
+  }
+  for (const char *arg :
+       {"--stream-size", "--stream-size=", "--stream-size=x",
+        "--stream-size=-1", "--stream-size=10x", "--stream-sizes=10",
+        "--stream-size=99999999999999999999"}) {
+    Options options;
+    auto args = makeArray("-o", "x", arg);
+    EXPECT_FAILURE(options.parse(args.size(), args.data())) << arg;
   }
 }
 

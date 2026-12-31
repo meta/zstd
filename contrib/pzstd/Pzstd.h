@@ -101,7 +101,8 @@ class SharedState {
  *                      as soon as it is available
  * @param executor     The thread pool to run compression jobs in
  * @param fd           The input file descriptor
- * @param size         The size of the input file if known, 0 otherwise
+ * @param size         The size of the input if known, 0 otherwise. Must be exact
+ *                      if `parameters.fParams.contentSizeFlag` is set.
  * @param numThreads   The number of threads in the thread pool
  * @param parameters   The zstd parameters to use for compression
  * @returns            The number of bytes read from the file
