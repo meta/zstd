@@ -242,7 +242,10 @@ size_t ZSTD_compressBlock_fast_noDict_generic(
 _start: /* Requires: ip0 */
 
     step = stepSize;
-    nextStep = ip0 + kStepIncr;
+    if (MEM_32bits() && (ip0 >= ilimit || (size_t)(ilimit - ip0) <= step + 1)) {
+        goto _cleanup;
+    }
+    nextStep = (MEM_32bits() && (size_t)(ilimit - ip0) < kStepIncr) ? ilimit : ip0 + kStepIncr;
 
     /* calculate positions, ip0 - anchor == 0, so we skip step calc */
     ip1 = ip0 + 1;
@@ -330,6 +333,9 @@ _start: /* Requires: ip0 */
         /* advance to next positions */
         ip0 = ip1;
         ip1 = ip2;
+        if (MEM_32bits() && (size_t)(ilimit - ip1) <= step) {
+            break;
+        }
         ip2 = ip0 + step;
         ip3 = ip1 + step;
 
@@ -338,7 +344,7 @@ _start: /* Requires: ip0 */
             step++;
             PREFETCH_L1(ip1 + 64);
             PREFETCH_L1(ip1 + 128);
-            nextStep += kStepIncr;
+            nextStep = (MEM_32bits() && (size_t)(ilimit - nextStep) < kStepIncr) ? ilimit : nextStep + kStepIncr;
         }
     } while (ip3 < ilimit);
 
@@ -487,7 +493,7 @@ size_t ZSTD_compressBlock_fast_dictMatchState_generic(
     const BYTE* const base = ms->window.base;
     const BYTE* const istart = (const BYTE*)src;
     const BYTE* ip0 = istart;
-    const BYTE* ip1 = ip0 + stepSize; /* we assert below that stepSize >= 1 */
+    const BYTE* ip1; /* we assert below that stepSize >= 1 */
     const BYTE* anchor = istart;
     const U32   prefixStartIndex = ms->window.dictLimit;
     const BYTE* const prefixStart = base + prefixStartIndex;
@@ -534,6 +540,10 @@ size_t ZSTD_compressBlock_fast_dictMatchState_generic(
 
     /* Outer search loop */
     assert(stepSize >= 1);
+    if (MEM_32bits() && (istart > ilimit || stepSize > (size_t)(ilimit - istart))) {
+        goto _cleanup;
+    }
+    ip1 = istart + stepSize;
     while (ip1 <= ilimit) {   /* repcode check at (ip0 + 1) is safe because ip0 < ip1 */
         size_t mLength;
         size_t hash0 = ZSTD_hashPtr(ip0, hlog, mls);
@@ -546,7 +556,7 @@ size_t ZSTD_compressBlock_fast_dictMatchState_generic(
         U32 curr = (U32)(ip0 - base);
         size_t step = stepSize;
         const size_t kStepIncr = 1 << kSearchStrength;
-        const BYTE* nextStep = ip0 + kStepIncr;
+        const BYTE* nextStep = (MEM_32bits() && (size_t)(ilimit - ip0) < kStepIncr) ? ilimit + 1 : ip0 + kStepIncr;
 
         /* Inner search loop */
         while (1) {
@@ -615,10 +625,11 @@ size_t ZSTD_compressBlock_fast_dictMatchState_generic(
 
             if (ip1 >= nextStep) {
                 step++;
-                nextStep += kStepIncr;
+                nextStep = (MEM_32bits() && (size_t)(ilimit + 1 - nextStep) <= kStepIncr) ? ilimit + 1 : nextStep + kStepIncr;
             }
             ip0 = ip1;
-            ip1 = ip1 + step;
+            if (MEM_32bits() && step > (size_t)(ilimit - ip0)) goto _cleanup;
+            ip1 = ip0 + step;
             if (ip1 > ilimit) goto _cleanup;
 
             curr = (U32)(ip0 - base);
@@ -660,6 +671,7 @@ size_t ZSTD_compressBlock_fast_dictMatchState_generic(
 
         /* Prepare for next iteration */
         assert(ip0 == anchor);
+        if (MEM_32bits() && (ip0 > ilimit || stepSize > (size_t)(ilimit - ip0))) break;
         ip1 = ip0 + stepSize;
     }
 
@@ -766,7 +778,10 @@ size_t ZSTD_compressBlock_fast_extDict_generic(
 _start: /* Requires: ip0 */
 
     step = stepSize;
-    nextStep = ip0 + kStepIncr;
+    if (MEM_32bits() && (ip0 >= ilimit || (size_t)(ilimit - ip0) <= step + 1)) {
+        goto _cleanup;
+    }
+    nextStep = (MEM_32bits() && (size_t)(ilimit - ip0) < kStepIncr) ? ilimit : ip0 + kStepIncr;
 
     /* calculate positions, ip0 - anchor == 0, so we skip step calc */
     ip1 = ip0 + 1;
@@ -864,6 +879,9 @@ _start: /* Requires: ip0 */
         /* advance to next positions */
         ip0 = ip1;
         ip1 = ip2;
+        if (MEM_32bits() && (size_t)(ilimit - ip1) <= step) {
+            break;
+        }
         ip2 = ip0 + step;
         ip3 = ip1 + step;
 
@@ -872,7 +890,7 @@ _start: /* Requires: ip0 */
             step++;
             PREFETCH_L1(ip1 + 64);
             PREFETCH_L1(ip1 + 128);
-            nextStep += kStepIncr;
+            nextStep = (MEM_32bits() && (size_t)(ilimit - nextStep) < kStepIncr) ? ilimit : nextStep + kStepIncr;
         }
     } while (ip3 < ilimit);
 

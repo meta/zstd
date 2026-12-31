@@ -54,6 +54,9 @@
 #include "decompress/zstd_ddict.h" /* empty DDict storage invariants */
 #include "bitstream.h"    /* BIT_reloadDStream boundary tests */
 #include "dictBuilder/cover.h" /* COVER_selectDict */
+#if defined(__linux__) && (defined(__i386__) || defined(__ILP32__)) && !defined(__STRICT_ANSI__)
+#  include <sys/mman.h>
+#endif
 
 
 /*-************************************
@@ -4844,6 +4847,102 @@ static void test_decoderPointerBoundaries(unsigned tnb)
     DISPLAYLEVEL(3, "OK \n");
 }
 
+static void test_fastStepPointerBoundaries(unsigned tnb)
+{
+    static const int levels[] = { -13000, -100000 };
+    static const size_t sizes[] = { 7, 16 KB };
+    enum { maxSrcSize = 16 KB, dictSize = 1 KB };
+    size_t const compCap = ZSTD_compressBound(maxSrcSize);
+    BYTE* const dict = (BYTE*)malloc(dictSize);
+    BYTE* const comp = (BYTE*)malloc(compCap);
+    BYTE* const decoded = (BYTE*)malloc(maxSrcSize);
+    BYTE* const fallback = (BYTE*)malloc(maxSrcSize);
+    ZSTD_CCtx* const cctx = ZSTD_createCCtx();
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    BYTE* highMapping = NULL;
+    size_t const mapLen = 20 KB;
+    BYTE* srcTop;
+    size_t i;
+    unsigned s, l, mode;
+
+    DISPLAYLEVEL(3, "test%3u : ZSTD_compressBlock_fast step pointer boundaries : ", tnb);
+    CHECK(dict && comp && decoded && fallback && cctx && dctx);
+
+#if defined(__linux__) && (defined(__i386__) || defined(__ILP32__)) && !defined(__STRICT_ANSI__)
+#  ifndef MAP_ANONYMOUS
+#    ifdef MAP_ANON
+#      define MAP_ANONYMOUS MAP_ANON
+#    endif
+#  endif
+#  ifndef MAP_FIXED_NOREPLACE
+#    define MAP_FIXED_NOREPLACE 0x100000
+#  endif
+#  ifdef MAP_ANONYMOUS
+    {   size_t top;
+        for (top = (size_t)0 - 4096U; top >= (size_t)0 - (2U << 20); top -= 4096U) {
+            size_t const base = top - mapLen;
+            void* const p = mmap((void*)base, mapLen, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+            if (p == (void*)base) {
+                highMapping = (BYTE*)p;
+                break;
+            }
+            if (p != MAP_FAILED) munmap(p, mapLen);
+        }
+    }
+#  endif
+#endif
+
+    srcTop = highMapping ? (highMapping + mapLen) : (fallback + maxSrcSize);
+    for (i = 0; i < dictSize; ++i) dict[i] = (BYTE)(i * 31U + 7U);
+    for (i = 0; i < maxSrcSize; ++i) (srcTop - maxSrcSize)[i] = (BYTE)((i * 2654435761U) >> 24);
+
+    for (s = 0; s < COUNTOF(sizes); ++s) {
+        size_t const srcSize = sizes[s];
+        const BYTE* const src = srcTop - srcSize;
+        for (l = 0; l < COUNTOF(levels); ++l) {
+            ZSTD_CDict* const cdict = ZSTD_createCDict(dict, dictSize, levels[l]);
+            CHECK(cdict != NULL);
+            for (mode = 0; mode < 3; ++mode) {
+                size_t cSize, dSize;
+                CHECK_Z(ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters));
+                if (mode == 0) {
+                    cSize = ZSTD_compressCCtx(cctx, comp, compCap, src, srcSize, levels[l]);
+                    CHECK_Z(cSize);
+                    dSize = ZSTD_decompressDCtx(dctx, decoded, srcSize, comp, cSize);
+                } else if (mode == 1) {
+                    CHECK_Z(ZSTD_CCtx_setParameter(cctx, ZSTD_c_forceAttachDict, ZSTD_dictForceAttach));
+                    CHECK_Z(ZSTD_CCtx_refCDict(cctx, cdict));
+                    cSize = ZSTD_compress2(cctx, comp, compCap, src, srcSize);
+                    CHECK_Z(cSize);
+                    dSize = ZSTD_decompress_usingDict(dctx, decoded, srcSize, comp, cSize, dict, dictSize);
+                } else {
+                    cSize = ZSTD_compress_usingDict(cctx, comp, compCap, src, srcSize,
+                                                    dict, dictSize, levels[l]);
+                    CHECK_Z(cSize);
+                    dSize = ZSTD_decompress_usingDict(dctx, decoded, srcSize, comp, cSize, dict, dictSize);
+                }
+                CHECK_EQ(dSize, srcSize);
+                CHECK(!memcmp(decoded, src, srcSize));
+            }
+            ZSTD_freeCDict(cdict);
+        }
+    }
+
+#if defined(__linux__) && (defined(__i386__) || defined(__ILP32__)) && !defined(__STRICT_ANSI__)
+    if (highMapping) munmap(highMapping, mapLen);
+#else
+    (void)mapLen;
+#endif
+    ZSTD_freeCCtx(cctx);
+    ZSTD_freeDCtx(dctx);
+    free(fallback);
+    free(decoded);
+    free(comp);
+    free(dict);
+    DISPLAYLEVEL(3, "OK \n");
+}
+
 /* RFC 8878, section 4.2.1: "This specification limits the maximum code length to 11 bits." */
 static void test_huffmanCodeLength(unsigned tnb)
 {
@@ -5112,6 +5211,8 @@ static int basicUnitTests(U32 const seed, double compressibility)
     test_reservedFrameContentSize(testNb++);
 
     test_decoderPointerBoundaries(testNb++);
+
+    test_fastStepPointerBoundaries(testNb++);
 
     test_huffmanCodeLength(testNb++);
 
