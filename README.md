@@ -39,6 +39,8 @@ on the [Silesia compression corpus].
 [Silesia compression corpus]: https://sun.aei.polsl.pl//~sdeor/index.php?page=silesia
 [gcc]: https://gcc.gnu.org/
 
+![Decompression trade-offs: speed vs ratio](doc/images/zstd_enchmarks.svg)
+
 | Compressor name         | Ratio | Compression| Decompress.|
 | ---------------         | ------| -----------| ---------- |
 | **zstd 1.5.7 -1**       | 2.896 |   510 MB/s |  1550 MB/s |
