@@ -5959,6 +5959,35 @@ static int basicUnitTests(U32 const seed, double compressibility)
     }
     DISPLAYLEVEL(3, "OK \n");
 
+    DISPLAYLEVEL(3, "test%3i : in-place decompression margin with tiny-output blocks : ", testNb++);
+    {   /* Valid frame with FCS=3 and three compressed blocks, each generating
+         * one literal. The block payloads make the frame larger than the
+         * generated data plus the historical margin. */
+        BYTE const frame[24] = {
+            0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x03,
+            0x1C, 0x00, 0x00, 0x08, 'A', 0x00,
+            0x1C, 0x00, 0x00, 0x08, 'B', 0x00,
+            0x1D, 0x00, 0x00, 0x08, 'C', 0x00
+        };
+        size_t const outputSizeExpected = 3;
+        size_t const frameSize = sizeof(frame);
+        size_t const margin = ZSTD_decompressionMargin(frame, frameSize);
+        size_t const outputSize = outputSizeExpected + margin;
+        BYTE* const output = (BYTE*)malloc(outputSize);
+        BYTE* const input = output + outputSize - frameSize;
+        CHECK(output != NULL);
+        CHECK_Z(margin);
+        CHECK(frameSize <= outputSize);
+        memcpy(input, frame, frameSize);
+        {   size_t const dSize = ZSTD_decompress(output, outputSize, input, frameSize);
+            CHECK_Z(dSize);
+            CHECK_EQ(dSize, outputSizeExpected);
+            CHECK(!memcmp(output, "ABC", outputSizeExpected));
+        }
+        free(output);
+    }
+    DISPLAYLEVEL(3, "OK \n");
+
     DISPLAYLEVEL(3, "test%3i : Check block splitter with 64K literal length : ", testNb++);
     {   ZSTD_CCtx* cctx = ZSTD_createCCtx();
         size_t const srcSize = 256 * 1024;
