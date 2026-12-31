@@ -877,17 +877,25 @@ unsigned long long ZSTD_decompressBound(const void* src, size_t srcSize)
 
 size_t ZSTD_decompressionMargin(void const* src, size_t srcSize)
 {
+    const BYTE* const start = (const BYTE*)src;
     size_t margin = 0;
     unsigned maxBlockSize = 0;
+    U64 totalCompressedSize = 0;
+    U64 totalOutputSize = 0;
+    U64 requiredMargin = 0;
+    int allOutputSizesKnown = 1;
+    const BYTE* ip = start;
+    size_t remaining = srcSize;
 
-    /* Iterate over each frame */
-    while (srcSize > 0) {
-        ZSTD_frameSizeInfo const frameSizeInfo = ZSTD_findFrameSizeInfo(src, srcSize, ZSTD_f_zstd1);
+    /* First pass: validate every frame, compute the historical margin, and
+     * total compressed and generated sizes. */
+    while (remaining > 0) {
+        ZSTD_frameSizeInfo const frameSizeInfo = ZSTD_findFrameSizeInfo(ip, remaining, ZSTD_f_zstd1);
         size_t const compressedSize = frameSizeInfo.compressedSize;
         unsigned long long const decompressedBound = frameSizeInfo.decompressedBound;
         ZSTD_FrameHeader zfh;
 
-        FORWARD_IF_ERROR(ZSTD_getFrameHeader(&zfh, src, srcSize), "");
+        FORWARD_IF_ERROR(ZSTD_getFrameHeader(&zfh, ip, remaining), "");
         if (ZSTD_isError(compressedSize) || decompressedBound == ZSTD_CONTENTSIZE_ERROR)
             return ERROR(corruption_detected);
 
@@ -901,19 +909,128 @@ size_t ZSTD_decompressionMargin(void const* src, size_t srcSize)
 
             /* Compute the max block size */
             maxBlockSize = MAX(maxBlockSize, zfh.blockSizeMax);
+
+            if (zfh.frameContentSize == ZSTD_CONTENTSIZE_UNKNOWN
+                    || totalOutputSize > ((U64)-1) - zfh.frameContentSize) {
+                allOutputSizesKnown = 0;
+            } else {
+                totalOutputSize += zfh.frameContentSize;
+            }
         } else {
             assert(zfh.frameType == ZSTD_skippableFrame);
             /* Add the entire skippable frame size to our margin. */
             margin += compressedSize;
         }
 
-        assert(srcSize >= compressedSize);
-        src = (const BYTE*)src + compressedSize;
-        srcSize -= compressedSize;
+        totalCompressedSize += (U64)compressedSize;
+        assert(remaining >= compressedSize);
+        ip += compressedSize;
+        remaining -= compressedSize;
     }
 
     /* Add the max block size back to the margin. */
     margin += maxBlockSize;
+
+    /* With an unknown output size, a valid frame may contain compressed blocks
+     * that generate very little output. Covering the full compressed input is
+     * always enough for in-place decompression. */
+    if (!allOutputSizesKnown) {
+        size_t const compressedMargin = (size_t)totalCompressedSize;
+        return MAX(margin, compressedMargin);
+    }
+
+    /* The whole compressed input must fit in the output buffer. */
+    if (totalCompressedSize > totalOutputSize) {
+        U64 const need = totalCompressedSize - totalOutputSize;
+        if (need > requiredMargin) requiredMargin = need;
+    }
+
+    /* Second pass: at each block boundary, the output produced so far must fit
+     * before the start of the block's payload. Bound the output produced after
+     * each block using the frame content size and the maximum output of each
+     * block type. */
+    ip = start;
+    remaining = srcSize;
+    {   U64 consumed = 0;
+        U64 outputBeforeFrame = 0;
+
+        while (remaining > 0) {
+            ZSTD_frameSizeInfo const frameSizeInfo = ZSTD_findFrameSizeInfo(ip, remaining, ZSTD_f_zstd1);
+            size_t const compressedSize = frameSizeInfo.compressedSize;
+            ZSTD_FrameHeader zfh;
+            FORWARD_IF_ERROR(ZSTD_getFrameHeader(&zfh, ip, remaining), "");
+
+            if (zfh.frameType == ZSTD_skippableFrame) {
+                consumed += (U64)compressedSize;
+                ip += compressedSize;
+                remaining -= compressedSize;
+                continue;
+            }
+
+            {   const BYTE* blockPtr = ip + zfh.headerSize;
+                size_t blockBytesRemaining = compressedSize - zfh.headerSize;
+                U64 frameOutputUpperBound = 0;
+
+                consumed += zfh.headerSize;
+                while (1) {
+                    blockProperties_t blockProperties;
+                    size_t const blockPayloadSize = ZSTD_getcBlockSize(blockPtr, blockBytesRemaining, &blockProperties);
+                    U64 blockOutputUpperBound;
+                    U64 outputAfterBlockUpperBound;
+                    U64 remainingCompressed;
+                    U64 minRemainingOutput;
+
+                    if (ZSTD_isError(blockPayloadSize)) return ERROR(corruption_detected);
+                    switch (blockProperties.blockType) {
+                    case bt_raw:
+                        blockOutputUpperBound = (U64)blockPayloadSize;
+                        break;
+                    case bt_rle:
+                        blockOutputUpperBound = (U64)blockProperties.origSize;
+                        break;
+                    case bt_compressed:
+                        blockOutputUpperBound = (U64)zfh.blockSizeMax;
+                        break;
+                    case bt_reserved:
+                    default:
+                        return ERROR(corruption_detected);
+                    }
+
+                    frameOutputUpperBound += MIN(blockOutputUpperBound,
+                                                 (U64)zfh.frameContentSize - frameOutputUpperBound);
+                    outputAfterBlockUpperBound = outputBeforeFrame + frameOutputUpperBound;
+                    remainingCompressed = totalCompressedSize
+                                        - (consumed + ZSTD_blockHeaderSize);
+                    minRemainingOutput = totalOutputSize - outputAfterBlockUpperBound;
+
+                    if (remainingCompressed > minRemainingOutput) {
+                        U64 const need = remainingCompressed - minRemainingOutput;
+                        if (need > requiredMargin) requiredMargin = need;
+                    }
+
+                    assert(blockBytesRemaining >= ZSTD_blockHeaderSize + blockPayloadSize);
+                    blockPtr += ZSTD_blockHeaderSize + blockPayloadSize;
+                    blockBytesRemaining -= ZSTD_blockHeaderSize + blockPayloadSize;
+                    consumed += ZSTD_blockHeaderSize + blockPayloadSize;
+                    if (blockProperties.lastBlock) break;
+                }
+
+                if (zfh.checksumFlag) {
+                    RETURN_ERROR_IF(blockBytesRemaining < 4, corruption_detected, "");
+                    consumed += 4;
+                    blockBytesRemaining -= 4;
+                }
+                RETURN_ERROR_IF(blockBytesRemaining != 0, corruption_detected, "");
+                outputBeforeFrame += zfh.frameContentSize;
+            }
+
+            ip += compressedSize;
+            remaining -= compressedSize;
+        }
+    }
+
+    RETURN_ERROR_IF(requiredMargin > (U64)(size_t)-1, frameParameter_windowTooLarge, "");
+    if ((size_t)requiredMargin > margin) margin = (size_t)requiredMargin;
 
     return margin;
 }
