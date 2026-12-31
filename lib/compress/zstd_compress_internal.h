@@ -897,7 +897,7 @@ MEM_STATIC size_t
 ZSTD_count_2segments(const BYTE* ip, const BYTE* match,
                      const BYTE* iEnd, const BYTE* mEnd, const BYTE* iStart)
 {
-    const BYTE* const vEnd = MIN( ip + (mEnd - match), iEnd);
+    const BYTE* const vEnd = ip + MIN((size_t)(iEnd - ip), (size_t)(mEnd - match));
     size_t const matchLength = ZSTD_count(ip, match, vEnd);
     if (match + matchLength != mEnd) return matchLength;
     DEBUGLOG(7, "ZSTD_count_2segments: found a 2-parts match (current length==%zu)", matchLength);
