@@ -437,6 +437,18 @@ unsigned ZSTD_isSkippableFrame(const void* buffer, size_t size)
     return 0;
 }
 
+/* Size of the Frame Header that starts with a prefix of @minInputSize bytes,
+ * whose last byte is the Frame_Header_Descriptor @fhd. */
+static size_t ZSTD_frameHeaderSize_fromDescriptor(BYTE fhd, size_t minInputSize)
+{
+    U32 const dictID= fhd & 3;
+    U32 const singleSegment = (fhd >> 5) & 1;
+    U32 const fcsId = fhd >> 6;
+    return minInputSize + !singleSegment
+         + ZSTD_did_fieldSize[dictID] + ZSTD_fcs_fieldSize[fcsId]
+         + (singleSegment && !fcsId);
+}
+
 /** ZSTD_frameHeaderSize_internal() :
  *  srcSize must be large enough to reach header size fields.
  *  note : only works for formats ZSTD_f_zstd1 and ZSTD_f_zstd1_magicless.
@@ -447,14 +459,7 @@ static size_t ZSTD_frameHeaderSize_internal(const void* src, size_t srcSize, ZST
     size_t const minInputSize = ZSTD_startingInputLength(format);
     RETURN_ERROR_IF(srcSize < minInputSize, srcSize_wrong, "");
 
-    {   BYTE const fhd = ((const BYTE*)src)[minInputSize-1];
-        U32 const dictID= fhd & 3;
-        U32 const singleSegment = (fhd >> 5) & 1;
-        U32 const fcsId = fhd >> 6;
-        return minInputSize + !singleSegment
-             + ZSTD_did_fieldSize[dictID] + ZSTD_fcs_fieldSize[fcsId]
-             + (singleSegment && !fcsId);
-    }
+    return ZSTD_frameHeaderSize_fromDescriptor(((const BYTE*)src)[minInputSize-1], minInputSize);
 }
 
 /** ZSTD_frameHeaderSize() :
@@ -528,13 +533,10 @@ size_t ZSTD_getFrameHeader_advanced(ZSTD_FrameHeader* zfhPtr, const void* src, s
         RETURN_ERROR(prefix_unknown, "");
     }
 
-    /* ensure there is enough `srcSize` to fully read/decode frame header */
-    {   size_t const fhsize = ZSTD_frameHeaderSize_internal(src, srcSize, format);
-        if (srcSize < fhsize) return fhsize;
-        zfhPtr->headerSize = (U32)fhsize;
-    }
-
-    {   BYTE const fhdByte = ip[minInputSize-1];
+    {   /* Read the descriptor only once: the fields read below are the ones that
+         * the size check covers, even if `src` is modified concurrently. */
+        BYTE const fhdByte = *(const volatile BYTE*)(ip + minInputSize-1);
+        size_t const fhsize = ZSTD_frameHeaderSize_fromDescriptor(fhdByte, minInputSize);
         size_t pos = minInputSize;
         U32 const dictIDSizeCode = fhdByte&3;
         U32 const checksumFlag = (fhdByte>>2)&1;
@@ -543,6 +545,11 @@ size_t ZSTD_getFrameHeader_advanced(ZSTD_FrameHeader* zfhPtr, const void* src, s
         U64 windowSize = 0;
         U32 dictID = 0;
         U64 frameContentSize = ZSTD_CONTENTSIZE_UNKNOWN;
+
+        /* ensure there is enough `srcSize` to fully read/decode frame header */
+        if (srcSize < fhsize) return fhsize;
+        zfhPtr->headerSize = (U32)fhsize;
+
         RETURN_ERROR_IF((fhdByte & 0x08) != 0, frameParameter_unsupported,
                         "reserved bits, must be zero");
 
