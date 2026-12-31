@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <thread>
@@ -32,16 +34,6 @@ unsigned defaultNumThreads() {
 
 unsigned parseUnsigned(const char **arg) {
   unsigned result = 0;
-  while (**arg >= '0' && **arg <= '9') {
-    result *= 10;
-    result += **arg - '0';
-    ++(*arg);
-  }
-  return result;
-}
-
-unsigned long long parseUnsignedLL(const char **arg) {
-  unsigned long long result = 0;
   while (**arg >= '0' && **arg <= '9') {
     result *= 10;
     result += **arg - '0';
@@ -105,7 +97,7 @@ void usage() {
   std::fprintf(stderr, "  -C, --check            : integrity check (default)\n");
   std::fprintf(stderr, "      --no-check         : no integrity check\n");
   std::fprintf(stderr, "  -t, --test             : test compressed file integrity\n");
-  std::fprintf(stderr, "      --stream-size=#    : specify known total input size for stdin compression\n");
+  std::fprintf(stderr, "      --stream-size=#    : specify size of streaming input from stdin\n");
   std::fprintf(stderr, "  --                     : all arguments after \"--\" are treated as files\n");
 }
 } // anonymous namespace
@@ -161,11 +153,16 @@ Options::Status Options::parse(int argc, const char **argv) {
           isLongOption = false;
         }
         if (val != nullptr) {
-          if (*val < '0' || *val > '9') {
-            std::fprintf(stderr, "Option --stream-size expects a number, but '%s' provided\n", val);
+          char *end = nullptr;
+          errno = 0;
+          streamSrcSize = std::strtoull(val, &end, 10);
+          if (*val < '0' || *val > '9' || *end != 0 || errno == ERANGE) {
+            std::fprintf(stderr,
+                         "Option --stream-size expects a number, but '%s' "
+                         "provided\n",
+                         val);
             return Status::Failure;
           }
-          streamSrcSize = parseUnsignedLL(&val);
         }
       } else if (!std::strcmp(arg, "--sparse")) {
         writeMode = WriteMode::Sparse;
@@ -394,6 +391,11 @@ Options::Status Options::parse(int argc, const char **argv) {
   if (inputFiles[0] == kStdIn && outputFile.empty()) {
     assert(inputFiles.size() == 1);
     outputFile = "-";
+  }
+
+  // The size of regular files is already known
+  if (inputFiles[0] != kStdIn) {
+    streamSrcSize = 0;
   }
 
   if (inputFiles[0] == kStdIn && IS_CONSOLE(stdin)) {
