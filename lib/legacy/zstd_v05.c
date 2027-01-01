@@ -3448,7 +3448,9 @@ size_t ZSTDv05_decompress_usingDict(ZSTDv05_DCtx* dctx,
                                  const void* src, size_t srcSize,
                                  const void* dict, size_t dictSize)
 {
-    ZSTDv05_decompressBegin_usingDict(dctx, dict, dictSize);
+    {   size_t const errorCode = ZSTDv05_decompressBegin_usingDict(dctx, dict, dictSize);
+        if (ZSTDv05_isError(errorCode)) return errorCode;
+    }
     ZSTDv05_checkContinuity(dctx, dst);
     return ZSTDv05_decompress_continueDCtx(dctx, dst, maxDstSize, src, srcSize);
 }
