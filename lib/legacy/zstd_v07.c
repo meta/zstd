@@ -3546,6 +3546,7 @@ size_t ZSTDv07_execSequence(BYTE* op,
 
     /* check */
     assert(oend >= op);
+    if (sequence.offset == 0) return ERROR(corruption_detected);
     if (sequence.litLength + WILDCOPY_OVERLENGTH > (size_t)(oend - op)) return ERROR(dstSize_tooSmall);
     if (sequenceLength > (size_t)(oend - op)) return ERROR(dstSize_tooSmall);
     assert(litLimit >= *litPtr);
@@ -3823,7 +3824,9 @@ size_t ZSTDv07_decompress_usingDict(ZSTDv07_DCtx* dctx,
                                  const void* src, size_t srcSize,
                                  const void* dict, size_t dictSize)
 {
-    ZSTDv07_decompressBegin_usingDict(dctx, dict, dictSize);
+    {   size_t const errorCode = ZSTDv07_decompressBegin_usingDict(dctx, dict, dictSize);
+        if (ZSTDv07_isError(errorCode)) return errorCode;
+    }
     ZSTDv07_checkContinuity(dctx, dst);
     return ZSTDv07_decompressFrame(dctx, dst, dstCapacity, src, srcSize);
 }
@@ -4080,9 +4083,17 @@ static size_t ZSTDv07_loadEntropy(ZSTDv07_DCtx* dctx, const void* const dict, si
     }
 
     if (dictPtr+12 > dictEnd) return ERROR(dictionary_corrupted);
-    dctx->rep[0] = MEM_readLE32(dictPtr+0); if (dctx->rep[0] == 0 || dctx->rep[0] >= dictSize) return ERROR(dictionary_corrupted);
-    dctx->rep[1] = MEM_readLE32(dictPtr+4); if (dctx->rep[1] == 0 || dctx->rep[1] >= dictSize) return ERROR(dictionary_corrupted);
-    dctx->rep[2] = MEM_readLE32(dictPtr+8); if (dctx->rep[2] == 0 || dctx->rep[2] >= dictSize) return ERROR(dictionary_corrupted);
+    {   U32 const rep0 = MEM_readLE32(dictPtr+0);
+        U32 const rep1 = MEM_readLE32(dictPtr+4);
+        U32 const rep2 = MEM_readLE32(dictPtr+8);
+        if (rep0 == 0 || rep0 >= dictSize
+            || rep1 == 0 || rep1 >= dictSize
+            || rep2 == 0 || rep2 >= dictSize)
+            return ERROR(dictionary_corrupted);
+        dctx->rep[0] = rep0;
+        dctx->rep[1] = rep1;
+        dctx->rep[2] = rep2;
+    }
     dictPtr += 12;
 
     dctx->litEntropy = dctx->fseEntropy = 1;
@@ -4091,12 +4102,13 @@ static size_t ZSTDv07_loadEntropy(ZSTDv07_DCtx* dctx, const void* const dict, si
 
 static size_t ZSTDv07_decompress_insertDictionary(ZSTDv07_DCtx* dctx, const void* dict, size_t dictSize)
 {
+    U32 dictID;
     if (dictSize < 8) return ZSTDv07_refDictContent(dctx, dict, dictSize);
     {   U32 const magic = MEM_readLE32(dict);
         if (magic != ZSTDv07_DICT_MAGIC) {
             return ZSTDv07_refDictContent(dctx, dict, dictSize);   /* pure content mode */
     }   }
-    dctx->dictID = MEM_readLE32((const char*)dict + 4);
+    dictID = MEM_readLE32((const char*)dict + 4);
 
     /* load entropy tables */
     dict = (const char*)dict + 8;
@@ -4106,6 +4118,7 @@ static size_t ZSTDv07_decompress_insertDictionary(ZSTDv07_DCtx* dctx, const void
         dict = (const char*)dict + eSize;
         dictSize -= eSize;
     }
+    dctx->dictID = dictID;
 
     /* reference dictionary content */
     return ZSTDv07_refDictContent(dctx, dict, dictSize);

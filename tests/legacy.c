@@ -299,7 +299,8 @@ static int testDecompressBoundConcatenation(const char* compressed, size_t compr
 
 static int testDictionaryAPI(unsigned version,
                              const char* compressed, size_t compressedSize,
-                             const void* dict, size_t dictSize)
+                             const void* dict, size_t dictSize,
+                             int expectCorruptedDict)
 {
     size_t const expectedSize = strlen(BLOCK);
     char* const decoded = malloc(expectedSize);
@@ -316,13 +317,21 @@ static int testDictionaryAPI(unsigned version,
 
     ret = ZSTD_decompress_usingDict(dctx, decoded, expectedSize,
                                     compressed, compressedSize, dict, dictSize);
-    if (ZSTD_isError(ret)) {
-        DISPLAY("ERROR: ZSTD_decompress_usingDict: %s\n", ZSTD_getErrorName(ret));
-        goto cleanup;
-    }
-    if (ret != expectedSize || memcmp(decoded, BLOCK, expectedSize) != 0) {
-        DISPLAY("ERROR: Wrong decoded output with dictionary\n");
-        goto cleanup;
+    if (expectCorruptedDict) {
+        if (ZSTD_getErrorCode(ret) != ZSTD_error_dictionary_corrupted) {
+            DISPLAY("ERROR: ZSTD_decompress_usingDict expected dictionary_corrupted, got %s\n",
+                    ZSTD_getErrorName(ret));
+            goto cleanup;
+        }
+    } else {
+        if (ZSTD_isError(ret)) {
+            DISPLAY("ERROR: ZSTD_decompress_usingDict: %s\n", ZSTD_getErrorName(ret));
+            goto cleanup;
+        }
+        if (ret != expectedSize || memcmp(decoded, BLOCK, expectedSize) != 0) {
+            DISPLAY("ERROR: Wrong decoded output with dictionary\n");
+            goto cleanup;
+        }
     }
 
     /* Formats older than v0.4 have no streaming decoder. */
@@ -335,11 +344,26 @@ static int testDictionaryAPI(unsigned version,
     if (ZSTD_isError(ret)) goto error;
     /* Keep the exact-sized allocation visible to ASan. */
     ret = ZSTD_DCtx_loadDictionary_byReference(dctx, dict, dictSize);
-    if (ZSTD_isError(ret)) goto error;
+    if (ZSTD_isError(ret)) {
+        if (expectCorruptedDict && ZSTD_getErrorCode(ret) == ZSTD_error_dictionary_corrupted) {
+            result = 0;
+            goto cleanup;
+        }
+        goto error;
+    }
     do {
         size_t const oldInputPos = input.pos;
         size_t const oldOutputPos = output.pos;
         ret = ZSTD_decompressStream(dctx, &output, &input);
+        if (expectCorruptedDict) {
+            if (ZSTD_getErrorCode(ret) != ZSTD_error_dictionary_corrupted) {
+                DISPLAY("ERROR: ZSTD_decompressStream expected dictionary_corrupted, got %s\n",
+                        ZSTD_getErrorName(ret));
+                goto cleanup;
+            }
+            result = 0;
+            goto cleanup;
+        }
         if (ZSTD_isError(ret)) goto error;
         if (ret != 0 && input.pos == oldInputPos && output.pos == oldOutputPos) {
             DISPLAY("ERROR: Dictionary stream made no progress\n");
@@ -406,16 +430,18 @@ static int testLegacyDictionaries(void)
                 /* v0.5 and v0.6 have a four-byte magic, while v0.7
                  * also has a four-byte dictionary ID. Every truncated
                  * header must be treated as raw dictionary content.
-                 * For v0.5 and v0.6, sizes 4 to 8 keep the magic but
-                 * truncate the entropy tables, which must not be read
-                 * past their end. v0.7 stops at 7: from 8 bytes, its
-                 * magic is parsed as a zstd dictionary. */
+                 * From the full magic/header size onward (4 bytes for
+                 * v0.5/v0.6, 8 bytes for v0.7), the truncated entropy
+                 * tables must be rejected without reading past the end. */
                 if (frames[f].version < 5 || frames[f].version > 7) continue;
                 dictContent[0] = (unsigned char)(0x30 + frames[f].version);
-                maxSize = frames[f].version == 7 ? 7 : 8;
+                maxSize = 8;
             }
             for (dictSize = 0; dictSize <= maxSize; ++dictSize) {
                 void* const dict = malloc(dictSize == 0 ? 1 : dictSize);
+                int const expectCorrupted = (pattern == 1)
+                    && ((frames[f].version <= 6 && dictSize >= 4)
+                        || (frames[f].version == 7 && dictSize >= 8));
                 int failed;
                 if (dict == NULL) {
                     DISPLAY("ERROR: Not enough memory!\n");
@@ -424,7 +450,8 @@ static int testLegacyDictionaries(void)
                 memcpy(dict, dictContent, dictSize);
                 failed = testDictionaryAPI(frames[f].version,
                                            frames[f].data, frames[f].size,
-                                           dict, dictSize);
+                                           dict, dictSize,
+                                           expectCorrupted);
                 free(dict);
                 if (failed) {
                     DISPLAY("ERROR: v0.%u dictionary of size %u, pattern %u\n",
@@ -437,6 +464,134 @@ static int testLegacyDictionaries(void)
     DISPLAY("Legacy dictionary API OK\n");
     return 0;
 }
+
+
+#if (ZSTD_LEGACY_SUPPORT <= 7)
+static int testLegacyCorruptedDictRepZero(void)
+{
+    /* v0.7 dictionary with valid magic, dictID, HUF direct weights, and three
+     * FSE NCount headers, followed by rep offsets where one entry is zero.
+     * Previously ZSTDv07_loadEntropy() stored rep[i] = 0 before returning
+     * dictionary_corrupted, and both ZSTDv07_decompress_usingDict() and
+     * ZSTD_initLegacyStream() discarded the error, allowing a subsequent
+     * sequence using that repcode to read uninitialized output buffer memory. */
+    static const unsigned char v07Frame[] = {
+        0x27, 0xB5, 0x2F, 0xFD, 0x20, 42,
+        0x00, 0x00, 15,
+        0x88, 'P', 'R', 'E', 'F', 'I', 'X', ':', ':',
+        0x01, 0x54, 0x08, 0x00, 0x1F, 0x01,
+        0xC0, 0x00, 0x00
+    };
+    unsigned char badDict[44];
+    unsigned char output[64];
+    ZSTD_DCtx* const dctx = ZSTD_createDCtx();
+    unsigned repIdx;
+    int result = 1;
+
+    if (dctx == NULL) {
+        DISPLAY("ERROR: Not enough memory!\n");
+        return 1;
+    }
+
+    for (repIdx = 0; repIdx < 3; ++repIdx) {
+        size_t ret;
+        ZSTD_inBuffer inb = { v07Frame, sizeof(v07Frame), 0 };
+        ZSTD_outBuffer outb = { output, sizeof(output), 0 };
+
+        memset(badDict, 0, sizeof(badDict));
+        badDict[0] = 0x37; badDict[1] = 0xA4; badDict[2] = 0x30; badDict[3] = 0xEC;
+        badDict[4] = 0x44; badDict[5] = 0x33; badDict[6] = 0x22; badDict[7] = 0x11;
+        badDict[8] = 128;  badDict[9] = 0x10;
+        badDict[10] = 0x10; badDict[11] = 0x3F;
+        badDict[12] = 0x10; badDict[13] = 0x3F;
+        badDict[14] = 0x10; badDict[15] = 0x3F;
+        badDict[16] = (unsigned char)(repIdx == 0 ? 0 : 1);
+        badDict[20] = (unsigned char)(repIdx == 1 ? 0 : 4);
+        badDict[24] = (unsigned char)(repIdx == 2 ? 0 : 8);
+        memset(badDict + 28, 'D', 16);
+
+        memset(output, 0xA5, sizeof(output));
+        ret = ZSTD_decompress_usingDict(dctx, output, sizeof(output),
+                                        v07Frame, sizeof(v07Frame),
+                                        badDict, sizeof(badDict));
+        if (ZSTD_getErrorCode(ret) != ZSTD_error_dictionary_corrupted) {
+            DISPLAY("ERROR: v0.7 1-shot rep[%u]=0 expected dictionary_corrupted, got %s\n",
+                    repIdx, ZSTD_getErrorName(ret));
+            goto cleanup;
+        }
+
+        ret = ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters);
+        if (ZSTD_isError(ret)) goto cleanup;
+        ret = ZSTD_DCtx_refPrefix(dctx, badDict, sizeof(badDict));
+        if (ZSTD_isError(ret)) goto cleanup;
+        memset(output, 0, sizeof(output));
+        ret = ZSTD_decompressStream(dctx, &outb, &inb);
+        if (ZSTD_getErrorCode(ret) != ZSTD_error_dictionary_corrupted) {
+            DISPLAY("ERROR: v0.7 stream rep[%u]=0 expected dictionary_corrupted, got %s\n",
+                    repIdx, ZSTD_getErrorName(ret));
+            goto cleanup;
+        }
+        if (outb.pos != 0) {
+            DISPLAY("ERROR: v0.7 stream rep[%u]=0 produced %zu bytes on error\n",
+                    repIdx, outb.pos);
+            goto cleanup;
+        }
+    }
+
+#if (ZSTD_LEGACY_SUPPORT <= 6)
+    /* Verify cross-version stream reuse after a failed legacy stream init:
+     * valid v0.6 -> failed v0.7 corrupted dict -> valid v0.6 -> free. */
+    {
+        size_t const blockSize = strlen(BLOCK);
+        char* const blockOut = malloc(blockSize);
+        if (blockOut == NULL) goto cleanup;
+        {
+            ZSTD_inBuffer in6a = { FRAME_V06, FRAME_V06_SIZE, 0 };
+            ZSTD_outBuffer out6a = { blockOut, blockSize, 0 };
+            ZSTD_inBuffer in7 = { v07Frame, sizeof(v07Frame), 0 };
+            ZSTD_outBuffer out7 = { output, sizeof(output), 0 };
+            ZSTD_inBuffer in6b = { FRAME_V06, FRAME_V06_SIZE, 0 };
+            ZSTD_outBuffer out6b = { blockOut, blockSize, 0 };
+            size_t ret;
+
+            ret = ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters);
+            if (!ZSTD_isError(ret)) ret = ZSTD_decompressStream(dctx, &out6a, &in6a);
+            if (ret != 0 || out6a.pos != blockSize || memcmp(blockOut, BLOCK, blockSize) != 0) {
+                DISPLAY("ERROR: cross-version initial v0.6 decode failed: %s\n", ZSTD_getErrorName(ret));
+                free(blockOut);
+                goto cleanup;
+            }
+
+            ret = ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters);
+            if (!ZSTD_isError(ret)) ret = ZSTD_DCtx_refPrefix(dctx, badDict, sizeof(badDict));
+            if (!ZSTD_isError(ret)) ret = ZSTD_decompressStream(dctx, &out7, &in7);
+            if (ZSTD_getErrorCode(ret) != ZSTD_error_dictionary_corrupted) {
+                DISPLAY("ERROR: cross-version v0.7 bad dict expected dictionary_corrupted, got %s\n",
+                        ZSTD_getErrorName(ret));
+                free(blockOut);
+                goto cleanup;
+            }
+
+            ret = ZSTD_DCtx_reset(dctx, ZSTD_reset_session_and_parameters);
+            if (!ZSTD_isError(ret)) ret = ZSTD_decompressStream(dctx, &out6b, &in6b);
+            if (ret != 0 || out6b.pos != blockSize || memcmp(blockOut, BLOCK, blockSize) != 0) {
+                DISPLAY("ERROR: cross-version recovery v0.6 decode failed: %s\n", ZSTD_getErrorName(ret));
+                free(blockOut);
+                goto cleanup;
+            }
+        }
+        free(blockOut);
+    }
+#endif
+
+    DISPLAY("Legacy corrupted dictionary checks OK\n");
+    result = 0;
+
+cleanup:
+    ZSTD_freeDCtx(dctx);
+    return result;
+}
+#endif
 
 #if (ZSTD_LEGACY_SUPPORT <= 7)
 static int testMultipleDDicts(void)
@@ -924,6 +1079,7 @@ int main(void)
                              expected, blockSize * nbStreamFrames, 1)) break;
         if (testLegacyDictionaries()) break;
 #if (ZSTD_LEGACY_SUPPORT <= 7)
+        if (testLegacyCorruptedDictRepZero()) break;
         if (testMultipleDDicts()) break;
 #endif
         if (testLegacyZeroOffsets()) break;

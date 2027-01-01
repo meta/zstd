@@ -308,7 +308,10 @@ MEM_STATIC size_t ZSTD_initLegacyStream(void** legacyContext, U32 prevVersion, U
         dict = &x;
     }
     DEBUGLOG(5, "ZSTD_initLegacyStream for v0.%u", newVersion);
-    if (prevVersion != newVersion) ZSTD_freeLegacyStreamContext(*legacyContext, prevVersion);
+    if (prevVersion != newVersion) {
+        ZSTD_freeLegacyStreamContext(*legacyContext, prevVersion);
+        *legacyContext = NULL;
+    }
     switch(newVersion)
     {
         default :
@@ -320,10 +323,16 @@ MEM_STATIC size_t ZSTD_initLegacyStream(void** legacyContext, U32 prevVersion, U
 #if (ZSTD_LEGACY_SUPPORT <= 4)
         case 4 :
         {
-            ZBUFFv04_DCtx* dctx = (prevVersion != newVersion) ? ZBUFFv04_createDCtx() : (ZBUFFv04_DCtx*)*legacyContext;
+            ZBUFFv04_DCtx* const dctx = (*legacyContext == NULL) ? ZBUFFv04_createDCtx() : (ZBUFFv04_DCtx*)*legacyContext;
+            size_t err;
             if (dctx==NULL) return ERROR(memory_allocation);
-            ZBUFFv04_decompressInit(dctx);
-            ZBUFFv04_decompressWithDictionary(dctx, dict, dictSize);
+            err = ZBUFFv04_decompressInit(dctx);
+            if (!ZBUFFv04_isError(err))
+                err = ZBUFFv04_decompressWithDictionary(dctx, dict, dictSize);
+            if (ZBUFFv04_isError(err)) {
+                if (*legacyContext == NULL) ZBUFFv04_freeDCtx(dctx);
+                return err;
+            }
             *legacyContext = dctx;
             return 0;
         }
@@ -331,9 +340,14 @@ MEM_STATIC size_t ZSTD_initLegacyStream(void** legacyContext, U32 prevVersion, U
 #if (ZSTD_LEGACY_SUPPORT <= 5)
         case 5 :
         {
-            ZBUFFv05_DCtx* dctx = (prevVersion != newVersion) ? ZBUFFv05_createDCtx() : (ZBUFFv05_DCtx*)*legacyContext;
+            ZBUFFv05_DCtx* const dctx = (*legacyContext == NULL) ? ZBUFFv05_createDCtx() : (ZBUFFv05_DCtx*)*legacyContext;
+            size_t err;
             if (dctx==NULL) return ERROR(memory_allocation);
-            ZBUFFv05_decompressInitDictionary(dctx, dict, dictSize);
+            err = ZBUFFv05_decompressInitDictionary(dctx, dict, dictSize);
+            if (ZBUFFv05_isError(err)) {
+                if (*legacyContext == NULL) ZBUFFv05_freeDCtx(dctx);
+                return err;
+            }
             *legacyContext = dctx;
             return 0;
         }
@@ -341,9 +355,14 @@ MEM_STATIC size_t ZSTD_initLegacyStream(void** legacyContext, U32 prevVersion, U
 #if (ZSTD_LEGACY_SUPPORT <= 6)
         case 6 :
         {
-            ZBUFFv06_DCtx* dctx = (prevVersion != newVersion) ? ZBUFFv06_createDCtx() : (ZBUFFv06_DCtx*)*legacyContext;
+            ZBUFFv06_DCtx* const dctx = (*legacyContext == NULL) ? ZBUFFv06_createDCtx() : (ZBUFFv06_DCtx*)*legacyContext;
+            size_t err;
             if (dctx==NULL) return ERROR(memory_allocation);
-            ZBUFFv06_decompressInitDictionary(dctx, dict, dictSize);
+            err = ZBUFFv06_decompressInitDictionary(dctx, dict, dictSize);
+            if (ZBUFFv06_isError(err)) {
+                if (*legacyContext == NULL) ZBUFFv06_freeDCtx(dctx);
+                return err;
+            }
             *legacyContext = dctx;
             return 0;
         }
@@ -351,9 +370,14 @@ MEM_STATIC size_t ZSTD_initLegacyStream(void** legacyContext, U32 prevVersion, U
 #if (ZSTD_LEGACY_SUPPORT <= 7)
         case 7 :
         {
-            ZBUFFv07_DCtx* dctx = (prevVersion != newVersion) ? ZBUFFv07_createDCtx() : (ZBUFFv07_DCtx*)*legacyContext;
+            ZBUFFv07_DCtx* const dctx = (*legacyContext == NULL) ? ZBUFFv07_createDCtx() : (ZBUFFv07_DCtx*)*legacyContext;
+            size_t err;
             if (dctx==NULL) return ERROR(memory_allocation);
-            ZBUFFv07_decompressInitDictionary(dctx, dict, dictSize);
+            err = ZBUFFv07_decompressInitDictionary(dctx, dict, dictSize);
+            if (ZBUFFv07_isError(err)) {
+                if (*legacyContext == NULL) ZBUFFv07_freeDCtx(dctx);
+                return err;
+            }
             *legacyContext = dctx;
             return 0;
         }

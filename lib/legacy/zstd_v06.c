@@ -3580,7 +3580,9 @@ size_t ZSTDv06_decompress_usingDict(ZSTDv06_DCtx* dctx,
                                  const void* src, size_t srcSize,
                                  const void* dict, size_t dictSize)
 {
-    ZSTDv06_decompressBegin_usingDict(dctx, dict, dictSize);
+    {   size_t const errorCode = ZSTDv06_decompressBegin_usingDict(dctx, dict, dictSize);
+        if (ZSTDv06_isError(errorCode)) return errorCode;
+    }
     ZSTDv06_checkContinuity(dctx, dst);
     return ZSTDv06_decompressFrame(dctx, dst, dstCapacity, src, srcSize);
 }
